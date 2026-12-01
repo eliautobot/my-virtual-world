@@ -44,6 +44,11 @@ test('every theme lays out on every kind of building and size: inside, apart, th
         for (const o of solid) assert.ok(!overlap(bb, o.bb), `${at}: ${it.t} at ${it.x},${it.z} overlaps ${o.t} at ${o.x},${o.z}`);
         solid.push({ bb, t: it.t, x: it.x, z: it.z });
       }
+      // no mat in an inner doorway (2026-11-30: "the gym places yoga mats on the entrance")
+      for (const it of L.items.filter(x => x.t === 'yoga_mat')) {
+        const bb = itemAABB(it, CATALOG[it.t].rect);
+        for (const d of L.doors || []) { const w = d.axis === 'x' ? { x0: d.x - d.w / 2, z0: d.z - 0.8, x1: d.x + d.w / 2, z1: d.z + 0.8 } : { x0: d.x - 0.8, z0: d.z - d.w / 2, x1: d.x + 0.8, z1: d.z + d.w / 2 }; assert.ok(!overlap(bb, w), `${at}: a yoga mat in a doorway`); }
+      }
       if (f === 0 && B.door) {   // the way in: a door-wide path 2 m into the room
         const way = { x0: B.door.x - B.door.w / 2, x1: B.door.x + B.door.w / 2, z0: iz1 - 2, z1: iz1 };
         for (const o of solid) assert.ok(!overlap(way, o.bb), `${at}: ${o.t} blocks the way in`);

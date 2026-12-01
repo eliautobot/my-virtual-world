@@ -316,8 +316,9 @@ function fitPieces(nb, check, where, L, wasItems, wasWalls, full) {
 // ------------------------------------------------------------------ saved floor layouts (the layout library)
 /** What kind of floor f of building B is: saved layouts go onto floors of the same kind (2026-10-04: "apply a layout
  *  to other similarly zoned buildings"). An apartment block's street level with a shop is a shop floor. */
-export function floorUse(B, f) {
+export function floorUse(B, f, L = null) {
   if (B.type === 'park') return 'park';
+  if (f > 0 && L?.units?.length) return 'apartment';   // (a Residential floor: flats, wherever it is)
   if (B.type === 'office' || B.type === 'hq') return f === 0 ? 'office-lobby' : 'office';
   if (B.type === 'apartment') return f === 0 ? (B.mixed || 'apartment-lobby') : 'apartment';
   return B.type;

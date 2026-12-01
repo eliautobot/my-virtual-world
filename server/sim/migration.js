@@ -37,7 +37,7 @@ export function planMoves({ world, index, people, townOf, needs, flat = () => nu
   for (const p of people) if (p && !p.retired && p.home?.bed) used.add(`${p.home.b}:${p.home.f}:${p.home.bed[0]}:${p.home.bed[1]}`);
   const free = new Map();   // town → [{ b, n }]
   for (const B of world.buildings || []) {
-    if (!B || B.gone || B.type !== 'apartment') continue;
+    if (!B || B.gone || B.type === 'park') continue;   // (flats in any building: a Residential floor)
     let n = 0;
     for (let f = 1; f < B.floors; f++) {
       const lv = B.lv[f], L = world.levels[lv];

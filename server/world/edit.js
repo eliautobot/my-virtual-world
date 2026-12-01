@@ -39,6 +39,8 @@ import { normalizeWall, checkWall, checkLayout, editWalls, doorway } from '../..
 import { coastClasses, protectedWhy, COAST_CLASSES, SECTORS, ISLE_SECTORS, isleClasses } from '../../shared/coasts.js';
 import { islandSlots, newIsland, TEMPLATES, ISLAND_GAP } from '../../shared/island-chain.js';
 import { themeOf, themeWhy, MAX_FLOOR_NAME, CAFE_STYLE_IDS } from '../../shared/floor-themes.js';
+import { planFlats, FLAT_LAYOUTS } from '../../shared/flat-plan.js';
+import { planOffice, officeWhy, sameOffice, OFFICE_LAYOUTS, CUSTOM } from '../../shared/office-plan.js';
 import { createBuilding, generateLevels, addLevel, validate, freshLevels, freshLevel } from './generate.js';
 import { normalizeFerry, nextFerryId, ferryWhy } from '../../shared/ferries.js';
 import { buildLevel, coreFor } from './layouts.js';
@@ -52,6 +54,8 @@ const sortKeys = v => (Array.isArray(v) ? v.map(sortKeys)
   : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map(k => [k, sortKeys(v[k])])) : v);
 /** A state as a string that is equal for equal states (keys sorted). */
 export const canon = v => JSON.stringify(sortKeys(v === undefined ? null : v));
+/** Floor marks (Editor.floorMarks) without the people's Home Base keeps (a keep: { b, f, ... }; theirs, not an edit's). */
+const noKeeps = m => ({ ...m, people: Object.fromEntries(Object.entries(m.people || {}).map(([i, x]) => [i, { ...x, keep: null, keepFloor: null }])) });
 const sha = s => crypto.createHash('sha1').update(s).digest('hex').slice(0, 16);
 const lowerFirst = s => (s ? s[0].toLowerCase() + s.slice(1) : s);
 const itemName = t => (CATALOG[t] && CATALOG[t].name) || t;
@@ -125,7 +129,7 @@ export class Editor {
   newState() {
     return {
       levels: new Set(), ctx: new Set(), soft: new Map(), blv: new Set(), blds: new Set(), newB: [], grown: [], removedB: [], people: new Set(), added: [],
-      jumps: new Map(), notes: [], touched: new Map(), fp: new Map(), summary: [], logOnly: [], place: null, roads: new Set(), terrain: false, decor: false, stations: false, ferries: false, wmods: false, flats: false, doors: false, replan: new Set(),
+      jumps: new Map(), notes: [], touched: new Map(), fp: new Map(), floorMoves: [], summary: [], logOnly: [], place: null, roads: new Set(), terrain: false, decor: false, stations: false, ferries: false, wmods: false, flats: false, doors: false, replan: new Set(),
     };
   }
   /**
@@ -191,6 +195,8 @@ export class Editor {
       case 'wall.add': case 'wall.del': case 'wall.door': case 'wall.edit': return this.wallOp(o, st);
       case 'lvl.clear': case 'lvl.regen': case 'lvl.reset': case 'lvl.apply': case 'lvl.theme': return this.levelOp(o, st);
       case 'lvl.name': return this.levelName(o, st);
+      case 'lvl.flats': return this.levelFlats(o, st);
+      case 'lvl.office': return this.levelOffice(o, st);
       case 'lvl.goods': return this.levelGoods(o, st);
       case 'flat.set': case 'flat.invite': case 'flat.uninvite': return this.flatOp(o, st);
       case 'flat.add': case 'flat.del': return this.flatPlanOp(o, st);
@@ -200,6 +206,8 @@ export class Editor {
       case 'bld.signs': return this.bldSigns(o, st);
       case 'sign.hide': return this.signHide(o, st);
       case 'bld.floors': return this.bldFloors(o, st);
+      case 'bld.floorAdd': return this.bldFloorAdd(o, st);
+      case 'bld.floorDel': return this.bldFloorDel(o, st);
       case 'bld.del': return this.bldDel(o, st);
       case 'bld.add': return this.bldAdd(o, st);
       case 'bld.place': return this.bldPlace(o, st);
@@ -283,7 +291,7 @@ export class Editor {
     if (o.op === 'lvl.theme') {
       theme = themeOf(o.theme);
       if (!theme) throw new Error('No such floor theme');
-      const why = themeWhy(B, f, this.world.levels[B.lv[f]]);
+      const why = themeWhy(B, f, this.world.levels[B.lv[f]], theme.id);
       if (why) throw new Error(why);
     }
     for (const k of st.touched.keys()) if (k.startsWith(`i:${B.lv[f]}:`) || k === `lw:${B.lv[f]}` || k === `lm:${B.lv[f]}`) throw new Error('Change the whole floor in a separate step from its furniture');
@@ -309,10 +317,11 @@ export class Editor {
       this.setLevel(L, { ...keep, name: B.type === 'park' ? L.name : 'Empty floor', items: structuredClone(fixed), walls: [], zones: [], mode: 'empty' });
       this.note(st, `Cleared ${name} · ${B.name}`, where);
     } else if (o.op === 'lvl.regen') {
-      const roll = this.rng.int(1, 1e9), named = L.named ? { name: L.name, named: 1 } : {}, th = themeOf(L.theme) && !themeWhy(B, floors[0], null) ? L.theme : null;
+      const roll = this.rng.int(1, 1e9), named = L.named ? { name: L.name, named: 1 } : {}, th = themeOf(L.theme) && !themeWhy(B, floors[0], null, L.theme) ? L.theme : null;
       this.setLevel(L, { ...freshLevel(B, floors[0], roll, th, th ? L.style || null : null), ...keep, ...named });   // (a café keeps its style)
       this.note(st, `Laid out ${name} anew · ${B.name}`, where);
     } else if (o.op === 'lvl.theme') {
+      this.dropOffice(B, floors, st);   // (another kind of floor, or the open office as it comes: not the Configurator's plan)
       const roll = this.rng.int(1, 1e9), style = theme.id === 'cafe' && CAFE_STYLE_IDS.includes(o.style) ? o.style : null;   // (a café's style chosen, else one by the dice)
       this.setLevel(L, { ...freshLevel(B, floors[0], roll, theme.id, style), ...keep });
       this.note(st, `Made ${name} ${/^[aeiou]/i.test(theme.name) ? 'an' : 'a'} ${theme.name} · ${B.name}`, where);
@@ -321,6 +330,7 @@ export class Editor {
       this.setLevel(L, { ...keep, ...fit.layout, items, nid: items.length + 1, mode: 'custom' });
       this.note(st, `Laid out ${name} as “${rec.name}”${fit.remove.length ? ` without ${piecesWords(fit.remove)}` : ''} · ${B.name}`, where);
     } else {
+      this.dropOffice(B, floors, st);   // (back to the building's own floor)
       const want = freshLevels(B)(floors[0]);
       if (!want) throw new Error('That floor cannot be generated');
       this.setLevel(L, { ...want, ...keep });
@@ -380,7 +390,7 @@ export class Editor {
   }
   flatOp(o, st) {
     const B = this.bld(o.b), f = this.floorOf(B, o.f), L = this.world.levels[B.lv[f]], u = o.u | 0, W = this.world;
-    if (B.type !== 'apartment' || !L?.units?.[u]) throw new Error('No such flat');
+    if (!L?.units?.[u]) throw new Error('No such flat');   // (flats in any building: a Residential floor)
     const key = `${B.idx}:${f}:${u}`, was = W.flats?.[key] || null, power = this.flatPower(B, was);
     if (!power) throw Object.assign(new Error("Only the building's owner, the flat's buyer or its tenants can change this flat"), { forbidden: true });
     const rec = structuredClone(was || { deal: 'own', tenants: [], visitors: [] }), name = `flat ${u + 1} on ${floorsName(B, [f])} of ${B.name}`;
@@ -428,7 +438,7 @@ export class Editor {
   flatLease(o, st) {
     if (this.actor?.system !== 'economy') throw Object.assign(new Error('Flats are sold and rented for Virtual Coin through the economy'), { forbidden: true });
     const B = this.bld(o.b), f = this.floorOf(B, o.f), L = this.world.levels[B.lv[f]], u = o.u | 0, W = this.world;
-    if (B.type !== 'apartment' || !L?.units?.[u]) throw new Error('No such flat');
+    if (!L?.units?.[u]) throw new Error('No such flat');   // (flats in any building: a Residential floor)
     const key = `${B.idx}:${f}:${u}`, rec = structuredClone(W.flats?.[key] || { deal: 'own', tenants: [], visitors: [] });
     const who = w => (w?.kind === 'person' ? { kind: 'person', id: w.id | 0 } : { kind: 'account', id: Number(w?.id), name: this.accounts?.byId(Number(w?.id))?.name || 'A player' });
     const name = `flat ${u + 1} on ${floorsName(B, [f])} of ${B.name}`;
@@ -495,8 +505,9 @@ export class Editor {
    *  again from its plan — every other flat as it was — and flat records and residents follow their flats. */
   flatPlanOp(o, st) {
     const B = this.bld(o.b), f = this.floorOf(B, o.f), W = this.world, L0 = W.levels[B.lv[f]], u = o.u | 0;
-    if (B.type !== 'apartment' || f === 0 || !L0?.units?.[u]) throw new Error('No such flat');
+    if (f === 0 || !L0?.units?.[u]) throw new Error('No such flat');
     if (this.flatPower(B, null) !== 'own') throw Object.assign(new Error("Only the building's owner adds or takes away flats"), { forbidden: true });
+    if (B.flatCfg?.[f]?.layout) throw new Error("This floor's flats are laid out in its Floor settings: change how many there are there");
     const plan = this.planOf(B, f, L0), s0 = L0.units[u].s || null;
     const side = L0.units[u].z0 + L0.units[u].z1 > 0 ? 0 : 1, row = plan[side];
     const at = s0 ? row.findIndex(x => x.s === s0) : -1, k = at >= 0 ? at : row.findIndex((x, i) => i === L0.units.filter((v, j) => j < u && (v.z0 + v.z1 > 0) === (side === 0)).length);
@@ -517,11 +528,23 @@ export class Editor {
     st.blds.add(B.idx);
     const lv = this.editable(B, f, undefined, st, { byHand: false }), L = W.levels[lv];
     this.touch(st, `lv:${lv}`);
-    const want = freshLevels(B)(f);
+    // (a Residential floor is laid out again as one, with its new plan: shared/floor-themes.js; an apartment building's
+    // own floors as the building's)
+    const want = L0.theme === 'residential' ? freshLevel(B, f, L0.roll || 1, 'residential') : freshLevels(B)(f);
+    if (L0.named) { want.name = L0.name; want.named = 1; }
     this.setLevel(L, { ...want, b: L.b ?? B.idx });
-    // flat records and residents follow their flats (a flat is known by its dice); those of a flat taken away move out
+    this.followFlats(B, f, L0, L, st);
+    this.note(st, `${o.op === 'flat.del' ? 'Took away' : 'Split'} flat ${u + 1} on ${floorsName(B, [f])} of ${B.name}`, { b: B.idx, f });
+    return { b: B.idx, f, units: L.units.length };
+  }
+  /** Floor f of B laid out again (its flats now those of L, before those of L0): flat records and residents follow their
+   *  flats (a flat is known by its dice: its place in its row); those of a flat that went move out (a home elsewhere). */
+  followFlats(B, f, L0, L, st) {
+    const W = this.world;
+    L0 = { units: L0?.units || [] };
+    this.sim.index.invalidate(B.lv[f]);   // (its beds are the new layout's: flatBed below)
     const sideOf = x => (x.z0 + x.z1 > 0 ? 0 : 1), sOf = i => L0.units[i].s || `${sideOf(L0.units[i])}:${L0.units.slice(0, i).filter(x => sideOf(x) === sideOf(L0.units[i])).length}`;   // (floors from before plans: by order)
-    const map = new Map(L0.units.map((x, i) => [i, L.units.findIndex(y => y.s === sOf(i))]));
+    const map = new Map(L0.units.map((x, i) => [i, (L.units || []).findIndex(y => y.s === sOf(i))]));   // (no flats now, an office: none stays)
     const recs = { ...(W.flats || {}) };
     for (let i = 0; i < L0.units.length; i++) {
       const old = `${B.idx}:${f}:${i}`;
@@ -540,8 +563,87 @@ export class Editor {
       p.home = nu >= 0 ? this.flatBed(B, f, nu, i) : null;   // the same flat on the new floor, or a new home elsewhere
       st.people.add(p); st.replan.add(i);
     }
-    this.note(st, `${o.op === 'flat.del' ? 'Took away' : 'Split'} flat ${u + 1} on ${floorsName(B, [f])} of ${B.name}`, { b: B.idx, f });
-    return { b: B.idx, f, units: L.units.length };
+  }
+  /**
+   * lvl.flats — the Apartment Unit Configurator (2026-11-30, the product owner; shared/flat-plan.js): floor f laid out as
+   * flats by o { rows (1 | 2), hall (m), count }, the plan the page previewed. What doesn't fit is refused with its reason
+   * (the page keeps to what fits and says so first). Not the street floor; a floor without flats becomes a Residential one
+   * (as the theme: themeWhy); an apartment building's own floors stay its own kind. Its plan and hallway are the floor's
+   * (B.flatPlans, B.flatCfg): a re-roll, a resize or an undo keep them. Who lives in a flat that stays stays.
+   */
+  levelFlats(o, st) {
+    const B = this.bld(o.b), f = this.floorOf(B, o.f), W = this.world;
+    if (B.type === 'park' || B.module) throw new Error(`${B.name} has no floors for flats`);
+    if (f === 0) throw new Error('The street floor has the way in: flats go on the floors above');
+    const L0 = W.levels[B.lv[f]];
+    if (!L0?.units?.length) { const why = themeWhy(B, f, L0, 'residential'); if (why) throw new Error(why); }
+    const layout = o.layout ? String(o.layout) : Number(o.rows) === 1 ? 'side' : Number(o.rows) === 2 ? 'center' : '';   // (rows: as asked before layouts)
+    const p = planFlats(B, { layout, hall: o.hall, count: o.count });
+    if (!p.ok) throw new Error(p.why);
+    if (p.layout !== layout || p.count !== Number(o.count) || Math.abs(p.hall - Number(o.hall)) > 0.011) throw new Error(p.notes[0] || 'That layout does not fit this floor');
+    for (const k of st.touched.keys()) if (k.startsWith(`i:${B.lv[f]}:`) || k === `lw:${B.lv[f]}`) throw new Error('Change the whole floor in a separate step from its furniture');
+    const before = structuredClone(L0);
+    this.touch(st, `fp:${B.idx}`); this.touch(st, `fc:${B.idx}`);
+    // the floor's layout, hallway and flats: laid out from them again (a re-roll, a resize); a plan made by hand goes
+    if (B.flatPlans?.[f]) { const { [f]: _gone, ...rest } = B.flatPlans; B.flatPlans = rest; }
+    B.flatCfg = { ...(B.flatCfg || {}), [f]: { layout: p.layout, hall: p.hall, count: p.count } };
+    if (B.officeCfg?.[f]) { this.touch(st, `oc:${B.idx}`); const { [f]: _o, ...ro } = B.officeCfg; B.officeCfg = ro; }   // (no longer an office floor)
+    st.blds.add(B.idx);
+    const lv = this.editable(B, f, undefined, st, { byHand: false }), L = W.levels[lv];
+    this.touch(st, `lv:${lv}`);
+    const own = B.type === 'apartment' && !before.theme;
+    const want = own ? freshLevels(B)(f) : freshLevel(B, f, before.roll || this.rng.int(1, 1e9), 'residential');
+    if (before.named) { want.name = before.name; want.named = 1; }
+    this.setLevel(L, { ...want, b: L.b ?? B.idx });
+    this.followFlats(B, f, before, L, st);
+    this.note(st, `Laid out ${floorsName(B, [f])} of ${B.name} as ${p.count} flat${p.count === 1 ? '' : 's'} (${FLAT_LAYOUTS[p.layout].name.toLowerCase()}, ${p.hall} m wide)`, { b: B.idx, f });
+    return { lv, layout: p.layout, hall: p.hall, count: p.count };
+  }
+  /** Floors `floors` of B are no longer laid out by the Office Configurator (B.officeCfg). */
+  dropOffice(B, floors, st) {
+    if (!floors.some(f => B.officeCfg?.[f])) return;
+    this.touch(st, `oc:${B.idx}`);
+    const out = { ...B.officeCfg };
+    for (const f of floors) delete out[f];
+    B.officeCfg = out;
+  }
+  /**
+   * lvl.office — the Office Configurator (2026-11-30, the product owner; shared/office-plan.js): floor f laid out by o
+   * { layout (one of ten), hall, depth (the rooms along the walls), sizes { zone: 0..3 }, style (the work area's), office
+   * (small | large) }, the plan the page previewed — refused with its reason where it doesn't fit (the page keeps to what
+   * fits). Not the street floor. The floor becomes an office (theme 'office') whose plan is its own (B.officeCfg): a
+   * re-roll, a resize (more desks, more offices on a bigger floor) or an undo lay it out from it again. Flats there go:
+   * their people move out. Furnished by hand afterwards like any floor.
+   */
+  levelOffice(o, st) {
+    const B = this.bld(o.b), f = this.floorOf(B, o.f), W = this.world;
+    if (B.type === 'park' || B.module) throw new Error(`${B.name} has no floors to plan`);
+    if (f === 0) throw new Error('The street floor has the way in: plan offices on the floors above it');
+    const why = officeWhy(B);
+    if (why) throw new Error(why);
+    if (!OFFICE_LAYOUTS[o.layout] && o.layout !== CUSTOM) throw new Error('No such office layout');
+    if (o.layout === CUSTOM && !OFFICE_LAYOUTS[o.base]) throw new Error('A layout of one\'s own is made from one of the ten');
+    // exactly what the page showed: one of the ten as sized, or one's own (its rooms and zones) — else refused with why
+    const p = planOffice(B, o), c = p.cfg, asked = { ...o, hall: Number(o.hall), depth: Number(o.depth), sizes: o.sizes || {} };
+    if (!p.ok || !sameOffice(c, asked)) throw new Error(p.why || p.notes[0] || 'That plan does not fit this floor');
+    for (const k of st.touched.keys()) if (k.startsWith(`i:${B.lv[f]}:`) || k === `lw:${B.lv[f]}`) throw new Error('Change the whole floor in a separate step from its furniture');
+    const before = structuredClone(W.levels[B.lv[f]]);
+    this.touch(st, `oc:${B.idx}`);
+    B.officeCfg = { ...(B.officeCfg || {}), [f]: structuredClone(c) };
+    if (B.flatCfg?.[f] || B.flatPlans?.[f]) {   // (no longer a floor of flats)
+      this.touch(st, `fc:${B.idx}`); this.touch(st, `fp:${B.idx}`);
+      if (B.flatCfg?.[f]) { const { [f]: _c, ...rc } = B.flatCfg; B.flatCfg = rc; }
+      if (B.flatPlans?.[f]) { const { [f]: _p, ...rp } = B.flatPlans; B.flatPlans = rp; }
+    }
+    st.blds.add(B.idx);
+    const lv = this.editable(B, f, undefined, st, { byHand: false }), L = W.levels[lv];
+    this.touch(st, `lv:${lv}`);
+    const want = freshLevel(B, f, before.roll || this.rng.int(1, 1e9), 'office');
+    if (before.named) { want.name = before.name; want.named = 1; }
+    this.setLevel(L, { ...want, b: L.b ?? B.idx });
+    if (before.units?.length) this.followFlats(B, f, before, L, st);   // (its flats' people find homes elsewhere)
+    this.note(st, `Laid out ${floorsName(B, [f])} of ${B.name} as an office: ${OFFICE_LAYOUTS[c.layout]?.name || `a layout of its own (from ${OFFICE_LAYOUTS[c.base].name})`} (${p.counts.desks} desk${p.counts.desks === 1 ? '' : 's'})`, { b: B.idx, f });
+    return { lv, layout: c.layout, desks: p.counts.desks };
   }
   // ------------------------------------------------------------------ furniture
   /**
@@ -791,6 +893,7 @@ export class Editor {
       if (!o || typeof o !== 'object') continue;
       if (o.op === 'bld.del') return 'Demolishing a building';
       if (o.op === 'road.del') return 'Removing a road';
+      if (o.op === 'bld.floorDel') return 'Removing a floor';
       if (o.op !== 'bld.floors') continue;
       const B = this.world.buildings[o.b];
       if (!B || B.gone || B.type === 'park') continue;
@@ -837,9 +940,174 @@ export class Editor {
       B.lv.length = m; B.floors = m;
     }
     if (m > n) st.grown.push([B.idx, n]);
+    this.floorIds(B);   // (new floors on top get their ids; floors taken off take theirs)
     st.blds.add(B.idx); st.blv.add(B.idx);
     this.note(st, `Gave ${B.name} ${m} floor${m === 1 ? '' : 's'} (was ${n})`, { b: B.idx });
     return { b: B.idx, floors: B.floors };
+  }
+  // ------------------------------------------------------------------ a floor added or taken out between others
+  // (2026-11-30, the product owner: "delete individual floors ... keep a floor above"; "add a new second floor, and then
+  // floor two moves up to three, et cetera ... rearranged and renumbered automatically"). The floors above move up or
+  // down, and everything that names a floor by its number moves with its floor: homes, jobs, posts, Home Base keeps,
+  // flats' records and plans, what a position pays (B.fid, the floors' own ids, lets undo and the economy's venues
+  // follow). Not the street floor (it has the way in); a world module's floors are its own; on top it is bld.floors.
+  /** The building's own floor ids (B.fid, one per floor, kept as floors come and go). */
+  floorIds(B) {
+    if (!Array.isArray(B.fid)) B.fid = [];
+    while (B.fid.length < B.floors) B.fid.push(this.newFid(B));
+    if (B.fid.length > B.floors) B.fid.length = B.floors;
+    return B.fid;
+  }
+  newFid(B) {
+    const used = new Set(B.fid || []);
+    let k = B.fidN | 0, id;
+    do id = `f${++k}`; while (used.has(id));
+    B.fidN = k;
+    return id;
+  }
+  floorCap(B) { return B.type === 'office' || B.type === 'apartment' || B.type === 'hq' ? MAX_FLOORS : 4; }
+  /** Adds a floor at number o.at (1 = above the street floor): the floor there and those above move up one. */
+  bldFloorAdd(o, st) {
+    const B = this.bld(o.b), n = B.floors, at = Number(o.at);
+    if (B.type === 'park') throw new Error('Parks have no floors');
+    if (B.module) throw new Error(`${B.name} keeps its own floors`);
+    if (!Number.isInteger(at) || at < 1 || at > n) throw new Error(at === 0 ? 'The street floor stays the street floor: add a floor above it' : 'Choose where the new floor goes');
+    if (n + 1 > this.floorCap(B)) throw new Error(`${B.name} has as many floors as it can (${this.floorCap(B)})`);
+    if (at === n || n === 1) return this.bldFloors({ b: B.idx, floors: n + 1 }, st);   // (on top: as ever)
+    this.floorIds(B);   // (before its state is kept: an undo knows each floor by its id — a Home Base keep's floor)
+    this.touch(st, `bf:${B.idx}`); this.touch(st, `fm:${B.idx}`);
+    const rng = new RNG('floor-add:' + B.idx + ':' + Date.now());
+    // the new floor's layout: as a floor added on top gets it (a headquarters' own office floor; elsewhere the building's
+    // usual floor, the one above the street floor)
+    const lv = B.type === 'hq' ? addLevel(this.world, B, validate(B, buildLevel({ ...B, floors: n + 1 }, Math.max(2, Math.min(at, n - 1)), rng), 1), false) : B.lv[1];
+    const map = Array.from({ length: n }, (_, f) => (f < at ? f : f + 1));
+    this.shiftFloorRefs(B, map, st);
+    B.lv.splice(at, 0, lv); B.fid.splice(at, 0, this.newFid(B)); B.floors = n + 1;
+    for (let f = at; f <= n; f++) st.ctx.add(ctxOf(B.idx, f));
+    this.jumpInside(B, st, at);
+    st.levels.add(lv); st.grown.push([B.idx, n]); st.floorMoves.push({ b: B.idx, map });
+    st.blds.add(B.idx); st.blv.add(B.idx);
+    this.note(st, `Added a floor to ${B.name}: the new ${floorsName(B, [at])}, the floors above moved up`, { b: B.idx, f: at });
+    return { b: B.idx, floors: B.floors, at };
+  }
+  /** Takes out floor o.f (not the street floor): the floors above move down one. */
+  bldFloorDel(o, st) {
+    const B = this.bld(o.b), n = B.floors, f = Number(o.f);
+    if (B.type === 'park') throw new Error('Parks have no floors');
+    if (B.module) throw new Error(`${B.name} keeps its own floors`);
+    if (!Number.isInteger(f) || f < 0 || f >= n) throw new Error('No such floor');
+    if (f === 0) throw new Error('The street floor stays: it has the way in');
+    if (f === n - 1) return this.bldFloors({ b: B.idx, floors: n - 1 }, st);   // (the top one: as ever)
+    this.floorIds(B);   // (before its state is kept: an undo knows each floor by its id — a Home Base keep's floor)
+    this.touch(st, `bf:${B.idx}`); this.touch(st, `fm:${B.idx}`);
+    const map = Array.from({ length: n }, (_, k) => (k < f ? k : k === f ? -1 : k - 1));
+    const name = floorsName(B, [f]);
+    this.shiftFloorRefs(B, map, st);
+    for (let k = f; k < n; k++) st.ctx.add(ctxOf(B.idx, k));
+    this.jumpInside(B, st, f);
+    B.lv.splice(f, 1); B.fid.splice(f, 1); B.floors = n - 1;
+    st.floorMoves.push({ b: B.idx, map });
+    st.blds.add(B.idx); st.blv.add(B.idx);
+    this.note(st, `Took ${name} out of ${B.name}: the floors above moved down`, { b: B.idx });
+    return { b: B.idx, floors: B.floors };
+  }
+  /**
+   * Moves everything of building B that names a floor by its number to its floor's new number: map[f] is floor f's new
+   * number, or -1 when it goes (whoever lived or worked there looks for a home or work again; a Home Base kept to it
+   * keeps to the whole building; its flats' records, plans and pay go with it).
+   */
+  shiftFloorRefs(B, map, st) {
+    const b = B.idx, W = this.world, to = f => (Number.isInteger(f) && f >= 0 && f < map.length ? map[f] : f);
+    this.sim.people.forEach((p, i) => {
+      if (!p || p.retired) return;
+      let hit = false;
+      if (p.home && p.home.b === b) { const nf = to(p.home.f); if (nf < 0) p.home = null; else if (nf !== p.home.f) p.home = { ...p.home, f: nf }; hit = true; }
+      if (p.job && p.job.b === b && p.job.id !== undefined) { const nf = to(p.job.f); if (nf < 0) p.job = { kind: 'free', title: 'Between jobs', lost: 1, prev: p.job.kind === 'post' ? 'vip' : p.job.kind }; else if (nf !== p.job.f) p.job = { ...p.job, f: nf }; hit = true; }
+      if (p.post && p.post.b === b) { const nf = to(p.post.f); if (nf < 0) delete p.post; else if (nf !== p.post.f) p.post = { ...p.post, f: nf }; hit = true; }
+      if (p.keep && p.keep.b === b && Number.isInteger(p.keep.f) && p.keep.f >= 0) { const nf = to(p.keep.f); p.keep = { ...p.keep, f: nf < 0 ? -1 : nf }; hit = true; }
+      // (Keep on Floor: its floor moves with it; the floor gone, the layer goes — the building layer, or the open world, holds it)
+      if (p.keepFloor && p.keepFloor.b === b) { const nf = to(p.keepFloor.f); if (nf < 0) delete p.keepFloor; else if (nf !== p.keepFloor.f) p.keepFloor = { ...p.keepFloor, f: nf }; hit = true; }
+      if (hit) { st.people.add(p); st.replan.add(i); }
+    });
+    const rekey = (obj, keep = k => k) => {
+      if (!obj) return obj;
+      const out = {};
+      for (const [k, v] of Object.entries(obj)) {
+        const parts = k.split(':');
+        if (Number(parts[0]) !== b) { out[k] = v; continue; }
+        const nf = to(Number(parts[1]));
+        if (nf < 0) continue;
+        parts[1] = String(nf); out[keep(parts.join(':'))] = v;
+      }
+      return out;
+    };
+    if (W.flats && Object.keys(W.flats).some(k => k.startsWith(`${b}:`))) { W.flats = rekey(W.flats); st.flats = true; }
+    if (W.postPay && Object.keys(W.postPay).some(k => k.startsWith(`${b}:`))) W.postPay = rekey(W.postPay);
+    for (const key of ['flatPlans', 'flatCfg', 'officeCfg']) {   // (a floor's flats' plan and hallway, its office plan: shared/flat-plan.js, shared/office-plan.js)
+      if (!B[key]) continue;
+      const out = {};
+      for (const [k, v] of Object.entries(B[key])) { const nf = to(Number(k)); if (nf >= 0) out[nf] = v; }
+      B[key] = out;
+    }
+  }
+  /** Everything of building b that names a floor by its number (the 'fm' state: undo puts it back as it was). */
+  floorMarks(b) {
+    const W = this.world, B = W.buildings[b];
+    if (!B) return null;
+    const pick = obj => Object.fromEntries(Object.entries(obj || {}).filter(([k]) => k.startsWith(`${b}:`)));
+    const people = {};
+    this.sim.people.forEach((p, i) => {
+      if (!p || p.retired) return;
+      if (p.home?.b === b || (p.job?.b === b && p.job.id !== undefined) || p.post?.b === b || p.keep?.b === b || p.keepFloor?.b === b) people[i] = { home: p.home ?? null, job: p.job ?? null, post: p.post ?? null, keep: p.keep ?? null, keepFloor: p.keepFloor ?? null };
+    });
+    return { flats: pick(W.flats), pay: pick(W.postPay), plans: B.flatPlans ? structuredClone(B.flatPlans) : null, cfg: B.flatCfg ? structuredClone(B.flatCfg) : null, ocfg: B.officeCfg ? structuredClone(B.officeCfg) : null, people: structuredClone(people)  };
+  }
+  setFloorMarks(b, want, st, fidWere = null) {
+    const W = this.world, B = W.buildings[b];
+    if (!B || !want) return;
+    const drop = obj => Object.fromEntries(Object.entries(obj || {}).filter(([k]) => !k.startsWith(`${b}:`)));
+    W.flats = { ...drop(W.flats), ...(want.flats || {}) }; st.flats = true;
+    W.postPay = { ...drop(W.postPay), ...(want.pay || {}) };
+    if (want.plans) B.flatPlans = structuredClone(want.plans); else delete B.flatPlans;
+    if (want.cfg) B.flatCfg = structuredClone(want.cfg); else delete B.flatCfg;
+    if ('ocfg' in want) { if (want.ocfg) B.officeCfg = structuredClone(want.ocfg); else delete B.officeCfg; }   // (undo kept from before office plans: left as it is)
+    const now = this.floorMarks(b).people, ids = new Set([...Object.keys(now), ...Object.keys(want.people || {})].map(Number));
+    for (const i of ids) {
+      const p = this.sim.people[i];
+      if (!p || p.retired) continue;
+      const w = want.people?.[i];
+      if (w) {
+        p.home = w.home ? structuredClone(w.home) : null;
+        p.job = w.job ? structuredClone(w.job) : (p.job?.b === b ? { kind: 'free', title: 'Between jobs', lost: 1, prev: p.job.kind } : p.job);
+        if (w.post) p.post = structuredClone(w.post); else delete p.post;
+        // (a keep is its owner's choice in Home Base, not an edit: undo leaves it as it is now — only its floor's number
+        // follows the floors going back)
+        if (p.keep?.b === b) p.keep = { ...p.keep, f: this.keepFloorBack(B, p.keep, w.keep, fidWere) };
+        if (p.keepFloor?.b === b) { const nf = this.keepFloorBack(B, p.keepFloor, w.keepFloor ?? null, fidWere); if (nf < 0) delete p.keepFloor; else p.keepFloor = { ...p.keepFloor, f: nf }; }
+      } else {
+        if (p.home?.b === b) p.home = null;
+        if (p.job?.b === b && p.job.id !== undefined) p.job = { kind: 'free', title: 'Between jobs', lost: 1, prev: p.job.kind };
+        if (p.post?.b === b) delete p.post;
+      }
+      st.people.add(p); st.replan.add(i);
+    }
+    st.blds.add(b);
+  }
+  /**
+   * The floor a Home Base keep k (on building B) stays on once B's floors go back (an undo of floors added or taken out):
+   * the same floor — by its own id (fidWere: B.fid before they went back) — at its old number; -1 (any floor) when that
+   * floor is gone, or k on any floor already: then the floor it had before (was: its keep then), when that floor was
+   * taken out and comes back and the keep is otherwise the same.
+   */
+  keepFloorBack(B, k, was, fidWere) {
+    const f = k.f;
+    if (Number.isInteger(f) && f >= 0) {
+      if (!Array.isArray(fidWere) || !Array.isArray(B.fid) || f >= fidWere.length) return f < B.floors ? f : -1;
+      const g = B.fid.indexOf(fidWere[f]);
+      return g >= 0 && g < B.floors ? g : -1;
+    }
+    const same = was && was.b === k.b && was.mode === k.mode && was.start === k.start && was.end === k.end && was.days === k.days;
+    return same && Number.isInteger(was.f) && was.f >= 0 && was.f < B.floors ? was.f : -1;
   }
   /** Agents standing on floors >= fromF of B will be moved to the lobby. */
   jumpInside(B, st, fromF) {
@@ -1036,7 +1304,7 @@ export class Editor {
     if (o.home !== undefined) {
       if (o.home === 'auto') p.home = null;   // a free home anywhere (given below)
       else if (o.home?.u !== undefined) {   // a chosen flat (tenants of a flat with a list of tenants join it)
-        const B = this.bld(o.home.b), f = this.floorOf(B, o.home.f), u = o.home.u | 0, h = B.type === 'apartment' && W.levels[B.lv[f]]?.units?.[u] ? this.flatBed(B, f, u, i) : null;
+        const B = this.bld(o.home.b), f = this.floorOf(B, o.home.f), u = o.home.u | 0, h = W.levels[B.lv[f]]?.units?.[u] ? this.flatBed(B, f, u, i) : null;
         if (!h) throw new Error(`No free bed in flat ${u + 1} on ${floorsName(B, [f])}`);
         p.home = h;
         const key = `${B.idx}:${f}:${u}`, rec = W.flats?.[key];
@@ -1771,8 +2039,9 @@ export class Editor {
     if (t === 'bg') { const B = W.buildings[+a]; return B ? { x: B.x, z: B.z, w: B.w, d: B.d, rot: B.rot || 0, base: B.base ?? null, block: B.block ?? null, lot: B.lot ?? null, core: B.core ?? null } : null; }
     if (t === 'bf') {
       const B = W.buildings[+a];
-      return B ? { floors: B.floors, core: B.core ?? null, lv: [...B.lv], h: B.lv.map(l => this.floorHash(l)) } : null;
+      return B ? { floors: B.floors, core: B.core ?? null, lv: [...B.lv], h: B.lv.map(l => this.floorHash(l)), ...(Array.isArray(B.fid) ? { fid: [...B.fid] } : {}) } : null;
     }
+    if (t === 'fm') return this.floorMarks(+a);
     if (t === 'i') { const L = W.levels[+a], it = L ? L.items.find(x => x.id === +c) : null; return it ? { ...it } : null; }
     if (t === 'p') { const p = this.sim.people[+a]; return p ? { name: p.name, renamed: p.renamed ? 1 : 0, app: p.app ?? null } : null; }
     if (t === 'pl') { const p = this.sim.people[+a]; return p ? { home: p.home ?? null, job: p.job ?? null, sched: p.sched ?? null, retired: p.retired ? 1 : 0 } : null; }
@@ -1787,6 +2056,8 @@ export class Editor {
     if (t === 'lm') { const L = W.levels[+a]; return L ? levelMode(L) : null; }
     if (t === 'fl') { const r = W.flats?.[key.slice(3)]; return r ? structuredClone(r) : null; }
     if (t === 'fp') { const B = W.buildings[+a]; return B?.flatPlans ? structuredClone(B.flatPlans) : null; }
+    if (t === 'fc') { const B = W.buildings[+a]; return B?.flatCfg ? structuredClone(B.flatCfg) : null; }
+    if (t === 'oc') { const B = W.buildings[+a]; return B?.officeCfg ? structuredClone(B.officeCfg) : null; }
     if (t === 'co') { if (!W.terrain) return null; if (c === undefined) return coastClasses(W.terrain)[+a]; const I = (W.terrain.islands || []).find(x => x.id === a); return I ? isleClasses(I, W.terrain)[+c] : null; }
     if (t === 'is') { const I = (W.terrain?.islands || []).find(x => x.id === key.slice(3)); return I ? structuredClone(I) : null; }
     throw new Error(`Unknown state key ${key}`);
@@ -1823,6 +2094,9 @@ export class Editor {
       for (const f of changed || []) if ((cur.h[f] ?? null) !== (want.h?.[f] ?? null)) return false;
       return true;
     }
+    // (a Home Base keep is its owner's, set outside the edits: changed since, it doesn't stand in the way of an undo —
+    // setFloorMarks leaves it as it is now)
+    if (key.startsWith('fm:') && cur && want) return canon(noKeeps(cur)) === canon(noKeeps(want));
     return canon(cur) === canon(want);
   }
   /** The journal entry of a finished batch: the states before and after of every key it changed. */
@@ -1941,6 +2215,8 @@ export class Editor {
       if (why && why.startsWith('Overlaps the ')) { rollback(); return { ok: false, error: `${lowerFirst(why)}, placed there since` }; }
     }
     for (const [B, f, L] of check.values()) if (!levelConnected(B, f, L)) { rollback(); return { ok: false, error: 'that would block the way through' }; }
+    // (each building's floors before they go back — their own ids, B.fid — for setFloorMarks: a Home Base keep's floor)
+    const floorsWere = new Map(keys.filter(k => k.startsWith('fm:')).map(k => [+k.slice(3), [...(W.buildings[+k.slice(3)]?.fid || [])]]));
     for (const k of keys) {
       const [t, a, c] = k.split(':'), want = states[k];
       if (t === 'bp') this.setProps(+a, want, st);
@@ -1948,6 +2224,8 @@ export class Editor {
       else if (t === 'pl') this.setPersonLife(+a, want, st);
       else if (t === 'lm') { const L = W.levels[+a]; if (L && want) { this.setMode(L, want); st.levels.add(+a); } }
       else if (t === 'fp') { const B = W.buildings[+a]; if (B) { if (want) B.flatPlans = structuredClone(want); else delete B.flatPlans; st.blds.add(+a); } }
+      else if (t === 'fc') { const B = W.buildings[+a]; if (B) { if (want) B.flatCfg = structuredClone(want); else delete B.flatCfg; st.blds.add(+a); } }
+      else if (t === 'oc') { const B = W.buildings[+a]; if (B) { if (want) B.officeCfg = structuredClone(want); else delete B.officeCfg; st.blds.add(+a); } }
       else if (t === 'fl') { const fk = k.slice(3), next = { ...(W.flats || {}) }; if (want) next[fk] = structuredClone(want); else delete next[fk]; W.flats = next; st.flats = true; }
       else if (t === 'bf') this.setFloors(+a, want, floors[a] || changedFloors(this.stateOf(k), want), st);
       else if (t === 'bx') { if (want === 1) this.standUp(+a, st); else if (this.standing(+a)) this.removeBuilding(W.buildings[+a], st); }
@@ -1960,6 +2238,8 @@ export class Editor {
       else if (t === 'co') { if (want && W.terrain) { if (c === undefined) this.setCoast(+a, want, st); else if ((W.terrain.islands || []).some(I => I.id === a)) this.setIsleCoast(a, +c, want, st); } }
       else if (t === 'is') this.setIsland(k.slice(3), want, st);
     }
+    // (what names a floor by its number goes back once the floors themselves are back: bld.floorAdd / bld.floorDel)
+    for (const k of keys) if (k.startsWith('fm:')) this.setFloorMarks(+k.slice(3), states[k], st, floorsWere.get(+k.slice(3)));
     const patches = this.app.commit ? this.app.commit(() => this.finish(st)) : this.finish(st);
     if (patches.length) this.app.onPatches(patches, who);
     return { ok: true };
@@ -2003,8 +2283,17 @@ export class Editor {
     for (const f of changed) if (f < want.floors) lv[f] = want.lv[f];
     lv.length = want.floors;
     for (let k = 0; k < Math.max(old, want.floors); k++) st.ctx.add(ctxOf(B.idx, k));
-    if (changed.length) this.jumpInside(B, st, Math.min(...changed, want.floors));
+    // the floors' own ids (B.fid): a floor added or taken out between others moves the floors above; the economy's
+    // venues follow their floors (app.onFloorsMoved), and whoever stands on a moved floor goes to the lobby
+    let moved = -1;
+    if (Array.isArray(want.fid) && Array.isArray(B.fid)) {
+      const at = new Map(want.fid.map((id, f) => [id, f])), map = B.fid.map(id => (at.has(id) ? at.get(id) : -1));
+      if (map.some((nf, f) => nf !== f)) { st.floorMoves.push({ b, map }); moved = map.findIndex((nf, f) => nf !== f); }
+    }
+    if (changed.length || moved >= 0) this.jumpInside(B, st, Math.min(...changed, moved >= 0 ? moved : Infinity, want.floors));
     B.lv = lv; B.floors = want.floors;
+    if (Array.isArray(want.fid)) B.fid = [...want.fid];
+    this.floorIds(B);
     if ((old === 1) !== (want.floors === 1)) { if (want.core) B.core = structuredClone(want.core); else delete B.core; }   // else the core is where bld.place put it
     for (const l of lv) st.levels.add(l);
     st.blds.add(b); st.blv.add(b);
@@ -2022,6 +2311,8 @@ export class Editor {
   finish(st) {
     const W = this.world, sim = this.sim;
     const patches = [];
+    // floors added or taken out between others: what lives outside the world (the economy's venues) follows its floor
+    if (st.floorMoves.length) { try { this.app.onFloorsMoved?.(st.floorMoves); } catch (e) { console.warn('[world] floors moved:', e.message); } }
     if (!st.levels.size && !st.blds.size && !st.people.size && !st.added.length && !st.roads.size && !st.terrain && !st.decor && !st.stations && !st.ferries && !st.wmods && !st.flats && !st.doors) return patches;
     W.version = (W.version || 1) + 1;
     if (!st.levels.size && !st.blds.size && !st.people.size && !st.added.length) {

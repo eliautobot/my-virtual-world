@@ -33,10 +33,12 @@ Source-available under the PolyForm Noncommercial License 1.0.0; see [LICENSING.
 
 [The city](features/city.md) · [building and property](features/building.md) · [residents and agents](features/agents.md) ·
 [Free Will and the Mind](features/free-will-and-mind.md) · [chat and voice](features/chat-and-voice.md) ·
-[work, visitors and posts](features/work-visitors-posts.md) · [the agents' PC](features/agent-pc.md) ·
+[work, visitors and posts](features/work-visitors-posts.md) · [the Building Manager](features/home-base.md) ·
+[the agents' PC](features/agent-pc.md) ·
 [Agent Providers (OpenClaw, Hermes)](features/agent-providers.md) · [AI apps](features/ai-apps.md) ·
 [agents' phones](features/phone.md) · [economy](features/economy.md) · [inventory](features/INVENTORY.md) ·
 [play modules](features/play-modules.md) · [arcade](features/arcade.md) · [floor themes](features/floor-themes.md) ·
+[floor settings, flats and offices](features/floor-settings.md) ·
 [nights out](features/nightlife.md) · [music](features/music.md) · [fishing](features/fishing.md) ·
 [furniture library, goods and dressing](features/furniture-and-goods.md) ·
 [companions](features/companions.md) · [who is at work](features/work-presence.md) · [agent awareness](features/awareness.md) · [the radio host's job](features/radio.md) · [the crowd and the Crowd Studio](features/crowd.md)

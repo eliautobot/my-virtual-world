@@ -8,6 +8,8 @@
 // residents come to (server/economy/businesses.js); an arcade, a lounge or a club is a night out for the whole city, with
 // its own staff and menu (shared/nightlife.js). Floors with flats keep their flats; parks and the airport have none.
 
+import { flatsWhy } from './flat-plan.js';
+
 export const FLOOR_THEMES = Object.freeze([
   { id: 'arcade', name: 'Arcade', icon: '🕹️', venue: 'arcade', blurb: 'Rows of playable arcade cabinets on a neon carpet, a prize counter, a snack corner and a lounge to sit out a turn.' },
   { id: 'lounge', name: 'Lounge', icon: '🛋️', venue: 'lounge_bar', blurb: 'Modern organic and softly lit: velvet sofas and bouclé chairs round stone tables, a terrazzo bar, sculpture, a little stage for music.' },
@@ -18,18 +20,31 @@ export const FLOOR_THEMES = Object.freeze([
   { id: 'gym', name: 'Gym', icon: '🏋️', venue: 'gym', blurb: 'Treadmills, weights, mats and lockers: a gym residents come to.' },
   { id: 'office', name: 'Open Office', icon: '💼', venue: null, blurb: 'Desk clusters, meeting rooms, offices and a kitchen.' },
   { id: 'conference', name: 'Conference', icon: '📊', venue: null, blurb: 'A boardroom and meeting rooms with screens and whiteboards, a reception and a coffee point.' },
+  // (2026-11-30, the product owner: "a new floor theme 'Residential' so that it makes the floor into flats/apartments"):
+  // flats off a corridor, as an apartment building's floors, in any building — homes residents and agents move into
+  { id: 'residential', name: 'Residential', icon: '🛏️', venue: null, flats: true, blurb: 'Flats off a corridor: studios, one- and two-bedroom flats with their own kitchen and bathroom. Homes residents and your agents can move into.' },
 ]);
 export const THEME_IDS = FLOOR_THEMES.map(t => t.id);
 export const themeOf = id => FLOOR_THEMES.find(t => t.id === id) || null;
 
-/** Why floor f of building B can't take a theme, or null. L: its layout (a floor with flats keeps its flats). */
-export function themeWhy(B, f, L = null) {
+/** Why floor f of building B can't take theme `theme` (any theme: null), or null. L: its layout. A floor with flats keeps
+ *  its flats (its people live there); Residential makes a floor flats: not the street floor (it has the way in). */
+export function themeWhy(B, f, L = null, theme = null) {
   if (!B || B.gone) return 'No such building';
   if (B.type === 'park') return 'Parks have no floor themes';
   if (B.type === 'terminal') return "The airport's floors are its own";
+  if (themeOf(theme)?.flats) {
+    if (f === 0) return 'The street floor has the way in: flats go on the floors above';
+    if (L?.units?.length) return 'It has flats already';
+    const no = flatsWhy(B);   // (a flat and its hallway fit: shared/flat-plan.js)
+    if (no) return no;
+    return null;
+  }
   if ((B.type === 'apartment' && f > 0) || L?.units?.length) return 'Floors with flats keep their flats';
   return null;
 }
+/** Whether floor layout L is flats (an apartment building's floors, a Residential floor anywhere): homes. */
+export const hasFlats = L => !!(L?.units?.length);
 
 /** A floor's name as people see it: its own name, or what kind of floor it is; '' when there is nothing to say. */
 export const floorLabel = L => String(L?.name || '').trim();

@@ -70,6 +70,15 @@ browser ──(the world's socket and routes)──► server ──(IPC)──�
     here, never anyone else's, and never the gateway's settings;
   - a member's own connection may name only a public address; a gateway on this machine or the local network is an
     administrator's, the installation's or their own (the server's network is the administrator's).
+- **Whose its agents are** (2026-12-01, the product owner: "every agent that connects through the account profile and has
+  access to them should be under the profile owner, including OpenClaw, Hermes, Grokbot ... or any other agent
+  platform"). An agent made in an account, connected through a person's own connection (scope *account*: OpenClaw,
+  Hermes, any provider) or through an Agent API slot (Settings → Third-party agents: a Grok bot, any SDK agent) belongs to
+  that account (`agents.owner_id`; `server/agent-providers.js` sync, `server/agent-api.js`). One connected for the whole
+  installation (scope *installation*, by an administrator: a gateway on the server's network, Hermes by command line) has
+  no account of its own (`owner_id` null) and is the **world owner's** (`Agents.isOwner`; `Agents.ownerAccount` for what
+  acts for or tells its owner: Home Base, posts, placement). Shares let others use or manage it; it stays the world
+  owner's.
 - **Its agents are agents** (`server/agents.js`): each agent the gateway lists has an agent record (`connection_id`, its
   OpenClaw id as `native_id`), owned like the connection, shared like any agent, and listed in the chat window - named
   and badged as OpenClaw shows them: `agents.list` carries only what OpenClaw's settings give, so each agent's

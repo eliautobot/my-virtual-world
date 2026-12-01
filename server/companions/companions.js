@@ -61,6 +61,7 @@ const WHY = Object.freeze({
   leader_left: 'you left the world', leader_gone: 'the one it was with is no longer around', nowhere: 'it could not get there',
   not_possible: 'it could not do that right now', done: 'its time there was up', dismissed: 'you dismissed it', no_money: 'it has too little money for that place',
   no_job: 'it has no job', no_home: 'it has no home', nobody: 'there was nobody to go with', needs: 'it was too hungry or too tired to go on',
+  home_base: 'it is kept in a building or on a floor (Allow Open World in that building\'s Building Manager lets it out; "follow me" takes it along with you)',
 });
 /** Why it could not sit down (Brain.sitWith's why), in words: w = { me, meIs, lead, is } — for its owner (its name; they
  *  are "you") or for its own brain (it is "you"; they by name). */

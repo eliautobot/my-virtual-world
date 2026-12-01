@@ -24,10 +24,11 @@
 //            only between agents that count each other as friends, whose owners are friends, as each owner allows
 // What it may do is what its body may do: no money moves, no building, nothing of its owner's. Each action is rate limited.
 import { evalPlan } from './sim/plan.js';
-import { formatClock, WALK_SPEED, worldSeconds } from '../shared/constants.js';
+import { formatClock, WALK_SPEED, worldSeconds, ctxB } from '../shared/constants.js';
 import { F_HIDDEN } from '../shared/proto.js';
 import { inFootprint } from '../shared/geom.js';
 import { AgentApiError } from './agent-api.js';
+import { hoursWords } from '../shared/home-base.js';
 import { worldTimeFrom } from './agent-social/social.js';
 import { aiName } from './mind/speech.js';
 import { NO_INVENTING } from './mind/prompt.js';
@@ -53,6 +54,7 @@ const WHY_TEXT = Object.freeze({
   done: 'its time was up', nobody: 'they are not in the city right now', not_found: 'you looked for a long while and didn\'t reach them', private: 'they are somewhere private (a home or an office): you only meet people outdoors, in public places or where you are',
   not_possible: 'not possible right now (full or closed): you carry on with what you were doing', no_body: 'you have no body in the city right now',
   needs: 'you were too hungry or too tired to go on',
+  home_base: 'your owner keeps you in a building or on a floor now (see me.homeBase): you go nowhere outside it, except along with your owner in person',
 });
 export const WORLD_LIMITS = Object.freeze({
   doGapMs: 10000,        // between two orders (do, go, meet, stop)
@@ -188,9 +190,26 @@ export class AgentWorld {
       for (const v of list) {
         const key = `${v.b}:${v.f}`;
         if (seen.has(key)) continue;   // (a venue is listed once per floor, whatever its rooms)
+        if (!brain.mayGo(a, v.b, v.f)) continue;   // (kept at its Home Base: only the places in its building — shared/home-base.js)
         seen.add(key);
         const d = Math.hypot(v.x - me.x, v.z - me.z);
         out.push({ name: this.label(sim, v.b, v.f), kind: k, distanceM: Math.round(d), walkWorldMinutesAtLeast: Math.max(1, Math.round(d / per)), affordable: econ ? econ.canSpend(a, k, k === 'restaurant') : true, venue: v });
+      }
+    }
+    // floors their owner named ("the IT floor", 2026-11-30) in the buildings this agent belongs to — where it is kept, lives,
+    // works, is now: places to go too (a while there: sim/agents.js floorVisit)
+    if (!kind || kind === 'floor') {
+      const p = a.p, bs = new Set([p.keep?.b, p.keepFloor?.b, p.home?.b, p.job?.b, p.post?.b, me.ctx >= 0 ? ctxB(me.ctx) : null].filter(Number.isInteger));
+      for (const b of bs) {
+        const B = sim.world.buildings[b];
+        if (!B || B.gone || B.type === 'park') continue;
+        for (let f = 0; f < B.floors; f++) {
+          const L = sim.world.levels[B.lv[f]], key = `${b}:${f}`;
+          if (!L?.named || !L.name || L.venue || seen.has(key) || !brain.mayGo(a, b, f)) continue;
+          seen.add(key);
+          const d = Math.hypot(B.x - me.x, B.z - me.z);
+          out.push({ name: this.label(sim, b, f), alias: aiName(L.name, ''), kind: 'floor', distanceM: Math.round(d), walkWorldMinutesAtLeast: Math.max(1, Math.round(d / per)), affordable: true, venue: { b, f, x: B.x, z: B.z } });
+        }
       }
     }
     // two buildings may share a name (two "Store 21"s): those say their street corner too, so each name is one place
@@ -209,7 +228,8 @@ export class AgentWorld {
     if (!want) return { why: 'name a place (look shows places nearby)' };
     const all = this.places(sim, i, null, Infinity);
     const base = n => norm(String(n).replace(/\s*\([^)]*\)$/, '').split(',')[0]);
-    const exact = all.filter(p => norm(p.name) === want || base(p.name) === want);
+    const bare = want.replace(/^the\s+/, '');
+    const exact = all.filter(p => norm(p.name) === want || base(p.name) === want || (p.alias && [want, bare].includes(norm(p.alias))));
     const found = exact.length ? exact : all.filter(p => norm(p.name).includes(want));
     if (!found.length) return { why: `no place called "${clean(name, 60)}" (look shows places nearby)` };
     const names = [...new Set(found.map(p => p.name))];
@@ -416,6 +436,15 @@ export class AgentWorld {
       heard,
       plans: life.intentions(a.id).filter(p => p.status === 'open').map(p => ({ id: p.id, kind: p.kind, text: p.text })),
     };
+    // (where its owner keeps it and when, a fact like its home and its job — its building, its floor: shared/home-base.js)
+    const fact = k => { const B = k ? sim.world.buildings[k.b] : null; return B && !B.gone ? { building: aiName(B.name, 'a building'), ...(k.f >= 0 ? { floor: k.f + 1 } : {}), when: k.mode === 'hours' ? hoursWords(k) : 'all the time' } : null; };
+    const pk = sim.people[i], inB = fact(pk?.keep), onF = fact(pk?.keepFloor);
+    if (inB || onF) {
+      const now0 = sim.brain.keepOf(sim.agents[i], now);
+      out.me.homeBase = { ...(inB ? { keepInBuilding: inB } : {}), ...(onF ? { keepOnFloor: onF } : {}), keptThereNow: !!now0,
+        ...(now0 ? { heldNow: { building: aiName(sim.world.buildings[now0.b]?.name, 'a building'), ...(now0.f >= 0 ? { floor: now0.f + 1 } : {}) } } : {}),
+        rule: 'your floor while its hours are on, else your building while its hours are on, else anywhere' };
+    }
     const social = this.socialOf(), inv = social ? social.invitesOf(a.id) : [];
     if (inv.length) out.invites = inv;
     // its senses (server/senses/, docs/features/awareness.md): exactly where it is (the seat of a car, the floor, the

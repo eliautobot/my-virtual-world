@@ -249,6 +249,18 @@ export class Realty {
     this._end(L, actor ? (this.mine(actor, tenant) ? 'the tenant ended it' : 'the landlord ended it') : why);
     return this.leaseView(this.q.lease.get(this.w, L.id));
   }
+  /** Ends tenant s's flat leases outside building b (its AI agent lives at its Home Base there now and would pay rent
+   *  twice: server/home-base/) — its paid days stand, nothing more is owed. → how many ended. */
+  endFlatsOutside(s, b, why = 'it moved into its Home Base') {
+    let n = 0;
+    for (const L of this.q.ofTenant.all(this.w, s.kind, String(s.id))) {
+      if (!['active', 'due'].includes(L.status) || parseVenueRef(L.target)) continue;
+      const F = findFlat(this.e.d.world(), L.target);
+      if (F && F.b === b) continue;
+      this._end(L, why); n++;
+    }
+    return n;
+  }
   _end(L, why) {
     this.e.dbs.tx(() => {
       this.q.setLease.run({ status: 'ended', paid: L.paid_through, due: L.due_since, ended: this.e.now(), why, w: this.w, id: L.id });
@@ -336,16 +348,15 @@ export class Realty {
   guardOp(o, ed) {
     const W = this.e.d.world(), B = W?.buildings?.[o.b | 0];
     if (!B || B.gone) return null;
-    const vl = B.type === 'apartment' ? null : this.venueLeases(B);
+    const vl = this.venueLeases(B);
     if (vl?.size) {
       switch (o.op) {
-        case 'lvl.clear': case 'lvl.regen': case 'lvl.reset': case 'lvl.apply': case 'lvl.theme': return vl.has(o.f | 0) ? `${vl.get(o.f | 0)} is let for Virtual Coin: its floor can't be re-laid while the lease runs` : null;
+        case 'lvl.clear': case 'lvl.regen': case 'lvl.reset': case 'lvl.apply': case 'lvl.theme': case 'lvl.flats': case 'lvl.office': return vl.has(o.f | 0) ? `${vl.get(o.f | 0)} is let for Virtual Coin: its floor can't be re-laid while the lease runs` : null;
         case 'lvl.name': return vl.has(o.f | 0) ? `${vl.get(o.f | 0)} is let for Virtual Coin: it keeps its name while the lease runs` : null;
-        case 'bld.del': case 'bld.floors': case 'bld.place': return `${[...vl.values()][0]} is let for Virtual Coin: end the lease first`;
+        case 'bld.del': case 'bld.floors': case 'bld.floorAdd': case 'bld.floorDel': case 'bld.place': return `${[...vl.values()][0]} is let for Virtual Coin: end the lease first`;
         default: return null;
       }
     }
-    if (B.type !== 'apartment') return null;
     const claims = this.claims();
     if (!claims.size) return null;
     const mineHere = [...claims].filter(([ref]) => ref.startsWith(`${B.id}/`));
@@ -354,8 +365,8 @@ export class Realty {
     switch (o.op) {
       case 'flat.set': { const why = onFlat(o.f | 0, o.u | 0); return why && (o.deal !== undefined || o.tenants !== undefined || o.owner !== undefined || o.rent !== undefined) ? `This flat is ${why}: its deal changes through the economy` : null; }
       case 'flat.add': case 'flat.del': { const why = onFlat(o.f | 0, o.u | 0); return why ? `This flat is ${why}` : null; }
-      case 'lvl.clear': case 'lvl.regen': case 'lvl.reset': case 'lvl.apply': case 'lvl.theme': { for (const [ref, why] of mineHere) if (ref.startsWith(`${B.id}/${o.f | 0}/`)) return `A flat on this floor is ${why}`; return null; }
-      case 'bld.del': case 'bld.floors': case 'bld.place': return `A flat in this building is ${mineHere[0][1]}`;
+      case 'lvl.clear': case 'lvl.regen': case 'lvl.reset': case 'lvl.apply': case 'lvl.theme': case 'lvl.flats': case 'lvl.office': { for (const [ref, why] of mineHere) if (ref.startsWith(`${B.id}/${o.f | 0}/`)) return `A flat on this floor is ${why}`; return null; }
+      case 'bld.del': case 'bld.floors': case 'bld.floorAdd': case 'bld.floorDel': case 'bld.place': return `A flat in this building is ${mineHere[0][1]}`;
       default: void ed; return null;
     }
   }
@@ -385,7 +396,7 @@ export class Realty {
       } else if (kind === 'lv' || kind === 'lm') {
         const lv = Number(rest);
         for (const B of W.buildings || []) {
-          if (!B || B.gone || B.type !== 'apartment' || !B.lv?.includes(lv)) continue;
+          if (!B || B.gone || !B.lv?.includes(lv)) continue;
           for (const [ref, why] of inB(B)) { const r = parseFlatRef(ref); if (r && B.lv[r.f] === lv) return `That change touched a floor with a flat ${why}`; }
         }
       }

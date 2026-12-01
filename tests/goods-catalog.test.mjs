@@ -21,13 +21,16 @@ import { startServer, ownerSession, tempDir } from '../tools/lib/testserver.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const readJson = f => JSON.parse(fs.readFileSync(path.join(ROOT, f), 'utf8'));
-// MVW's pieces and the Amazon furniture library as they were before the goods (7,842 types, in this order)
-const PREFIX_SHA1 = 'e3141517c4c670719b830b25eb3674e0a5f098d2', PREFIX_N = 7842;
+// MVW's pieces and the Amazon furniture library as they were before the goods (7,842 types, in this order), and MVW's
+// pieces added since (each after the pieces before it, in this order: shared/catalog.js)
+const PREFIX_SHA1 = 'e3141517c4c670719b830b25eb3674e0a5f098d2', PREFIX_N = 7842, ADDED = ['cubicle'];
 
 test('the goods are appended: earlier types, their order and ids unchanged', () => {
   const first = TYPE_LIST.findIndex(t => CATALOG[t].goods);
-  assert.equal(first, PREFIX_N, 'the goods start after the 7,842 earlier types');
-  assert.equal(crypto.createHash('sha1').update(TYPE_LIST.slice(0, first).join('\n')).digest('hex'), PREFIX_SHA1, 'earlier types and order unchanged');
+  assert.equal(first, PREFIX_N + ADDED.length, `the goods start after the 7,842 earlier types and the ${ADDED.length} added since`);
+  assert.equal(crypto.createHash('sha1').update(TYPE_LIST.slice(0, first).filter(t => !ADDED.includes(t)).join('\n')).digest('hex'), PREFIX_SHA1, 'earlier types and order unchanged');
+  assert.deepEqual(TYPE_LIST.slice(0, first).filter(t => ADDED.includes(t)), ADDED, 'the pieces added since, in their order');
+  assert.ok(ADDED.every(t => !CATALOG[t].abo && !CATALOG[t].goods && TYPE_LIST.indexOf(t) < TYPE_LIST.findIndex(x => CATALOG[x].abo)), 'among MVW\'s own pieces, before the Amazon library');
   assert.ok(TYPE_LIST.slice(first).every(t => CATALOG[t].goods), 'nothing but goods after them');
   assert.equal(TYPE_LIST.length, first + GOODS_LIB.length);
   // the goods' own order is the pinned map's

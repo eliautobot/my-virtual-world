@@ -666,11 +666,12 @@ function talkSel() {
 }
 /** The flats of the floor being looked at (an apartment floor): a button each, opening the flat's window (ui/flats.js). */
 function flatsRow(B, b) {
-  if (S.focus.b !== b || B.type !== 'apartment') return '';
+  if (S.focus.b !== b || B.type === 'park') return '';   // (flats in any building: a Residential floor)
   const L = S.world.levels[B.lv[S.focus.f]], n = L?.units?.length || 0;
   if (!n) return '';
   const tag = u => { const r = flatRecord(b, S.focus.f, u); return r ? (r.locked ? '🔒' : '') + (r.deal === 'sold' ? ' sold' : r.deal === 'rented' ? ' let' : r.deal === 'assigned' ? ' assigned' : '') : ''; };
-  return `<div class="hint">Flats on floor ${S.focus.f + 1} — tap one for who lives there, visitors and the deal</div><div class="flatrow">${Array.from({ length: n }, (_, u) => `<button class="btn" data-u="${u}" title="Flat ${u + 1}">${u + 1}<small>${esc(tag(u))}</small></button>`).join('')}</div>`;
+  const lay = mayOn(B, 'furnish') ? '<button type="button" class="btn small fs-flats" title="How many flats this floor has, its hallway, who lives in each (Floor settings)">⚙ Flats layout</button>' : '';
+  return `<div class="hint sel-fhint"><span>Flats on floor ${S.focus.f + 1} — tap one for who lives there, visitors and the deal</span>${lay}</div><div class="flatrow">${Array.from({ length: n }, (_, u) => `<button class="btn" data-u="${u}" title="Flat ${u + 1}">${u + 1}<small>${esc(tag(u))}</small></button>`).join('')}</div>`;
 }
 function showBuilding(b) {
   const B = bld(b); if (!B) return hideInsp();
@@ -684,7 +685,7 @@ function showBuilding(b) {
     ${B.mixed && B.shopName ? `<div class="role">Street level: ${esc(B.shopName)}</div>` : ''}</div>${favBtn(B)}</div>
   <div class="act"><div class="ic">👥</div><div><div class="lb occ">Counting people…</div><div class="pl occ2"></div></div></div>
   <div class="row bld-btns">${park ? '<button class="btn primary look">🔍 Visit</button>' : '<button class="btn primary look">🔍 Look inside</button>'}${mayOn(B, 'furnish') ? '<button class="btn furn">🛋️ Furnish</button>' : ''}${mayOn(B, 'build') ? '<button class="btn edit">🏗️ Edit</button><button class="btn place" title="Handles on the building: move, resize, turn, floors">✥ Move</button>' : ''}</div>
-  <div class="sel-place">${flatsRow(B, b)}${park ? '' : `<div class="hint">Floors — click one to look inside${B.lv.some(lv => levelMode(S.world.levels[lv]) !== 'auto') ? ' · ✎ changed by hand · ○ empty' : ''}</div><div class="floors">${Array.from({ length: B.floors }, (_, f) => `<button class="btn" data-f="${f}" data-fm="${levelMode(S.world.levels[B.lv[f]])}" title="${esc(`Floor ${f + 1}${flName(B, f) ? ` · ${flName(B, f)}` : ''}`)}">${f + 1}<small></small></button>`).join('')}</div>`}</div>
+  <div class="sel-place">${flatsRow(B, b)}${park ? '' : `<div class="hint sel-fhint"><span>Floors — click one to look inside${B.lv.some(lv => levelMode(S.world.levels[lv]) !== 'auto') ? ' · ✎ changed by hand · ○ empty' : ''}</span>${mayOn(B, 'furnish') ? '<button type="button" class="btn small fs-open" title="A floor\'s name, theme, flats and layout; add a floor or take one out">⚙ Floor settings</button>' : ''}</div><div class="floors">${Array.from({ length: B.floors }, (_, f) => `<button class="btn" data-f="${f}" data-fm="${levelMode(S.world.levels[B.lv[f]])}" title="${esc(`Floor ${f + 1}${flName(B, f) ? ` · ${flName(B, f)}` : ''}`)}">${f + 1}<small></small></button>`).join('')}</div>`}</div>
   <div class="sel-slot"></div>`;
   E.inspBody.className = 'body scroll sel-place-card';
   selCard(`b${b}`);
@@ -699,6 +700,9 @@ function showBuilding(b) {
   if (q('.place')) q('.place').onclick = () => app.place?.edit(b);
   if (E.bd.floors) E.bd.floors.onclick = e => { const btn = e.target.closest('.btn'); if (btn) lookInside(b, +btn.dataset.f); };
   if (q('.flatrow')) q('.flatrow').onclick = e => { const btn = e.target.closest('[data-u]'); if (btn) openFlat(b, S.focus.f, +btn.dataset.u); };
+  // Floor Settings (ui/floor-settings.js): the floor looked into, else the one picked, else the street floor
+  if (q('.fs-open')) q('.fs-open').onclick = () => app.floorSettings?.open(b, S.focus.b === b ? S.focus.f : S.selB === b && S.selF !== null ? S.selF : 0);
+  if (q('.fs-flats')) q('.fs-flats').onclick = () => app.floorSettings?.open(b, S.focus.f, { tab: 'flats' });
   markFloors();
   E.flRO?.disconnect();
   if (E.bd.floors) { E.flRO = new ResizeObserver(() => floorInView()); E.flRO.observe(E.bd.floors); }

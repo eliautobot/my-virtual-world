@@ -86,6 +86,8 @@ import { PcBrowser, CdpPage } from './pc/browser.js';
 import { addPhoneRoutes } from './phone/routes.js';
 import { Posts } from './agent-posts/posts.js';
 import { addPostRoutes } from './agent-posts/routes.js';
+import { HomeBase } from './home-base/home-base.js';
+import { addHomeBaseRoutes } from './home-base/routes.js';
 import { Companions } from './companions/companions.js';
 import { addCompanionRoutes } from './companions/routes.js';
 import { Outings } from './companions/outings.js';
@@ -372,7 +374,9 @@ if (!Array.isArray(people) || !people.length) people = generatePopulation(world,
 else for (const p of people) validatePerson(world, index, p);
 reassign(world, index, people, new RNG('boot:' + Date.now()));
 // Residents that are agents already (the platform's) get records owned by the installation's owner; nothing changes for them.
-agents = new Agents(dbs, { audit, resolver: peopleResolver(() => people), log });
+// (the world owner: the account an agent of no account's belongs to — one connected for the whole installation)
+const worldOwnerAccountQ = dbs.db.prepare("SELECT id FROM accounts WHERE world_id = ? AND role = 'owner' AND status = 'active' ORDER BY id LIMIT 1");
+agents = new Agents(dbs, { audit, resolver: peopleResolver(() => people), log, worldOwner: () => worldOwnerAccountQ.get(dbs.worldId)?.id ?? null });
 agents.sync(people);
 
 // Agent providers run in one supervised helper process, so a provider fault cannot stall the world (WP2.2, A9). The chat
@@ -669,6 +673,9 @@ const app = {
   save,
   commit: commitWorld,
   onNote(text) { if (activity) activity.add({ kind: 'residents', text }); },   // newcomers arriving (WP1.8)
+  // floors added or taken out between others (edit.js bld.floorAdd / bld.floorDel, and their undo): a venue's business
+  // follows its floor (before economy.worldChanged syncs the venues, below)
+  onFloorsMoved(moves) { const bz = economy?.econ?.parts?.businesses; if (bz) { const n = bz.moveFloors(moves); if (n) log.info?.(`[economy] ${n} venue business${n === 1 ? '' : 'es'} followed ${n === 1 ? 'its floor' : 'their floors'}`); } },
   onPatches(patches, who) {
     worldCache = null; peopleCache = {};
     broadcast({ t: 'patch', version: world.version, patches, who });
@@ -1441,6 +1448,7 @@ players.lotsOf = id => property.heldBy({ kind: 'account', id: String(id) });   /
 addGuideRoutes(router, new Guide({ dbs, world: () => world, settings, can: (P, c) => perms.allowed(P, c), landForSale: () => !!economy?.econ?.enabled() }));
 // The economy (docs/features/ECONOMY.md, server/economy/): Virtual Coin wallets for every player, agent, resident, business
 // and the city; the living economy the residents run; the city's budget; the markets. Off until the owner turns it on.
+let homeBase = null;   // Home Base (server/home-base/), set once the posts exist (below): its rent the economy settles
 {
   const ownerQ = dbs.db.prepare("SELECT id FROM accounts WHERE world_id = ? AND role = 'owner' AND status = 'active'");
   const ownerId = () => ownerQ.get(dbs.worldId)?.id ?? null;
@@ -1480,7 +1488,9 @@ addGuideRoutes(router, new Guide({ dbs, world: () => world, settings, can: (P, c
       if (owner == null) return;
       notifyAccount(owner, { t: 'mind', ev: 'note', agent: { id: a.id, name: a.name, emoji: a.emoji || '' },
         text: `${a.name} hasn't been paid for ${days} days at ${biz.name}: its wallet is short. It stays at the ${post ? 'post' : 'work'} you gave it; add money to ${biz.name} (Wallet → Businesses) so it can pay its wages.` });
-    } });
+    },
+    // Home Base rent its agents couldn't pay (economy/households.js keptRent): let go, their owners told
+    homeBaseShort: list => homeBase?.rentShort(list) });
   economy.start();
 }
 // What each town needs (server/town-needs.js, 2026-10-23): for everyone, the economy window's town layer — homes, jobs,
@@ -1845,6 +1855,15 @@ const posts = new Posts({ sim: () => sim, world: () => world, agents, perms, pro
   roleOf: id => postRoleQ.get(dbs.worldId, Number(id))?.role || null, notify: (id, m) => notifyAccount(id, m), moved: () => settleSoon(),
   pay: (b, f, id, k) => economy?.econ?.parts?.households?.payInfo(b, f, id, k) ?? null }).attach();
 addPostRoutes(router, posts, { agents });
+// Home Base (server/home-base/, docs/features/home-base.md): an owner keeps agents of their own in a building they own — the
+// rule is the world's (server/sim/agents.js: nothing outside offered while kept); this is the owner's side of it
+homeBase = new HomeBase({ sim: () => sim, world: () => world, agents, posts, rights: lotRights, log,
+  save: marks => { if (marks?.people) peopleCache = {}; save(marks); },
+  roleOf: id => postRoleQ.get(dbs.worldId, Number(id))?.role || null, notify: (id, m) => notifyAccount(id, m),
+  leases: (agentId, b) => economy?.econ?.enabled?.() ? economy.econ.parts.realty?.endFlatsOutside?.({ kind: 'agent', id: String(agentId) }, b) || 0 : 0,
+  // (the usual wages its window's Pay & rent shows: what a desk or a counter there pays an hour, the economy on)
+  wage: () => { const e = economy?.econ; if (!e?.enabled?.()) return null; const p = e.policy(); return { office: p.wages.office, receptionist: p.wages.receptionist, min: p.minWage }; } }).attach();
+addHomeBaseRoutes(router, () => homeBase);
 // Companions (server/companions/, docs/features/companions.md): an agent goes with its owner (Player mode: follow me, get
 // in the car), waits somewhere, meets up with others or goes with another of its owner's agents (sim mode too) — by a
 // command (its chat, its card, the Companions panel) or its own AI's choice; one order on its body, before its routine

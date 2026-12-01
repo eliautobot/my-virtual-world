@@ -18,6 +18,8 @@ import { NIGHTLIFE_OPEN, DRINKS, roleAt, ROLE_TITLE, ROLE_USE } from '../../shar
 import { shiftClock, worksOn } from '../../shared/shifts.js';
 import { COMPANION_MOVES, COMPANION_KINDS } from './companion-moves.js';
 import { DECOR_SEATS } from './decor-seats.js';
+import { keptAt, inKeep, activeKeep, isKept } from '../../shared/home-base.js';
+import { doorPoints } from '../../shared/building.js';
 
 const U = USE_ID;
 const NEEDS = ['hunger', 'energy', 'social', 'fun', 'hygiene'];
@@ -48,6 +50,11 @@ function wpick(rng, opts) {
 const LAPTOP_SEATS = Object.freeze(['eat']);
 const LOUNGE_OPTS = Object.freeze([['pingpong', 2], ['play', 1.5], ['music', 0.8], ['dance', 1.2], ['eat', 1.2], ['relax', 1.5]]);
 const LOUNGE_USES = LOUNGE_OPTS.map(o => o[0]);
+/** Free-time kinds that happen at a venue, and the venue kind (index.venues): kept at its Home Base, only those there. */
+/** m: a kept agent this close to its Home Base's door walks back in (a few seconds: across the street); further — a walk
+ *  round the blocks takes real minutes — it steps in at the door at once. */
+const KEEP_WALK_M = 40;
+const KEPT_VENUE = Object.freeze({ cafe: 'cafe', shop: 'shop', gym: 'gym', bar: 'restaurant', arcade: 'arcade', lounge_bar: 'lounge_bar', club: 'club' });
 
 // What a message (or a talk in the city) interrupted, it goes back to afterwards (Brain.bookmark / resumeActivity; 2026-10-12:
 // "the bug itself is that it causes a redo of the decision, dismissing what it had already planned"). Not work (the
@@ -63,16 +70,19 @@ const REFLEXES = Object.freeze([
   // an AI agent its owner posted at a piece of furniture stays there around the clock (server/agent-posts/): before
   // anything else, and never a Free Will choice
   { id: 'post', when: (B, a) => !!a.p.post, act: (B, a, P) => B.postDuty(a, P) },
+  // Home Base (shared/home-base.js): kept in a building and outside it — back there first, on foot (a rule of the world,
+  // not a choice: nothing outside is offered while it is kept)
+  { id: 'homebase', when: (B, a, P) => B.awayFromKeep(a, P), act: (B, a, P) => B.goKeep(a, P) },
   { id: 'task', when: (B, a) => !!a.p.vip && B.sim.presence.isWorking(a.p.agentId), act: (B, a, P, h, day) => B.taskWork(a, P, h, day) },
   { id: 'morning', when: (B, a, P, h) => a.queue.length > 0 && !(B.sleepTime(a, h) && B.justFinishedTask(a, P.t)), act: (B, a, P, h, day) => { while (a.queue.length) { const q = a.queue.shift(); if (B.task(a, P, q, h, day)) return true; } return false; } },
   { id: 'sleep', when: (B, a, P, h) => B.sleepTime(a, h), act: (B, a, P, h) => (B.sleep(a, P, h), true) },
   // (a performer in the middle of a set holds out till it ends unless there is nothing left: the show goes on)
   { id: 'starving', when: (B, a, P, h, day, n) => n.hunger < (B.onStage(a, h, day) ? 0.04 : 0.2), act: (B, a, P, h, day) => B.eat(a, P, h, day) },
-  { id: 'filthy', when: (B, a, P, h, day, n) => n.hygiene < 0.18, act: (B, a, P) => !!B.homeUse(a, P, ['shower'], [6, 12]) },
+  { id: 'filthy', when: (B, a, P, h, day, n) => n.hygiene < 0.18, act: (B, a, P) => !!(B.homeUse(a, P, ['shower'], [6, 12]) || B.keptUse(a, P, ['shower'], [6, 12], { kind: 'home' })) },
   { id: 'shift', when: (B, a, P, h, day) => B.onShift(a, P, h, day), act: (B, a, P, h, day) => (B.work(a, P, h, day, false), true) },
   { id: 'meal', when: (B, a, P, h, day, n) => B.mealDue(a, h, day, n), act: (B, a, P, h, day) => B.eat(a, P, h, day) },
   { id: 'exhausted', when: (B, a, P, h, day, n) => n.energy < 0.22, act: (B, a, P, h) => B.rest(a, P, h) },
-  { id: 'shower', when: (B, a, P, h, day, n) => n.hygiene < 0.35 && (h > 17 || h < 10), act: (B, a, P) => !!B.homeUse(a, P, ['shower'], [6, 12]) },
+  { id: 'shower', when: (B, a, P, h, day, n) => n.hygiene < 0.35 && (h > 17 || h < 10), act: (B, a, P) => !!(B.homeUse(a, P, ['shower'], [6, 12]) || B.keptUse(a, P, ['shower'], [6, 12], { kind: 'home' })) },
 ]);
 
 export function makeAgent(i, p, seed) {
@@ -349,6 +359,7 @@ export class Brain {
     const L = this.W.levels[B.lv[f]];
     if (L && NIGHTLIFE_OPEN[L.venue] && L.name && !L.named) return `${B.name} ${L.name}`;   // (a night out with its theme's name: whose it is)
     if (L && L.venue && L.venue !== 'lounge' && L.name) return L.name;
+    if (L && L.named && L.name && !L.venue && B.type !== 'park') return `${B.name}, ${L.name}`;   // (a floor its owner named: "the IT floor")
     if (B.type === 'park' || f === 0) return B.name;
     if (L && L.venue === 'lounge') return `${B.name} ${L.name}`;
     return `${B.name}, floor ${f + 1}`;
@@ -428,6 +439,7 @@ export class Brain {
   slotBegin(a, P, b, f, id, k, o = {}) {
     const B = this.W.buildings[b], e = this.index.entry(b, f, id);
     if (!B || !e || !e.slots[k]) return null;
+    if (!this.mayGo(a, b, f, P.t)) return null;   // (Home Base: nothing outside the building it is kept in)
     if (!o.noReserve && !this.reserve(a, b, f, id, k, o.win || [P.t, Infinity])) return null;
     const s = e.slots[k], ctx = ctxOf(b, f), y = floorAt(this.W.buildings[b], f);
     // Normally the approach point; nav.approach moves it when no entrance reaches it or a wall separates it from the slot.
@@ -504,7 +516,7 @@ export class Brain {
     }
     if (!st) return null;
     const useName = o.use || st.s.use;
-    this.act(a, o.kind || 'visit', useName, P, { ...this.slotInfo(st), ...hs, place: o.place || this.placeName(b, f), ...(this.food && o.order ? { order: o.order } : {}), ...(o.buy ? { buy: o.buy } : {}) });
+    this.act(a, o.kind || 'visit', useName, P, { ...this.slotInfo(st), ...hs, place: o.place || this.placeName(b, f), ...(this.food && o.order ? { order: o.order } : {}), ...(o.buy ? { buy: o.buy } : {}), ...(o.label ? { label: o.label, icon: o.icon } : {}) });
     return { st, hs };
   }
 
@@ -555,6 +567,193 @@ export class Brain {
     return !!(this.homeUse(a, P, ['eat'], [10, 30], { use: 'phone', anim: A.sit_phone, prop: PROP.phone }) || this.homeUse(a, P, ['relax'], dur));
   }
 
+  // ------------------------------------------------------------------ Home Base (server/home-base/, shared/home-base.js)
+  // Kept in a building (or one floor of it) by its owner, all the time or during set hours: the world offers it nowhere
+  // outside — every seat (slotBegin), venue (pickVenue), free-time kind (leisureOptions), task spot (taskWays), shift
+  // (onShift) and order (order, choose) is checked here, so the rule holds whatever decides (the routine, Free Will, its
+  // own AI, its owner's commands). Only its owner in person takes it out ("follow me": server/companions/); let go, it
+  // comes back. (2026-11-30, the product owner: "agents still leave the building ... Keep All at home base"; kept means
+  // kept: a keep takes hold at once — an agent out in town steps in at the building's door, not a walk of real minutes.)
+  /** Whether agent a is kept at all (either layer: shared/home-base.js), whatever the hour. */
+  kept(a) { return isKept(a.p); }
+  /** The keep that holds agent a at world hour h of day `day`, or null: its floor layer while on, else its building layer
+   *  while on (shared/home-base.js activeKeep), else none — or out with its owner in person (escort: false asks for the
+   *  keep whatever its order). Pure (Free Will asks ahead with it). */
+  keepAt(a, h, day, escort = true) {
+    if (!isKept(a.p)) return null;
+    if (escort && this.escorted(a, this.sim.now())) return null;
+    return activeKeep(a.p, h, day, this.W);
+  }
+  /** Whether agent a is out with a person at time t: following them in person (Player mode's "follow me", their car). */
+  escorted(a, t) { return !!(a.order && a.order.until > t && a.order.kind === 'follow' && a.order.lead?.kind === 'player'); }
+  /** The keep that holds agent a at sim time t, or null. */
+  keepOf(a, t = this.sim.now()) { return isKept(a.p) ? this.keepAt(a, this.hour(t), this.day(t)) : null; }
+  /** Whether agent a may be on floor f of building b at sim time t (anywhere, unless Home Base keeps it elsewhere). */
+  mayGo(a, b, f, t = this.sim.now()) { if (!isKept(a.p)) return true; const k = this.keepOf(a, t); return !k || inKeep(k, b, f); }
+  /** The same at world hour h of day `day`. */
+  mayGoAt(a, b, f, h, day) { if (!isKept(a.p)) return true; const k = this.keepAt(a, h, day); return !k || inKeep(k, b, f); }
+  /** Whether plan P stands outside the place Home Base keeps agent a in (outdoors, underground, another building or floor). */
+  awayFromKeep(a, P) {
+    if (!isKept(a.p)) return false;
+    const k = this.keepOf(a, P.t);
+    return !!k && !(P.ctx >= 0 && inKeep(k, ctxB(P.ctx), ctxF(P.ctx)));
+  }
+  /** The floors of keep k for agent a: its own first (where it lives, where it works), then the rest from the ground up. */
+  keepFloors(a, k) {
+    const B = this.W.buildings[k.b];
+    if (!B || B.gone) return [];
+    if (Number.isInteger(k.f) && k.f >= 0) return k.f < B.floors ? [k.f] : [];
+    const out = [], add = f => { if (Number.isInteger(f) && f >= 0 && f < B.floors && !out.includes(f)) out.push(f); };
+    if (a.p.home?.b === k.b) add(a.p.home.f);
+    if (a.p.job?.b === k.b) add(a.p.job.f);
+    for (let f = 0; f < B.floors; f++) add(f);
+    return out;
+  }
+  /** Back to its Home Base from wherever it is: a walk when the building is near (KEEP_WALK_M), else in at its door at
+   *  once (a keep takes hold now, not after a walk across town); then up to its floor and a look round inside. */
+  goKeep(a, P) {
+    const k = this.keepOf(a, P.t);
+    if (!k) return false;
+    const B = this.W.buildings[k.b];
+    if (B && !(P.ctx >= 0 && ctxB(P.ctx) === k.b)) {
+      const door = this.keepDoor(B);
+      if (door && Math.hypot(door.x - P.x, door.z - P.z) > KEEP_WALK_M) { P.standUp(); P.jump(door.x, door.y, door.z, door.ctx); }
+    }
+    for (const f of this.keepFloors(a, k).slice(0, 4)) if (this.stroll(a, P, k.b, f, { label: k.f >= 0 ? 'Going to its floor' : 'Back inside', icon: k.f >= 0 ? '📌' : '🏢' })) return true;
+    return false;
+  }
+  /** Just inside building B's way in, on its street floor: where one stepping in stands. */
+  keepDoor(B) {
+    const dp = doorPoints(B);
+    if (!dp?.inside) return null;
+    const w = toWorld(B, dp.inside.x, dp.inside.z);
+    return { x: w.x, y: floorAt(B, 0), z: w.z, ctx: ctxOf(B.idx, 0) };
+  }
+  /** Keeps on set hours: plan P (made at t0) ends where what holds it changes to a keep — a layer's hours begin, its floor
+   *  layer's take over from its building one — so it decides again then and is there on time (a long stay elsewhere — a
+   *  shift, a night's sleep — would make it late). Not while it is out with its owner in person. */
+  keepCut(a, P, t0) {
+    const p = a.p;
+    if (P.t <= t0 || this.escorted(a, t0) || !((p.keep && p.keep.mode === 'hours') || (p.keepFloor && p.keepFloor.mode === 'hours'))) return;
+    const step = this.wm(10), at = t => activeKeep(p, this.hour(t), this.day(t), this.W), k0 = at(t0);
+    for (let t = t0 + step; t < P.t; t += step) {
+      const k = at(t);
+      if (!k || (k0 && k.b === k0.b && (k.f ?? -1) === (k0.f ?? -1))) continue;
+      const tc = safeCutTime(P, t);
+      if (tc >= P.t) return;
+      truncatePlan(P, tc);
+      if (a.act && a.act.holdEnd > tc) a.act.holdEnd = tc;
+      return;
+    }
+  }
+  /** Puts the (still empty) plan P somewhere inside keep k (a warm start: the world starts with it there). */
+  keptPlace(a, P, k) {
+    const B = this.W.buildings[k.b];
+    if (!B || B.gone) return false;
+    for (const f of this.keepFloors(a, k)) {
+      const lv = B.lv[f], R = this.nav.reach(lv);
+      if (!R.cells.length) continue;
+      const q = cellCenter(this.nav.grid(lv), R.cells[Math.floor(a.rng.next() * R.cells.length)]), w = toWorld(B, q.x, q.z);
+      return P.place(w.x, floorAt(B, f), w.z, ctxOf(k.b, f));
+    }
+    return false;
+  }
+  /**
+   * Uses a free slot with one of `uses` on the floors of the keep holding agent a — anywhere there but inside another
+   * flat (its own flat's are fine) — for dur (world minutes [min, max], or sim seconds). Null when it is not kept or
+   * there is none: the building lacks it (the Home Base window says so: server/home-base/).
+   */
+  keptUse(a, P, uses, dur, o = {}) {
+    const k = isKept(a.p) ? this.keepOf(a, P.t) : null;
+    if (!k) return null;
+    const B = this.W.buildings[k.b], home = a.p.home;
+    if (!B || B.gone) return null;
+    for (const f of this.keepFloors(a, k)) {
+      const lv = B.lv[f], units = this.W.levels[lv]?.units || [], own = home && home.b === k.b && home.f === f ? home.u : -1;
+      const shut = new Set();
+      units.forEach((U, u) => { if (U && u !== own) for (const id of this.index.unitItems(lv, u)) shut.add(id); });
+      const r = this.useAt(a, P, k.b, f, uses, dur, { place: this.placeName(k.b, f), ...o, pick: list => { const ok = list.filter(e => !shut.has(e[0])); return ok.length ? this.pickNear(a, ok, P.x, P.z, B) : null; } });
+      if (r) return r;
+    }
+    return null;
+  }
+  /** Its night at its Home Base when its own bed is elsewhere: a free bed there, else a sofa, else it dozes in a chair
+   *  (it rests less: a bed is what the building lacks — the Home Base window says so); with no seat at all it waits up. */
+  keptSleep(a, P, wake) {
+    let hrs = this.hoursUntil(P.t, wake);
+    if (hrs > 15) hrs = 0.25;
+    const r = this.keptUse(a, P, ['sleep'], this.hSecs(hrs), { use: 'sleep', kind: 'sleep', place: 'Home Base' })
+      || this.keptUse(a, P, ['relax'], this.hSecs(hrs), { use: 'sleep', kind: 'sleep', anim: A.sit_relax, place: 'Home Base' })
+      || this.keptUse(a, P, ['eat', 'work', 'meeting'], this.hSecs(hrs), { use: 'sleep', kind: 'sleep', anim: A.sit_relax, place: 'Home Base', label: 'Dozing in a chair', icon: '💤' });
+    if (!r) return this.lookAround(a, P, this.wm(60));
+    this.queueMorning(a);
+    return true;
+  }
+  /** A meal at its Home Base: at home when it lives there, a café or restaurant in the building, else something from the
+   *  kitchen or the fridge there at a table. */
+  keptEat(a, P, h) {
+    const home = a.p.home, k = this.keepOf(a, P.t);
+    if (home && inKeep(k, home.b, home.f) && this.homeMeal(a, P)) return true;
+    const kind = h >= 17 && isOpen('restaurant', h) ? 'restaurant' : isOpen('cafe', h) ? 'cafe' : 'restaurant';
+    if (isOpen(kind, h) && this.eatOut(a, P, h, kind)) return true;   // (pickVenue: only the building's)
+    if (a.rng.chance(0.6)) this.keptUse(a, P, ['fridge', 'snack', 'coffee'], [1, 3]);
+    const pid = a.p.id, t = P.t;
+    return !!this.keptUse(a, P, ['eat'], [20, 38], { kind: 'meal', use: 'eat', ...this.served(this.food ? deskLunch(tag => r01(pid, t, tag)) : []) });
+  }
+  /** Free time at its Home Base: a seat somewhere in the building (a sofa, a game, the coffee machine) or a walk round a floor. */
+  keptWander(a, P) {
+    const k = this.keepOf(a, P.t);
+    if (!k) return false;
+    if (a.rng.chance(0.5) && this.keptUse(a, P, ['relax', 'browse', 'play', 'pingpong', 'music', 'coffee', 'water'], [10, 30], { kind: 'visit' })) return true;
+    const floors = this.keepFloors(a, k).slice(0, 4);
+    if (!floors.length) return false;
+    return this.stroll(a, P, k.b, floors[Math.floor(a.rng.next() * floors.length)]);
+  }
+  /** The free-time kinds left at its Home Base: those that happen in the building (its venues, its own flat, the lounge
+   *  at work, an invitation there), a walk inside and a chat; never a jog or the park. Pure. */
+  keptOptions(a, k, opts) {
+    const here = kind => (this.index.venues[kind] || []).some(v => inKeep(k, v.b, v.f));
+    const out = opts.filter(([name]) => {
+      if (name === 'jog' || name === 'park') return here('park') && name === 'park';
+      if (KEPT_VENUE[name]) return here(KEPT_VENUE[name]);
+      if (name === 'home') return !!a.p.home && inKeep(k, a.p.home.b, a.p.home.f);
+      if (name === 'lounge') { const l = this.loungeFor(a); return !!l && inKeep(k, l.b, l.f); }
+      if (name === 'visit') { const v = this.invitation(a); return !!v && inKeep(k, v.b, v.f); }
+      return true;   // wander (inside: keptWander), chat (with whoever is there)
+    });
+    if (!out.some(o => o[0] === 'wander')) out.push(['wander', 0.9]);
+    return out;
+  }
+  /** Whether an order (kind, its venue, whom; o: its lead, its spot) keeps agent a inside keep k. Unknown kinds:
+   *  orderBlocked decides. */
+  orderInKeep(a, k, kind, venue, who, o = {}) {
+    switch (kind) {
+      // with its owner in person: out with them (escorted); with another agent: one kept in the same place; waiting: there
+      case 'follow': {
+        if (o.lead?.kind === 'player') return true;
+        const t = o.lead?.kind === 'person' ? this.sim.agents[o.lead.i] : null, now = this.sim.now();
+        const lk = t ? this.keepAt(t, this.hour(now), this.day(now), false) : null;   // (what holds its leader now)
+        return !!lk && lk.b === k.b && (!(Number.isInteger(k.f) && k.f >= 0) || lk.f === k.f);
+      }
+      case 'hold': return !!o.spot && Number.isInteger(o.spot.ctx) && o.spot.ctx >= 0 && inKeep(k, ctxB(o.spot.ctx), ctxF(o.spot.ctx));
+      case 'work': { const j = a.p.job; if (!j || j.kind === 'free') return true; if (j.kind === 'remote') return !!a.p.home && inKeep(k, a.p.home.b, a.p.home.f); return j.b !== undefined && inKeep(k, j.b, j.f); }
+      case 'home': return !!a.p.home && inKeep(k, a.p.home.b, a.p.home.f);
+      case 'jog': return false;
+      case 'dance': { const l = this.loungeFor(a); return !!l && inKeep(k, l.b, l.f); }
+      case 'meet': {
+        const t = Number.isInteger(who) ? this.sim.agents[who] : null;
+        if (!t?.plan) return true;
+        const e = evalPlan(t.plan, this.sim.now());
+        return e.ctx >= 0 && inKeep(k, ctxB(e.ctx), ctxF(e.ctx));
+      }
+      case 'use': return !o.decor && !!venue && inKeep(k, venue.b, venue.f);
+      case 'meal': case 'floor': return !!venue && inKeep(k, venue.b, venue.f);
+      case 'park': case 'cafe': case 'gym': case 'shop': case 'restaurant': case 'arcade': case 'lounge_bar': case 'club':
+        return venue ? inKeep(k, venue.b, venue.f) : (this.index.venues[kind] || []).some(v => inKeep(k, v.b, v.f));
+      default: return true;
+    }
+  }
+
   // ------------------------------------------------------------------ decisions
   decide(a, now) {
     const old = a.plan, t0 = Math.max(old.t, now);
@@ -579,6 +778,7 @@ export class Brain {
       P.hold(this.wm(a.rng.float(3, 8)), A.idle, U.idle);
       if (!a.act) this.act(a, 'idle', 'idle', P, { holdStart: t0, holdEnd: P.t });
     }
+    if (isKept(a.p)) this.keepCut(a, P, t0);
     this.sim.commit(a, P);
   }
   /** The next thing to do: the first routine (REFLEXES) that applies and succeeds, otherwise free time. */
@@ -599,7 +799,19 @@ export class Brain {
     // shift, its hunger, its tiredness are raised by Free Will's moments (server/free-will/moments.js) and it goes when
     // it is let go (2026-11-17: tired, it was passed over here at every round's end — the shift came first, and it walked
     // off to work while server/companions/ kept calling it back, a choice point every few seconds)
-    const o0 = this.orderNow(a, P), comp = !!o0 && this.isCompanion(a), held = comp && this.heldByPerson(o0);
+    let o0 = this.orderNow(a, P);
+    const comp = !!o0 && this.isCompanion(a), held = comp && this.heldByPerson(o0);
+    // Home Base (shared/home-base.js): an order that would take it out of the building it is kept in now ends — its own
+    // AI's, its owner's (its AI is told why); out with its owner in person it goes along (keepOf: none then)
+    if (o0 && isKept(a.p)) {
+      const k = this.keepOf(a, P.t);
+      if (k && !this.orderInKeep(a, k, o0.kind, o0.venue, o0.who, o0)) {
+        a.orderEnded = { kind: o0.kind, who: o0.who ?? null, why: 'home_base', at: P.t, by: o0.by ?? null, lead: o0.leadName || null };
+        this.setOrder(a, null);
+        a.ride = null;
+        o0 = null;
+      }
+    }
     const fit = n.hunger >= 0.2 && n.energy >= 0.22;
     if (o0 && (held || ((comp || (!a.p.post && !(a.p.vip && this.sim.presence.isWorking(a.p.agentId)))) && fit))) {
       if (this.doOrder(a, P, h, day)) return;
@@ -762,6 +974,7 @@ export class Brain {
   onShift(a, P, h0, day0) {
     const j = a.p.job;
     if (!j || j.kind === 'free' || j.kind === 'post') return false;   // (on post: its post reflex, around the clock)
+    if (j.b !== undefined && j.kind !== 'remote' && !this.mayGo(a, j.b, j.f, P.t)) return false;   // (Home Base: work elsewhere waits)
     const { h, day } = shiftClock(j, h0, day0);   // (the morning tail of an overnight shift: last night's)
     if (a.doneDay === day || !worksOn(j, day)) return false;
     if (h >= j.end - 0.05) return false;
@@ -840,23 +1053,24 @@ export class Brain {
   taskWays(a, P) {
     const out = [], p = a.p, j = p.job, here = P.ctx >= 0 ? ctxB(P.ctx) : -1, hf = ctxF(P.ctx);
     const mins = dest => Math.max(1, Math.round(this.router.estimate(P.ctx, P.x, P.z, dest) * this.clock.dayScale / 60));
-    if (j && j.b !== undefined && j.kind !== 'free' && j.kind !== 'remote') {
+    if (j && j.b !== undefined && j.kind !== 'free' && j.kind !== 'remote' && this.mayGo(a, j.b, j.f, P.t)) {
       const d = this.jobDest(a);
       if (d) out.push({ way: 'desk', b: j.b, f: j.f, place: this.placeName(j.b, j.f), minutes: here === j.b ? 0 : mins(d) });
     }
     const hm = p.home, lv = this.homeLv(a), atHome = !!(hm && here === hm.b && hf === hm.f);
-    if (hm && lv >= 0) {
+    if (hm && lv >= 0 && this.mayGo(a, hm.b, hm.f, P.t)) {
       const ids = this.index.unitItems(lv, hm.u);
       if (this.index.findUses(lv, new Set(['computer', 'eat']), ids).some(e => !this.taken(hm.b, hm.f, e[0], e[1], a.i))) {
         const B = this.W.buildings[hm.b];
         out.push({ way: 'home', b: hm.b, f: hm.f, place: 'Home', minutes: atHome ? 0 : mins({ ctx: ctxOf(hm.b, hm.f), x: B.x, z: B.z }) });
       }
     }
-    if (here >= 0 && !atHome && !(j && here === j.b) && this.freeSlots(here, hf, LAPTOP_SEATS, a.i).length) {
+    if (here >= 0 && !atHome && !(j && here === j.b) && this.mayGo(a, here, hf, P.t) && this.freeSlots(here, hf, LAPTOP_SEATS, a.i).length) {
       out.push({ way: 'laptop', b: here, f: hf, place: this.placeName(here, hf), minutes: 0 });
     } else {
       let best = null, bd = 400;
       for (const v of this.index.venues.cafe || []) {
+        if (!this.mayGo(a, v.b, v.f, P.t)) continue;   // (Home Base: only a café in the building)
         const d = hyp(v.x, v.z, P.x, P.z);
         if (d < bd && this.freeSlots(v.b, v.f, LAPTOP_SEATS, a.i).length) { bd = d; best = v; }
       }
@@ -1010,6 +1224,7 @@ export class Brain {
   eat(a, P, h, day) {
     const home = a.p.home, dinner = h >= 17;
     if (dinner) a.dinnerDay = day; else if (h >= 11 && h < 15) a.lunchDay = day;
+    if (isKept(a.p) && this.keepOf(a, P.t)) return this.keptEat(a, P, h);   // (Home Base: in the building)
     const atHome = home && P.ctx === ctxOf(home.b, home.f);
     const r = a.rng.next();
     if (home && (atHome ? r < 0.8 : r < (dinner ? 0.5 : 0.3)) && this.homeMeal(a, P)) return true;
@@ -1018,8 +1233,10 @@ export class Brain {
     return home ? this.homeMeal(a, P) : false;
   }
   pickVenue(a, P, kind, o = {}) {
-    const list = this.index.venues[kind];
+    let list = this.index.venues[kind];
     if (!list || !list.length) return null;
+    const k = isKept(a.p) ? this.keepOf(a, P.t) : null;
+    if (k && !(list = list.filter(v => inKeep(k, v.b, v.f))).length) return null;   // (Home Base: only the building's)
     // the economy (when it is on): a resident who can't afford it doesn't go; dearer or worse-rated venues weigh as farther
     const econ = this.sim.econ;
     if (econ && !econ.canSpend(a, kind, !!o.essential)) return null;
@@ -1061,7 +1278,10 @@ export class Brain {
     const home = a.p.home, atHome = home && P.ctx >= 0 && ctxB(P.ctx) === home.b;
     if (home && (atHome || a.rng.chance(0.5)) && this.restNap(a, P)) return true;
     const v = isOpen('cafe', h) ? this.pickVenue(a, P, 'cafe') : null;
-    return v ? this.restCoffee(a, P, v) : false;
+    if (v) return this.restCoffee(a, P, v);
+    // (Home Base, its bed elsewhere: a sofa or a free bed in the building, else a chair)
+    return isKept(a.p) ? !!(this.keptUse(a, P, ['relax', 'sleep'], [25, 60], { use: 'nap', kind: 'home', anim: A.sit_relax })
+      || this.keptUse(a, P, ['eat', 'work', 'meeting'], [20, 45], { use: 'nap', kind: 'home', anim: A.sit_relax, label: 'Resting in a chair', icon: '💤' })) : false;
   }
   /** A nap in its own bed. */
   restNap(a, P) {
@@ -1104,6 +1324,7 @@ export class Brain {
   }
   /** No home: take the subway out of town for the night; re-emerge at a random station in the morning. */
   sleepAway(a, P, wake, warm = false) {
+    if (isKept(a.p) && this.keepOf(a, P.t)) return this.keptSleep(a, P, wake);   // (Home Base: a night in the building)
     const st = this.W.stations;
     if (!st.length) return this.lookAround(a, P, this.wm(60));
     if (warm) {
@@ -1191,7 +1412,8 @@ export class Brain {
       opts.push(['chat', lowSoc * 2.5]);
       if (this.invitation(a)) opts.push(['visit', 3 + lowSoc * 3]);   // invited to someone's flat (server/world/edit.js flat.invite)
     }
-    return opts.filter(o => o[1] > 0);
+    const out = opts.filter(o => o[1] > 0), k = isKept(p) ? this.keepAt(a, h, day) : null;
+    return k ? this.keptOptions(a, k, out) : out;   // (Home Base: what the building offers)
   }
   leisure(a, P, h, day) {
     const live = this.leisureOptions(a, h, day);
@@ -1277,8 +1499,10 @@ export class Brain {
     }
     return this.stroll(a, P, v.b, v.f);
   }
-  stroll(a, P, b, f) {
-    const B = this.W.buildings[b], lv = B.lv[f], g = this.nav.grid(lv), R = this.nav.reach(lv);
+  stroll(a, P, b, f, o = {}) {
+    const B = this.W.buildings[b];
+    if (!B || B.gone || f < 0 || f >= B.floors || !this.mayGo(a, b, f, P.t)) return false;
+    const lv = B.lv[f], g = this.nav.grid(lv), R = this.nav.reach(lv);
     if (!R.cells.length) return false;
     const ctx = ctxOf(b, f);
     const holdStart0 = [];
@@ -1291,7 +1515,7 @@ export class Brain {
       const phone = a.p.tr.phone && a.rng.chance(0.3);
       P.hold(this.wm(a.rng.float(1.5, 5)), phone ? A.phone : A.idle, phone ? U.phone : U.wander, phone ? PROP.phone : 0);
     }
-    this.act(a, 'wander', 'wander', P, { ctx, b, f, place: B.name, holdStart: holdStart0[0], holdEnd: P.t, arrive: holdStart0[0] });
+    this.act(a, 'wander', 'wander', P, { ctx, b, f, place: B.name, holdStart: holdStart0[0], holdEnd: P.t, arrive: holdStart0[0], ...(o.label ? { label: o.label, icon: o.icon } : {}) });
     this.join(a, this.regionKey(ctx, 0, 0));
     return true;
   }
@@ -1389,6 +1613,7 @@ export class Brain {
   /** The type of item id on floor f of building b (or null). */
   itemType(b, f, id) { return this.index.entry(b, f, id)?.it?.t ?? this.W.levels[this.W.buildings[b]?.lv?.[f]]?.items?.find(i => i.id === id)?.t ?? null; }
   jog(a, P) {
+    if (isKept(a.p) && this.keepOf(a, P.t)) return false;   // (Home Base: no jog outside)
     if (P.ctx >= 0) {
       const B = this.W.buildings[ctxB(P.ctx)];
       const acc = this.nav.pickAccess(B.idx, B.x, B.z);
@@ -1427,6 +1652,7 @@ export class Brain {
     return true;
   }
   wander(a, P) {
+    if (isKept(a.p) && this.keepOf(a, P.t)) return this.keptWander(a, P);   // (Home Base: a walk inside)
     const g = this.nav.g;
     let x = P.x, z = P.z;
     if (P.ctx >= 0) { const B = this.W.buildings[ctxB(P.ctx)]; x = B.x; z = B.z; }
@@ -1627,6 +1853,8 @@ export class Brain {
         if (k !== 'cafe' && k !== 'restaurant') return 'nowhere';
         return econ && !econ.canSpend(a, k, true) ? 'no_money' : null;
       }
+      // a floor by its name ("the IT floor": its owner named it — server/agent-world.js places): it is there
+      case 'floor': { const B = venue ? this.W.buildings[venue.b] : null; return B && !B.gone && venue.f >= 0 && venue.f < B.floors ? null : 'nowhere'; }
       case 'park': case 'cafe': case 'gym': case 'shop': case 'restaurant': case 'arcade': case 'lounge_bar': case 'club': {
         if (econ && !econ.canSpend(a, kind, kind === 'restaurant')) return 'no_money';
         if (venue) return null;
@@ -1701,6 +1929,7 @@ export class Brain {
       }
       case 'restaurant': { const v = o.venue || this.pickVenue(a, P, 'restaurant', { essential: true }); return !!(v && this.mealAt(a, P, 'restaurant', v)); }
       case 'use': return this.useOrder(a, P, o);
+      case 'floor': return this.floorVisit(a, P, o.venue);
       // a meal at a named café or restaurant (the interaction registry's: an AI agent told, or deciding, to go and eat
       // there) — the routine's own meal there, its bookkeeping too (Free Will's mealDo)
       case 'meal': {
@@ -1753,6 +1982,12 @@ export class Brain {
   /** Gives the order now: { kind, venue, who, minutes }. Returns { ok, why }; when it can't start, nothing is cut. */
   order(a, { kind, venue = null, who = null, minutes = 60, maxMinutes = 8 * 60, searchMinutes = MEET_SEARCH_MIN, lead = null, spot = null, slot = 0, group = null, goal = null, by = null, byName = null, via = null, piece = null, use = null, decor = null, whole = false }) {
     const now = this.sim.now(), e = evalPlan(a.plan, now);
+    // Home Base (shared/home-base.js): kept in a building, nowhere outside it — whoever asks (its own AI, its owner's
+    // buttons or chat); only its owner in person takes it along ("follow me": server/companions/)
+    if (isKept(a.p)) {
+      const k = this.keepAt(a, this.hour(now), this.day(now), false);
+      if (k && !this.orderInKeep(a, k, kind, venue, who, { decor, piece, lead, spot })) return { ok: false, why: 'home_base' };
+    }
     const why = this.orderBlocked(a, kind, venue, e.x, e.z, { who, lead, spot, piece, use, decor });
     if (why) return { ok: false, why };
     const before = a.order, beforeRide = a.ride, span = this.wm(clamp(minutes, 5, Math.max(5, maxMinutes)));
@@ -1815,6 +2050,16 @@ export class Brain {
     // (its own kind: walking over to someone is not a conversation — its life's log keeps it out)
     this.act(a, 'meet', 'greet', P, { ctx: dest.ctx, arrive: hs, holdStart: hs, holdEnd: P.t, ...(label ? { label } : {}), place: dest.ctx >= 0 ? this.placeName(ctxB(dest.ctx), ctxF(dest.ctx)) : this.nav.addressAt(dest.x, dest.z) });
     return P.t > t0;
+  }
+  /** A while on floor v.f of building v.b (a floor its owner named: "go and check out the IT floor"): a seat there — a
+   *  sofa, a table, a desk, a game, the coffee machine; never inside someone else's flat — else a walk round it. */
+  floorVisit(a, P, v) {
+    const B = v ? this.W.buildings[v.b] : null;
+    if (!B || B.gone || !(v.f >= 0 && v.f < B.floors)) return false;
+    const lv = B.lv[v.f], home = a.p.home, own = home && home.b === v.b && home.f === v.f ? home.u : -1, shut = new Set();
+    (this.W.levels[lv]?.units || []).forEach((U, u) => { if (U && u !== own) for (const id of this.index.unitItems(lv, u)) shut.add(id); });
+    const r = this.useAt(a, P, v.b, v.f, ['relax', 'eat', 'browse', 'play', 'pingpong', 'work', 'coffee', 'water', 'music'], [12, 30], { kind: 'visit', place: this.placeName(v.b, v.f), pick: list => { const ok = list.filter(e => !shut.has(e[0])); return ok.length ? this.pickNear(a, ok, P.x, P.z, B) : null; } });
+    return !!r || this.stroll(a, P, v.b, v.f);
   }
   /** Ends its order (its AI said stop): the routine and Free Will decide again from the next choice. */
   endOrder(a) { const had = !!(a.order || a.p.order); a.orderEnded = null; this.setOrder(a, null); return had; }
@@ -1947,10 +2192,18 @@ export class Brain {
       const s = this.outdoorSpot(a);
       if (s) P.place(s.x, s.y, s.z, CTX_OUT, a.rng.float(-3, 3));
     };
-    if (p.home) { const B = this.W.buildings[p.home.b]; P.place(B.x, floorAt(B, 0), B.z, CTX_OUT); } else outdoorStart();
+    // (kept at its Home Base: it starts the world there — shared/home-base.js)
+    const kept = isKept(p) && !p.post ? this.keepOf(a, now) : null, KB = kept ? this.W.buildings[kept.b] : null;
+    if (KB && !KB.gone) P.place(KB.x, floorAt(KB, 0), KB.z, CTX_OUT);
+    else if (p.home) { const B = this.W.buildings[p.home.b]; P.place(B.x, floorAt(B, 0), B.z, CTX_OUT); } else outdoorStart();
     P.tele = true;
     try {
       if (this.nowhere(a)) { P.tele = false; this.outOfTown(a, P); }
+      // (kept in a building or on a floor: it starts the world there — shared/home-base.js)
+      else if (KB && !KB.gone && !this.liveOrder(a, now, true) && this.keptPlace(a, P, kept)) {
+        if (this.sleepTime(a, h)) this.sleep(a, P, h);
+        else this.choose(a, P);
+      }
       // (an order its AI gave before the server restarted goes on: it starts where its order has it)
       else if (this.liveOrder(a, now, true) && !(a.p.post) && this.doOrder(a, P, h, day)) { /* resumed */ }
       // on post (server/agent-posts/): it starts the world at its post, day or night (2026-10-15: after a restart a posted
@@ -1981,6 +2234,7 @@ export class Brain {
       first.dur -= cutBy; P.t -= cutBy;
       if (a.act.holdEnd) a.act.holdEnd -= cutBy;
     }
+    if (isKept(p)) this.keepCut(a, P, now);
     this.sim.commit(a, P);
   }
 }

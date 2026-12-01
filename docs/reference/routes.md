@@ -2,7 +2,7 @@
 
 Generated from the code by `tools/gen-reference-docs.mjs` — do not edit by hand. Proprietary — see [LICENSE](../../LICENSE).
 
-513 routes. Each names one capability (see [capabilities](capabilities.md)); *Re-auth*: the password entered within the last 10 minutes. Routes for connected agents (`/api/agent-api/`) authenticate with their own bearer token or signature.
+519 routes. Each names one capability (see [capabilities](capabilities.md)); *Re-auth*: the password entered within the last 10 minutes. Routes for connected agents (`/api/agent-api/`) authenticate with their own bearer token or signature.
 
 | Method | Path | Capability | Lowest role | Re-auth |
 |---|---|---|---|---|
@@ -250,6 +250,12 @@ Generated from the code by `tools/gen-reference-docs.mjs` — do not edit by han
 | GET | `/api/guide` | `account.self` | member |  |
 | GET | `/api/health` | `public` | guest |  |
 | GET | `/api/history` | `property.hold` | member |  |
+| GET | `/api/home-base` | `agents.profile` | member |  |
+| GET | `/api/home-base/buildings` | `agents.profile` | member |  |
+| POST | `/api/home-base/keep` | `agents.profile` | member |  |
+| GET | `/api/home-base/needs` | `agents.profile` | member |  |
+| POST | `/api/home-base/release` | `agents.profile` | member |  |
+| POST | `/api/home-base/settings` | `agents.profile` | member |  |
 | GET | `/api/interactions` | `agents.profile` | member |  |
 | POST | `/api/interactions` | `agents.profile` | member |  |
 | GET | `/api/inventory` | `economy.use` | member |  |

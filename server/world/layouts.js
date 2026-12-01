@@ -5,9 +5,13 @@ import { CATALOG } from '../../shared/catalog.js';
 import { aboDefault } from '../../shared/abo-replace.js';
 import { CAFE_STYLES } from '../../shared/floor-themes.js';
 import { WALL_T } from '../../shared/constants.js';
-import { itemAABB, rectsOverlap } from '../../shared/geom.js';
+import { itemAABB, rectsOverlap, itemToLocal } from '../../shared/geom.js';
+import { buildGrid, flood, cellOf, nearestFree } from '../../shared/navgrid.js';
+import { levelEntries } from '../../shared/building.js';
 import { keepClear } from '../../shared/edit.js';
 import { RNG } from '../../shared/rng.js';
+import { packUnits, fitRow, flatFrame, middleCore, planFlats } from '../../shared/flat-plan.js';
+import { planOffice, OFFICE_LAYOUTS } from '../../shared/office-plan.js';
 import { kitchenLayout, PASS_BAND, kitchenNeeds, placeMenu } from '../../shared/kitchen-module.js';
 
 const P = Math.PI, H = Math.PI / 2;
@@ -107,12 +111,24 @@ export class LevelBuilder {
   }
 }
 
+/** A piece one lies or stands on (a yoga mat) put only where it is clear of pieces, walls and the ways kept free (a
+ *  door's, an entrance's, before the elevator) — the builder lets walked-on pieces lie anywhere (a rug, a dance floor) —
+ *  and then kept clear of what comes after (2026-11-30, the product owner: "the gym places yoga mats on the entrance"). */
+function addClear(L, t, x, z, r = 0, pad = 0.05) {
+  // (clear of the pieces as any piece is; of walls and the ways kept free by a step more: mats side by side in a row)
+  const bb = itemAABB({ t, x, z, r }, CATALOG[t].rect), room = { x0: bb.x0 - 0.3, z0: bb.z0 - 0.3, x1: bb.x1 + 0.3, z1: bb.z1 + 0.3 };
+  const near = R => room.x0 < R[2] && room.x1 > R[0] && room.z0 < R[3] && room.z1 > R[1];
+  if (!L.inside(bb) || !L.isFree(bb, pad) || L.rects.some(R => R[4] !== K_ITEM && near(R))) return null;
+  const it = L.add(t, x, z, r, null, pad);
+  if (it) L.mark(bb, K_ITEM);
+  return it;
+}
 function defaultTint(t, rng) {
   switch (t) {
     case 'sofa': case 'sofa_l': case 'armchair': case 'beanbag': return rng.pick(SOFA_COLORS);
     case 'rug': case 'yoga_mat': return rng.pick(RUG_COLORS);
     case 'bed_double': case 'bed_single': return rng.pick(BED_COLORS);
-    case 'desk': case 'desk_l': case 'standing_desk': case 'desk_home': case 'desk_exec': return rng.pick(DESK_COLORS);
+    case 'desk': case 'desk_l': case 'standing_desk': case 'cubicle': case 'desk_home': case 'desk_exec': return rng.pick(DESK_COLORS);
     case 'tree': return rng.pick(['#4f8a3c', '#5e9a45', '#3f7a3a', '#6aa84f', '#7fae4e', '#8fbf5a']);
     case 'bush': return rng.pick(['#4c8b3f', '#3e7a36', '#5d9b48']);
     case 'flowers': return rng.pick(['#e05b8b', '#f2c14e', '#e8735a', '#b56be0', '#f7f7f7', '#ff8fab']);
@@ -401,44 +417,24 @@ export function vacantFloor(L) {
 // counted from the elevator end. Only the last flat on a side takes what is left, so a resize changes the flats at the far
 // end and leaves the rest exactly as they were. Every flat has its own dice (seeded by the floor and its place in the row).
 const CW = 1.45;
-const UNIT_W = { studio: 6.2, one: 8.4, two: 10.8 };   // wall to wall
-const UNIT_MIN = 5.0;
-const unitKind = (w, ud) => (ud < 6.0 ? 'studio' : w >= 10 ? 'two' : w >= 7.4 ? 'one' : 'studio');
-/** The flats along a row of length W: [{ kind, w }], fixed widths from the elevator end, the last one taking the rest. */
-export function packUnits(W, kindAt, ud) {
-  const out = [];
-  let x = 0;
-  for (let k = 0; k < 64; k++) {
-    const rest = W - x, want = kindAt(k), w = UNIT_W[want];
-    if (rest < UNIT_MIN) { if (out.length) { out[out.length - 1].w += rest; out[out.length - 1].kind = unitKind(out[out.length - 1].w, ud); } else out.push({ kind: 'studio', w: rest }); break; }
-    if (rest - w < UNIT_MIN) { out.push({ kind: unitKind(rest, ud), w: rest, flex: true }); break; }
-    out.push({ kind: unitKind(w, ud), w });
-    x += w;
-  }
-  return out;
-}
-/** A row of a floor's plan ([{ k, w, s }]) fitted to a row of length W: every flat keeps its width but the last, which
- *  takes what is left (and goes into the one before it when too narrow). Kinds follow widths. */
-export function fitRow(row, W, ud) {
-  const out = row.map(u => ({ kind: u.k, w: u.w, s: u.s }));
-  while (out.length > 1 && W - out.slice(0, -1).reduce((a, u) => a + u.w, 0) < UNIT_MIN) out.pop();
-  if (!out.length) return [{ kind: 'studio', w: W, s: '0:0' }];
-  out[out.length - 1].w = W - out.slice(0, -1).reduce((a, u) => a + u.w, 0);
-  for (const u of out) u.kind = unitKind(u.w, ud);
-  return out;
-}
+// (the flats' sizes, packing and the Unit Configurator's plan: shared/flat-plan.js — one plan for the preview and the floor)
+export { packUnits, fitRow };
 export function apartmentFloor(L, o = {}) {
+  if (o.cfg?.layout) { const p = planFlats(L.b, o.cfg); if (p.ok) return plannedFlats(L, p, o); }   // (laid out in the Unit Configurator)
+  if (o.rows === 1) return singleRowFlats(L, o);   // (one row: the Unit Configurator's first floors, shared/flat-plan.js)
   const { ix0, ix1, iz1 } = L, b = L.b;
   L.name = o.name || 'Apartments';
   const base = L.rng.int(1, 2 ** 30);   // the first draw: the floor's own dice, whatever the building's size
   placeCore(L);
-  L.zone(ix0, -CW, ix1, CW, 'tile');
-  L.reserve(ix0 + 2.6, -CW + 0.1, ix1, CW - 0.1);
-  const W = ix1 - ix0, ud = iz1 - CW - IW;
+  // the hallway along the middle: its usual width, or the one chosen (kept to what fits: shared/flat-plan.js)
+  const opt = flatFrame(b).options[2], cw = (o.hall && opt ? Math.min(opt.hallMax, Math.max(opt.hallMin, o.hall)) : 2 * CW) / 2;
+  L.zone(ix0, -cw, ix1, cw, 'tile');
+  L.reserve(ix0 + 2.6, -cw + 0.1, ix1, cw - 0.1);
+  const W = ix1 - ix0, ud = iz1 - cw - IW;
   const mix = new RNG(`${base}:mix`).pick([['studio', 'one', 'one', 'two'], ['one', 'two', 'studio', 'one'], ['two', 'one', 'one', 'studio', 'two'], ['one', 'one', 'studio']]);
   const row = side => packUnits(W, k => { const r = new RNG(`${base}:${side}:kind:${k}`); return r.chance(0.7) ? mix[k % mix.length] : r.pick(['studio', 'one', 'two']); }, ud).map((u, k) => ({ ...u, s: `${side}:${k}` }));
   // the flats a floor's plan sets (flats added or taken away by hand, server/world/edit.js flatPlanOp): fitted to this width
-  const rows = o.plan ? o.plan.map(r => fitRow(r, W, ud)) : [row(0), row(1)];
+  const rows = o.plan ? o.plan.map(r => (r?.length ? fitRow(r, W, ud) : [])) : [row(0), row(1)];
   L.plan = rows.map(r => r.map(u => ({ k: u.kind, w: r3(u.w), s: u.s })));
   // the front row straight into L; the back row built the same way (on the front side of a scratch builder), then turned over
   const flats = side => {
@@ -446,20 +442,386 @@ export function apartmentFloor(L, o = {}) {
     const units = [];
     let x = ix0;
     rows[side].forEach((u, k) => {
-      units.push({ ...apartmentUnit(B, x, CW, x + u.w, iz1, k % 2 === 0, x + u.w >= ix1 - 0.01, u.kind, new RNG(`${base}:${u.s}`), side === 1), s: u.s });
+      units.push({ ...apartmentUnit(B, x, cw, x + u.w, iz1, k % 2 === 0, x + u.w >= ix1 - 0.01, u.kind, new RNG(`${base}:${u.s}`), side === 1), s: u.s });
       x += u.w;
     });
     return { B, units };
   };
-  const front = flats(0), back = flats(1);
+  const front = flats(0), back = rows[1]?.length ? flats(1) : { B: new LevelBuilder(b, L.rng), units: [] };
   for (const it of back.B.items) if (!CATALOG[it.t].fixed) L.items.push({ ...it, z: r3(-it.z), r: r3(P - it.r) });
   for (const w of back.B.walls) L.walls.push([w[0], r3(-w[1]), w[2], r3(-w[3]), w[4]]);
   for (const z of back.B.zones) L.zones.push([z[0], r3(-z[3]), z[2], r3(-z[1]), z[4]]);
   for (const d of back.B.doors) L.doors.push({ ...d, z: r3(-d.z) });
   L.units = [...front.units, ...back.units.map(u => ({ ...u, z0: r3(-u.z1), z1: r3(-u.z0), door: [u.door[0], r3(-u.door[1])] }))];
   // the corridor's far end
-  L.tryAdd('plant_tall', [[ix1 - 0.45, CW - 0.45], [ix1 - 0.45, -CW + 0.45]]);
+  L.tryAdd('plant_tall', [[ix1 - 0.45, cw - 0.45], [ix1 - 0.45, -cw + 0.45]]);
   return L.units.length;
+}
+/**
+ * A Residential floor (Floor Themes, 2026-11-30, the product owner: "a new floor theme 'Residential' so that it makes the
+ * floor into flats/apartments"): flats in any building. Where the elevator stands as an apartment building's (at the west
+ * end of a corridor along the middle) it is an apartment building's own floor; elsewhere (an office tower's elevator by
+ * its front wall, a shop's in a corner) the corridor runs along that wall past the elevator and one row of flats takes the
+ * rest of the floor — doors on the corridor, rooms to the windows; their widths and seeds as an apartment row's (o.plan:
+ * the flats added or taken away by hand, server/world/edit.js flatPlanOp). shared/floor-themes.js themeWhy keeps it to
+ * floors deep enough for a flat.
+ */
+export function residentialFloor(L, o = {}) {
+  if (o.cfg?.layout && L.b.core) { const p = planFlats(L.b, o.cfg); if (p.ok) return plannedFlats(L, p, o); }   // (laid out in the Unit Configurator)
+  // (no elevator: a building of one floor, which never gets flats — themeWhy — laid out as an apartment floor all the same)
+  if (!L.b.core || (middleCore(L.b) && o.rows !== 1)) return apartmentFloor(L, o);
+  return singleRowFlats(L, o);
+}
+/** One row of flats by the far windows, the hallway along the elevator's wall in front of them (o.hall: its width, kept
+ *  to what fits — shared/flat-plan.js; else its usual one: past the elevator's doors). */
+function singleRowFlats(L, o = {}) {
+  const c = L.b.core;
+  const { ix0, ix1, iz0, iz1 } = L;
+  L.name = o.name || 'Apartments';
+  const base = L.rng.int(1, 2 ** 30);
+  placeCore(L);
+  const opt = flatFrame(L.b).options[1];
+  const rect = CATALOG[c.t]?.rect || [-1.3, -1.25, 1.3, 1.25];
+  const usual = r3(Math.min(iz1 - 4.2, c.z + Math.max(Math.abs(rect[1]), Math.abs(rect[3])) + 2.1));   // the corridor's far side: past the elevator's doors
+  const cz1 = o.hall && opt ? r3(iz0 + Math.min(opt.hallMax, Math.max(opt.hallMin, o.hall))) : middleCore(L.b) && opt ? r3(iz0 + opt.hallMin) : usual;
+  L.zone(ix0, iz0, ix1, cz1, 'tile');
+  const W = ix1 - ix0, ud = iz1 - cz1 - IW;
+  const mix = new RNG(`${base}:mix`).pick([['studio', 'one', 'one', 'two'], ['one', 'two', 'studio', 'one'], ['two', 'one', 'one', 'studio', 'two'], ['one', 'one', 'studio']]);
+  const row = o.plan?.[0]?.length ? fitRow(o.plan[0], W, ud)
+    : packUnits(W, k => { const r = new RNG(`${base}:0:kind:${k}`); return r.chance(0.7) ? mix[k % mix.length] : r.pick(['studio', 'one', 'two']); }, ud).map((u, k) => ({ ...u, s: `0:${k}` }));
+  L.plan = [row.map(u => ({ k: u.kind, w: r3(u.w), s: u.s })), []];
+  const units = [];
+  let x = ix0;
+  row.forEach((u, k) => {
+    units.push({ ...apartmentUnit(L, x, cz1, x + u.w, iz1, k % 2 === 0, x + u.w >= ix1 - 0.01, u.kind, new RNG(`${base}:${u.s}`)), s: u.s });
+    x += u.w;
+  });
+  L.units = units;
+  L.tryAdd('plant_tall', [[ix1 - 0.45, iz0 + 0.45], [ix0 + 0.45, iz0 + 0.45]]);
+  return units.length;
+}
+const TURN = {   // a row's hallway side → [the turn from a front row, the row's way along, the way from its hallway to its windows]
+  '-z': [0, [1, 0], [0, 1]], '+z': [P, [-1, 0], [0, -1]], '+x': [-H, [0, 1], [-1, 0]], '-x': [H, [0, -1], [1, 0]],
+};
+const angle = v => { const t = 2 * P; return r3((((v + P) % t) + t) % t - P); };
+/** Trimmings: what a room is still itself without (a board on the wall, a plant, a lamp, a shelf). */
+const DECOR = new Set(['whiteboard', 'tv_wall', 'plant', 'plant_tall', 'floor_lamp', 'bookshelf', 'filing', 'printer', 'beanbag', 'water_cooler', 'vending', 'lockers', 'bench', 'nightstand', 'tv_stand', 'desk_home']);
+/** What a flat can do without, least needed first: taken out where it stands in the way in to what is used. */
+const SPARE = ['dining_table', 'cafe_table4', 'cafe_table', 'coffee_table', 'bookshelf', 'desk_home', 'armchair', 'floor_lamp', 'plant', 'plant_tall', 'sofa', 'tv_stand', 'nightstand', 'wardrobe'];
+/**
+ * The way from the elevator into every flat of floor L (building b) and to everything one uses there — a bed, the
+ * toilet, the fridge, a seat: a piece standing across the only way in (a dining table in a narrow opening, say) is
+ * taken out, the one whose going reaches the most first, until all is reached (the floor's own check would otherwise
+ * take out what can't be reached: the bed). Only spare pieces go (SPARE), only in a flat with something not reached.
+ */
+function freeWay(L, b, groups = L.units, spare = SPARE) {
+  if (!b.core) return;
+  const from = levelEntries(b, 1).map(p => [p.x, p.z]);   // (where one comes out of the elevator on a floor above the street, as the floor's own check has it)
+  const inUnit = it => groups.find(U => it.x >= U.x0 && it.x <= U.x1 && it.z >= U.z0 && it.z <= U.z1);
+  const lost = items => {
+    const g = buildGrid(b, { items, walls: L.walls }), reach = flood(g, from.map(([x, z]) => nearestFree(g, x, z, 3)).filter(k => k >= 0)), out = [];
+    for (const it of items) {
+      const d = CATALOG[it.t];
+      if (!d?.slots?.length || d.fixed || !inUnit(it)) continue;
+      const ok = d.slots.some(sl => { const a = itemToLocal(it, sl.ax ?? sl.x, sl.az ?? sl.z), k = cellOf(g, a.x, a.z), k2 = k >= 0 && !g.blocked[k] ? k : nearestFree(g, a.x, a.z, 1); return k2 >= 0 && reach[k2]; });
+      if (!ok) out.push(it);
+    }
+    return out;
+  };
+  for (let pass = 0; pass < 16; pass++) {
+    let now = lost(L.items);
+    if (!now.length) return;
+    // a trimming nobody gets to (a board, a plant) simply goes; then what stands in the way of the rest, trimmings first
+    const trim = now.filter(it => DECOR.has(it.t));
+    if (trim.length) { L.items = L.items.filter(it => !trim.includes(it)); now = lost(L.items); if (!now.length) return; }
+    const flats = new Set(now.map(inUnit));
+    let best = null, bestN = now.length;
+    for (const it of L.items) {
+      if (!spare.includes(it.t) || now.includes(it) || !flats.has(inUnit(it))) continue;
+      const n = lost(L.items.filter(x => x !== it)).length;
+      if (n < bestN || (n === bestN && n < now.length && best && DECOR.has(it.t) && !DECOR.has(best.t))) { bestN = n; best = it; }
+    }
+    if (!best) { L.items = L.items.filter(it => !(now.includes(it) && spare.includes(it.t))); return; }   // (a spare piece nobody reaches: out too)
+    L.items = L.items.filter(it => it !== best);
+  }
+}
+/**
+ * A floor of flats as the Unit Configurator planned it (shared/flat-plan.js planFlats: its layout — a middle hallway, a
+ * spine or a side hallway — its hallways and its rows): the elevator, the hallways, and each row's flats built as a front
+ * row is (apartmentUnit: the hallway on the near side, the windows on the far one) on a builder of its own, then turned to
+ * where the row stands — a quarter, a half or three quarters of a turn, never mirrored, so every bed and sofa is the
+ * right way round. A row's end against another row or a hallway gets its wall; walls two rows share are drawn once.
+ * Flats keep the plan's seeds (residents and flat records follow them) and its order.
+ */
+export function plannedFlats(L, p, o = {}) {
+  const b = L.b;
+  L.name = o.name || 'Apartments';
+  const base = L.rng.int(1, 2 ** 30);
+  placeCore(L);
+  for (const h of p.halls) L.zone(h.x0, h.z0, h.x1, h.z1, 'tile');
+  const near = (u, v) => Math.abs(u - v) < 0.05, built = new Map(), walls = [];
+  const core = p.core && { x0: p.core.x0 - 0.35, z0: p.core.z0 - 0.35, x1: p.core.x1 + 0.35, z1: p.core.z1 + 0.35 };
+  // a wall once: one lying on a longer wall along the same line is left out (two rows ending at the same line)
+  const seg = w => (near(w[1], w[3]) ? { h: 1, line: w[1], lo: Math.min(w[0], w[2]), hi: Math.max(w[0], w[2]) } : near(w[0], w[2]) ? { h: 0, line: w[0], lo: Math.min(w[1], w[3]), hi: Math.max(w[1], w[3]) } : null);
+  const addWall = w => {
+    const q = seg(w);
+    if (!q) { walls.push(w); return; }
+    const on = v => { const t = seg(v); return t && t.h === q.h && near(t.line, q.line) ? t : null; };
+    if (walls.some(v => { const t = on(v); return t && t.lo <= q.lo + 0.05 && t.hi >= q.hi - 0.05; })) return;
+    for (let i = walls.length - 1; i >= 0; i--) { const t = on(walls[i]); if (t && t.lo >= q.lo - 0.05 && t.hi <= q.hi + 0.05) walls.splice(i, 1); }
+    walls.push(w);
+  };
+  p.rows.forEach((row, ri) => {
+    const [phi, a, n] = TURN[row.door];
+    const flats = p.flats.filter(u => u.row === ri).sort((u, v) => a[0] * (u.x0 - v.x0) + a[1] * (u.z0 - v.z0));
+    const A = row.door === '-z' ? [row.x0, row.z0] : row.door === '+z' ? [row.x1, row.z1] : row.door === '+x' ? [row.x1, row.z0] : [row.x0, row.z1];
+    const len = row.len, dep = row.door === '-z' || row.door === '+z' ? row.z1 - row.z0 : row.x1 - row.x0;
+    // the row's ends: against an outside wall, or another row or a hallway (a wall of its own)
+    const outside = t => { const x = A[0] + a[0] * t, z = A[1] + a[1] * t; return a[0] !== 0 ? near(x, L.ix0) || near(x, L.ix1) : near(z, L.iz0) || near(z, L.iz1); };
+    const startOut = outside(0), endOut = outside(len), M = 1;
+    const vb = { ...b, w: len + 2 * WALL_T + 2 * M, d: dep + 2 * WALL_T + 2 * M, core: null }, S = new LevelBuilder(vb, L.rng);
+    const cx0 = startOut ? S.ix0 : S.ix0 + M, cz0 = S.iz0 + M;
+    const T = (x, z) => [r3(A[0] + a[0] * (x - cx0) + n[0] * (z - cz0)), r3(A[1] + a[1] * (x - cx0) + n[1] * (z - cz0))];
+    if (!startOut) S.wall(cx0, cz0, cx0, cz0 + dep, 0);
+    // a flat's door by one end or the other (in turn along the row: neighbours' doors side by side), never where the
+    // elevator stands in front of it
+    const blocked = cx => { const [tx, tz] = T(cx, cz0), px = tx - n[0] * 0.7, pz = tz - n[1] * 0.7; return !!core && px > core.x0 && px < core.x1 && pz > core.z0 && pz < core.z1; };
+    let x = cx0;
+    flats.forEach((u, j) => {
+      const doorAt = m => (m ? x + u.w - 1.05 - IW : x + 1.05 + IW);
+      let mirror = j % 2 === 0;
+      if (blocked(doorAt(mirror)) && !blocked(doorAt(!mirror))) mirror = !mirror;
+      const U = apartmentUnit(S, x, cz0, x + u.w, cz0 + dep, mirror, j === flats.length - 1 && endOut, u.kind, new RNG(`${base}:${u.s}`));
+      const [ax, az] = T(U.x0, U.z0), [bx, bz] = T(U.x1, U.z1);
+      built.set(u.s, { x0: Math.min(ax, bx), z0: Math.min(az, bz), x1: Math.max(ax, bx), z1: Math.max(az, bz), door: T(U.door[0], U.door[1]), kind: u.kind, s: u.s });
+      x += u.w;
+    });
+    // turned to where the row stands
+    for (const it of S.items) { const [tx, tz] = T(it.x, it.z); L.items.push({ ...it, x: tx, z: tz, r: angle(it.r + phi) }); }
+    for (const w of S.walls) { const [ax, az] = T(w[0], w[1]), [bx, bz] = T(w[2], w[3]); addWall([ax, az, bx, bz, w[4]]); }
+    for (const zn of S.zones) { const [ax, az] = T(zn[0], zn[1]), [bx, bz] = T(zn[2], zn[3]); L.zones.push([Math.min(ax, bx), Math.min(az, bz), Math.max(ax, bx), Math.max(az, bz), zn[4]]); }
+    const quarter = Math.abs(Math.abs(phi) - H) < 1e-6;
+    for (const d of S.doors) {
+      const [tx, tz] = T(d.x, d.z);
+      L.doors.push({ ...d, x: tx, z: tz, axis: quarter ? (d.axis === 'x' ? 'z' : 'x') : d.axis });
+      L.reserve(tx - 0.9, tz - 0.9, tx + 0.9, tz + 0.9);   // (its way in stays clear of the hallway's plants)
+    }
+    L.reserve(row.x0, row.z0, row.x1, row.z1);
+  });
+  for (const w of walls) L.wall(w[0], w[1], w[2], w[3], w[4]);
+  L.units = p.flats.map(u => built.get(u.s));
+  freeWay(L, b);
+  // a tall plant or two where a hallway ends
+  let plants = 0;
+  for (const h of p.halls) {
+    if (plants >= 2 || Math.min(h.x1 - h.x0, h.z1 - h.z0) < 1.7) continue;
+    for (const c of [[h.x1 - 0.45, h.z1 - 0.45], [h.x0 + 0.45, h.z1 - 0.45], [h.x1 - 0.45, h.z0 + 0.45], [h.x0 + 0.45, h.z0 + 0.45]]) if (plants < 2 && L.add('plant_tall', c[0], c[1])) plants++;
+  }
+  return L.units.length;
+}
+// ---------------------------------------------------------------------------------------------
+// The Office Configurator's floors (shared/office-plan.js planOffice): rooms along the walls off a hallway, and an open
+// floor of zones, laid out in the elevator's frame (an apartment building's elevator, on its west wall: the floor turned
+// a quarter) and then put where they stand. Every room is furnished from its back wall (away from its door) by its kind.
+const OFFICE_SPARE = ['cafe_table4', 'cafe_table', 'coffee_table', 'bookshelf', 'armchair', 'floor_lamp', 'plant', 'plant_tall', 'beanbag', 'sofa', 'filing', 'printer',
+  'water_cooler', 'vending', 'foosball', 'air_hockey', 'arcade', 'pingpong', 'weights', 'lockers', 'bench', 'whiteboard', 'tv_wall'];
+const OFFICE_FLOOR = { work: 'carpet', offices: 'wood', meeting: 'carpet_blue', board: 'wood_dark', break: 'tile', rec: 'wood', gym: 'rubber', phones: 'carpet_blue', space: 'carpet_warm' };
+/** A room's own frame on builder S: u along its width, v from its back wall (away from its door) to its door's wall; put
+ *  with its facing in that frame (0: towards the door). */
+function roomFrame(S, rm) {
+  const back = rm.door === '+z', w = rm.x1 - rm.x0, d = rm.z1 - rm.z0;
+  const X = u => (back ? rm.x0 + u : rm.x1 - u), Z = v => (back ? rm.z0 + v : rm.z1 - v), turn = back ? 0 : P;
+  const put = (t, u, v, r = 0, pad = 0.05) => S.add(t, X(u), Z(v), r + turn, null, pad);
+  const R = {
+    w, d, put,
+    tryPut: (t, cands, pad = 0.05) => { for (const [u, v, r] of cands) { const it = put(t, u, v, r || 0, pad); if (it) return it; } return null; },
+    /** a yoga mat at u, v: only where it is clear (addClear) */
+    mat: (u, v) => addClear(S, 'yoga_mat', X(u), Z(v), turn),
+    /** against the back wall (v = 0) at u, facing into the room */
+    back: (t, u, gap = 0.03) => put(t, u, gap - CATALOG[t].rect[1] + IW, 0),
+    /** against a side wall (side 0: u = 0, 1: u = w) at v, facing into the room */
+    side: (t, sd, v, gap = 0.03) => { const off = gap - CATALOG[t].rect[1] + IW; return sd ? put(t, w - off, v, -H) : put(t, off, v, H); },
+    zone: (u0, v0, u1, v1, f) => { const a = X(u0), c = X(u1), e = Z(v0), g = Z(v1); S.zone(Math.min(a, c), Math.min(e, g), Math.max(a, c), Math.max(e, g), f); },
+  };
+  // the door near the end towards the elevator (the back rooms'); a room on the windows: by its west end
+  R.doorU = back ? (rm.side < 0 ? w - 0.9 : 0.9) : 0.9;
+  R.farSide = R.doorU < w / 2 ? 1 : 0;   // the side wall away from the door
+  return R;
+}
+/** Furnishes room rm (its kind) on S. */
+function officeRoom(S, rm, D) {
+  const R = roomFrame(S, rm), { w, d } = R, cu = w / 2, near = 1 - R.farSide;
+  R.zone(0, 0, w, d, OFFICE_FLOOR[rm.k] || 'carpet');
+  switch (rm.k) {
+    case 'offices': {
+      // the desk facing the door, a bookshelf on the far wall, an armchair by the door; a large one a sitting corner too
+      // (its chair's side a metre clear of the back wall: the way round to it stays a way on any grid; a narrow office's
+      // desk against its far side, the way round on the door's side)
+      const narrow = w < 3.6, du = narrow ? (R.farSide ? w - 0.78 : 0.78) : cu;
+      (w >= 4.4 && R.put('desk_exec', du, 2.15, P)) || R.put('desk', du, 2.05, P);
+      if (!narrow) R.side('bookshelf', R.farSide, Math.min(d - 1.2, 2.2));
+      if (w >= 5.2 && d >= 4.6) { R.put('armchair', R.farSide ? 0.75 : w - 0.75, d - 1.3, R.farSide ? H : -H); R.put('coffee_table', R.farSide ? 1.55 : w - 1.55, d - 1.3, 0); }
+      else R.tryPut('armchair', [[R.farSide ? 0.7 : w - 0.7, d - 1.0, R.farSide ? H + 0.4 : -H - 0.4]]);
+      R.tryPut('plant', [[R.farSide ? w - 0.45 : 0.45, 0.45], [R.farSide ? 0.45 : w - 0.45, 0.45]]);
+      return;
+    }
+    case 'board': {   // (shared/office-plan.js keeps it MEETING_MIN deep at least, as a meeting room)
+      const tv = d / 2 + 0.1;
+      if (w >= 9.8) { R.put('meeting_table', cu - 1.95, tv, 0); R.put('meeting_table', cu + 1.95, tv, 0); } else R.put('meeting_table', cu, tv, 0);
+      R.back('tv_wall', cu); R.side('whiteboard', R.farSide, tv);
+      R.tryPut('plant_tall', [[0.45, 0.45], [w - 0.45, 0.45]]);
+      return;
+    }
+    case 'meeting': {
+      // the real thing: the 8-seat meeting table (shared/office-plan.js MEETING_MIN: every room big enough for it)
+      const tv = d / 2 + 0.1;
+      R.put('meeting_table', cu, tv, 0);
+      if (w >= 3) R.back('whiteboard', cu + (w > 6 ? -w * 0.22 : 0));
+      if (w >= 5) R.back('tv_wall', cu + w * 0.22);
+      R.tryPut('plant', [[0.45, 0.45], [w - 0.45, 0.45]]);
+      return;
+    }
+    case 'break': {
+      // the kitchen along the back wall, a water cooler and a vending machine, tables in front
+      const k0 = Math.min(cu - 0.5, 1.9);
+      R.back('kitchen', k0); R.back('fridge', k0 + 2.0);
+      R.back('coffee_machine', k0 + 3.0) || R.side('coffee_machine', R.farSide, 1.6);
+      R.side('water_cooler', R.farSide, 2.6) || R.tryPut('water_cooler', [[w - 0.35, 2.6], [0.35, 2.6]]);
+      if (w >= 7.5) R.back('vending', w - 0.65);
+      if (d >= 5.0) { const n = Math.max(1, Math.floor((w - 0.4) / 2.7)), sp = (w - 0.4) / n; for (let k = 0; k < n; k++) R.put('cafe_table4', 0.2 + sp * (k + 0.5), Math.min(d - 1.3, 3.45), 0, 0.1) || R.put('cafe_table', 0.2 + sp * (k + 0.5), Math.min(d - 1.1, 3.45), H, 0.1); }
+      else R.tryPut('cafe_table', [[cu, d - 1.0, H]], 0.1);
+      return;
+    }
+    case 'gym': {
+      // treadmills facing a screen on the back wall, weights on a side wall, mats in front, lockers by the door
+      R.back('tv_wall', cu);
+      const n = Math.max(1, Math.floor((w - 1.4) / 1.15)), s0 = cu - (n - 1) * 1.15 / 2;
+      for (let k = 0; k < n; k++) R.put('treadmill', s0 + k * 1.15, 1.45, 0);
+      R.side('weights', R.farSide, Math.min(d - 1.0, 3.4));
+      if (d >= 5.2) for (let k = 0; k < Math.floor((w - 2.4) / 1.05); k++) R.mat(1.2 + k * 1.05, d - 1.6);   // (none in the door's way)
+      R.side('lockers', near, Math.max(1.4, d - 2.2)) || R.tryPut('lockers', [[w - 1.1, d - 0.5, P]]);
+      return;
+    }
+    case 'rec': {
+      // games in the middle, arcade cabinets on the back wall, a sofa facing a screen on a side wall, bean bags
+      if (w >= 5.6 && d >= 4.8) R.put('pingpong', cu, d / 2 + 0.2, H) || R.put('pingpong', cu, d / 2, 0);
+      const cab = Math.max(1, Math.min(4, Math.floor((w - 2) / 1.0)));
+      for (let k = 0; k < cab; k++) R.back('arcade', 0.9 + k * 1.0) ;
+      R.tryPut('foosball', [[w - 1.2, d - 1.3, 0], [1.2, d - 1.3, 0]]);
+      if (w >= 7.5) { R.side('tv_wall', R.farSide, d / 2); R.tryPut('sofa', [[R.farSide ? w - 2.3 : 2.3, d / 2, R.farSide ? H : -H]]); }
+      R.tryPut('beanbag', [[1.0, d - 1.0], [w - 1.0, d - 1.0]]);
+      return;
+    }
+    case 'phones': {
+      for (let k = 0; k < Math.floor((w - 0.2) / 1.35); k++) R.put('phone_booth', 0.75 + k * 1.35, 0.75, 0);
+      R.tryPut('plant', [[cu, d - 0.5]]);
+      return;
+    }
+    case 'space': {   // a lounge nook: a seating group or two along it
+      const n = Math.max(1, Math.floor((rm.x1 - rm.x0) / 5.2)), cw = (rm.x1 - rm.x0) / n;
+      for (let i = 0; i < n; i++) lounge(S, rm.x0 + cw * i + 0.3, rm.z0 + 0.3, rm.x0 + cw * (i + 1) - 0.3, rm.z1 - 0.3, rm.door === '+z' ? +1 : -1);
+      return;
+    }
+    default: return;   // (a team room: its desks are the plan's)
+  }
+}
+/** Furnishes open zone ar (its kind) on S: the hallway along its near side (z0), the windows along its far one (z1); fr:
+ *  the floor's frame (an outside wall where the zone meets it). */
+function officeOpen(S, ar, fr, D) {
+  const { x0, z0, x1, z1 } = ar, w = x1 - x0, d = z1 - z0, cx = (x0 + x1) / 2;
+  S.zone(x0, z0, x1, z1, OFFICE_FLOOR[ar.k] || 'carpet');
+  const wallX = Math.abs(x0 - fr.x0) < 0.05 ? -1 : Math.abs(x1 - fr.x1) < 0.05 ? 1 : 0;   // an outside side wall
+  switch (ar.k) {
+    case 'work':
+      S.tryAdd('printer', [[x0 + 0.6, z0 + 0.5, 0], [x1 - 0.6, z0 + 0.5, 0]], null, 0.02);
+      S.tryAdd('filing', [[x1 - 0.6, z0 + 0.45, 0], [x0 + 1.6, z0 + 0.45, 0]], null, 0.02);
+      S.tryAdd('plant_tall', [[x0 + 0.4, z1 - 0.4], [x1 - 0.4, z1 - 0.4]]);
+      return;
+    case 'rec': {
+      // games on a grid of 3.6 m cells, the more room the more of them; a lounge corner by the windows
+      const kinds = ['pingpong', 'foosball', 'lounge', 'air_hockey', 'arcade', 'foosball', 'lounge', 'pingpong', 'arcade', 'air_hockey'];
+      const nx = Math.max(1, Math.floor(w / 3.6)), nz = Math.max(1, Math.floor(d / 3.8)), cw = w / nx, ch = d / nz;
+      let k = 0;
+      for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+        const ux = x0 + cw * (i + 0.5), uz = z0 + ch * (j + 0.5), t = kinds[k++ % kinds.length];
+        if (t === 'lounge') { if (cw >= 3.4 && ch >= 3.4) lounge(S, ux - cw / 2 + 0.2, uz - ch / 2 + 0.2, ux + cw / 2 - 0.2, uz + ch / 2 - 0.2, -1); continue; }
+        if (t === 'arcade') { for (const dx of [-0.5, 0.5]) S.add('arcade', ux + dx, uz, P, null, 0.1); continue; }
+        S.add(t, ux, uz, t === 'pingpong' && cw > ch ? H : 0, null, 0.15) || S.add('beanbag', ux, uz, 0, null, 0.1);
+      }
+      if (wallX) S.against('tv_wall', 'x', wallX < 0 ? x0 : x1, wallX < 0 ? 1 : -1, (z0 + z1) / 2);
+      return;
+    }
+    case 'break': {
+      // the counters along an outside side wall (else along the windows), tables in rows in the rest
+      if (wallX) {
+        const line = wallX < 0 ? x0 : x1, inw = wallX < 0 ? 1 : -1, z = z0 + 1.9;
+        S.against('kitchen', 'x', line, inw, z); S.against('fridge', 'x', line, inw, z + 2.0); S.against('coffee_machine', 'x', line, inw, z + 3.0); S.against('water_cooler', 'x', line, inw, z + 3.8);
+        if (d >= 7) S.against('vending', 'x', line, inw, z + 4.8);
+      } else if (w >= 5.4) {
+        S.against('kitchen', 'z', z1, -1, cx - 1); S.against('fridge', 'z', z1, -1, cx + 1.0); S.against('coffee_machine', 'z', z1, -1, cx + 2.0);
+      } else {   // (a narrow one between two others, as a layout of one's own can have: the counter by the windows, the rest by the hallway)
+        S.against('kitchen', 'z', z1, -1, cx); S.against('coffee_machine', 'z', z0 + 0.1, 1, cx - 0.55); S.against('fridge', 'z', z0 + 0.1, 1, cx + 0.5);
+      }
+      const tx0 = wallX < 0 ? x0 + 1.8 : x0 + 1.0, tx1 = wallX > 0 ? x1 - 1.8 : x1 - 1.0, tz1 = wallX ? z1 - 1.2 : z1 - 2.0;
+      for (let z = z0 + 1.6; z <= tz1 + 1e-6; z += 2.6) for (let x = tx0 + 0.95; x <= tx1 - 0.95 + 1e-6; x += 2.6) S.add('cafe_table4', x, z, 0, null, 0.1) || S.add('cafe_table', x, z, H, null, 0.1);
+      return;
+    }
+    case 'gym': {
+      // treadmills facing the windows, weights in rows, mats, lockers on an outside side wall
+      const n = Math.max(1, Math.floor((w - 1) / 1.15)), s0 = cx - (n - 1) * 1.15 / 2;
+      for (let k = 0; k < n; k++) S.add('treadmill', s0 + k * 1.15, z1 - 1.6, P);
+      for (let z = z1 - 4.4; z >= z0 + 1.0; z -= 2.2) for (let x = x0 + 1.4; x <= x1 - 1.4; x += 2.6) S.add('weights', x, z, 0) || addClear(S, 'yoga_mat', x, z, 0);
+      if (wallX) S.against('lockers', 'x', wallX < 0 ? x0 : x1, wallX < 0 ? 1 : -1, z0 + 1.6);
+      return;
+    }
+    default: {   // open space: lounges
+      const nx = Math.max(1, Math.floor(w / 5.2)), cw = w / nx;
+      for (let i = 0; i < nx; i++) lounge(S, x0 + cw * i + 0.3, z0 + 0.6, x0 + cw * (i + 1) - 0.3, Math.min(z1 - 0.3, z0 + 4.4), +1);
+    }
+  }
+}
+/**
+ * An office floor as the Office Configurator planned it (shared/office-plan.js planOffice): built in the elevator's frame
+ * on a builder of its own — the hallway and lobby kept clear, the rooms walled off (glass fronts with a door on the
+ * hallway; a break room, phone booths and a nook open to it) and furnished, the open zones furnished — then turned to where
+ * the floor stands. The pieces that stand in the way to what is used go (freeWay).
+ */
+export function plannedOffice(L, p, o = {}) {
+  const b = L.b, fr = p.frame, base = L.rng.int(1, 2 ** 30), D = (...k) => dice(base, ...k);
+  L.name = o.name || OFFICE_LAYOUTS[p.cfg.layout]?.name || 'Custom Office';
+  L.zone(L.ix0, L.iz0, L.ix1, L.iz1, 'carpet');
+  placeCore(L);
+  const vb = { ...b, w: fr.x1 - fr.x0 + 2 * WALL_T, d: fr.z1 - fr.z0 + 2 * WALL_T, core: null }, S = new LevelBuilder(vb, L.rng);
+  // the elevator, its doors' way out and the hallways kept clear
+  S.reserve(fr.core.x0 - 0.1, fr.core.z0, fr.core.x1 + 0.1, fr.core.z1 + 1.2);
+  for (const h of p.halls) { S.zone(h.x0, h.z0, h.x1, h.z1, 'terrazzo'); S.reserve(h.x0, h.z0, h.x1, h.z1); }
+  // the rooms' walls: a side wall once (two rooms share it), none on an outside wall; the front on the hallway
+  const drawn = new Set(), near = (a, c) => Math.abs(a - c) < 0.05;
+  for (const rm of p.rooms) {
+    for (const x of [rm.x0, rm.x1]) {
+      const key = `${rm.door}:${x.toFixed(2)}`;
+      if (near(x, fr.x0) || near(x, fr.x1) || drawn.has(key)) continue;
+      drawn.add(key); S.wall(x, rm.z0, x, rm.z1, 0);
+    }
+    if (rm.k === 'break' || rm.k === 'phones' || rm.k === 'space') continue;   // (open to the hallway)
+    const R = roomFrame(S, rm), z = rm.door === '+z' ? rm.z1 : rm.z0, doorX = rm.door === '+z' ? rm.x0 + R.doorU : rm.x1 - R.doorU;
+    S.wallGaps(rm.x0, z, rm.x1, z, [[doorX - rm.x0, rm.k === 'gym' || rm.k === 'rec' || rm.k === 'board' ? 1.2 : 1.0]], 1);
+  }
+  // the nooks' and open zones' sides on the lobby
+  for (const ar of p.areas) if (ar.nook) for (const x of [ar.x0, ar.x1]) { const key = `${ar.nook}:${x.toFixed(2)}`; if (!near(x, fr.x0) && !near(x, fr.x1) && !drawn.has(key)) { drawn.add(key); S.wall(x, ar.z0, x, ar.z1, 0); } }
+  // the work areas' desks (and a team room's), as planned — first, so what furnishes round them gives way to them
+  const tint = D('desks').pick(DESK_COLORS);
+  for (const dk of p.desks) S.add(dk.t, dk.x, dk.z, dk.r, CATALOG[dk.t].tint ? { c: tint } : null, -0.02);
+  for (const rm of p.rooms) S.with(D('room', rm.k, rm.x0.toFixed(1), rm.door), () => officeRoom(S, rm, D));
+  for (const ar of p.areas) S.with(D('area', ar.k, ar.x0.toFixed(1)), () => (ar.nook ? officeRoom(S, { ...ar, door: ar.nook }, D) : officeOpen(S, ar, fr, D)));
+  // put where the floor stands
+  const turn = fr.rot ? H : 0, T = (x, z) => fr.toB(x, z).map(r3);
+  for (const it of S.items) { const [x, z] = T(it.x, it.z); L.items.push({ ...it, x, z, r: angle(it.r + turn) }); }
+  for (const w of S.walls) { const [ax, az] = T(w[0], w[1]), [bx, bz] = T(w[2], w[3]); L.wall(ax, az, bx, bz, w[4]); }
+  for (const zn of S.zones) { const [ax, az] = T(zn[0], zn[1]), [bx, bz] = T(zn[2], zn[3]); L.zones.push([Math.min(ax, bx), Math.min(az, bz), Math.max(ax, bx), Math.max(az, bz), zn[4]]); }
+  for (const dr of S.doors) { const [x, z] = T(dr.x, dr.z); L.doors.push({ ...dr, x, z, axis: fr.rot ? (dr.axis === 'x' ? 'z' : 'x') : dr.axis }); }
+  freeWay(L, b, p.view.cells, OFFICE_SPARE);
+  return p.counts.desks;
 }
 /**
  * One flat between the corridor wall (z0) and the windows (z1), x0..x1; mirror: its door at the east end. In the flat's
@@ -474,7 +836,8 @@ function apartmentUnit(L, x0, z0, x1, z1, mirror, last, kind, rng, turned = fals
   const uw = lx1 - lx0, v0 = z0 + IW, ud = z1 - v0;
   const X = u => (mirror ? lx1 - u : lx0 + u), Z = v => v0 + v;
   const R = f => (f === '+v' ? 0 : f === '-v' ? P : f === '+u' ? (mirror ? -H : H) : (mirror ? H : -H));
-  const put = (t, u, v, f, pad = 0.05, extra = null) => L.add(t, X(u), Z(v), R(f), extra || (CATALOG[t].tint ? { c: defaultTint(t, rng) } : null), pad);
+  const got = new Set();   // (what it has: every flat gets its bed, bathroom and kitchen — below)
+  const put = (t, u, v, f, pad = 0.05, extra = null) => { const it = L.add(t, X(u), Z(v), R(f), extra || (CATALOG[t].tint ? { c: defaultTint(t, rng) } : null), pad); if (it) got.add(t); return it; };
   const back = (t, wall, pos, gap = 0.03, pad = 0.05) => {
     const off = gap - CATALOG[t].rect[1];
     if (wall === 'v0') return put(t, pos, off, '+v', pad);
@@ -563,6 +926,25 @@ function apartmentUnit(L, x0, z0, x1, z1, mirror, last, kind, rng, turned = fals
     if (uw >= 11.5) back('bookshelf', 'v1', (liv0 + r0) / 2 - 0.2) || atU('bookshelf', r0, -1, rv + 1.2);
     put('plant', r0 - 0.35, rv + 0.3, '+v', 0.02);
   }
+  // every flat is a home whatever its size — a bed, a shower, a toilet, a fridge and a counter to cook at (2026-11-30: the
+  // Unit Configurator's smallest flat, shared/flat-plan.js FLAT_MIN_W × FLAT_MIN_D, included): where the usual place had
+  // no room, the first free one — from the windows inwards for the bed, in the bathroom for its pieces, along the kitchen
+  const FACES = ['+u', '-u', '+v', '-v'];
+  const scan = (types, ua, ub, va, vb, fromFar = false) => {
+    for (const t of types) for (const f of FACES) {
+      for (let k = 0; ; k++) {
+        const v = fromFar ? vb - k * 0.25 : va + k * 0.25;
+        if (fromFar ? v < va : v > vb) break;
+        for (let u = ua; u <= ub; u += 0.25) if (put(t, u, v, f, 0.04)) return true;
+      }
+    }
+    return false;
+  };
+  if (![...got].some(t => t.startsWith('bed_'))) scan(['bed_double', 'bed_single'], 0.5, uw - 0.5, Math.min(ud - 0.5, bv + 0.3), ud - 0.5, true) || scan(['bed_single'], 0.45, uw - 0.45, 0.45, ud - 0.45, true);
+  if (!got.has('shower') && !got.has('bathtub')) scan(['shower'], bu + 0.3, uw - 0.3, 0.3, bv - 0.3) || scan(['shower'], 0.4, uw - 0.4, 0.4, ud - 0.4);
+  if (!got.has('toilet')) scan(['toilet'], bu + 0.25, uw - 0.25, 0.25, bv - 0.25) || scan(['toilet'], 0.3, uw - 0.3, 0.3, ud - 0.3);
+  if (!got.has('fridge')) scan(['fridge'], 0.3, Math.max(0.3, bu - 0.3), 0.3, Math.min(ud - 0.3, bv + 1.2)) || scan(['fridge'], 0.3, uw - 0.3, 0.3, ud - 0.3);
+  if (!got.has('kitchen') && !got.has('counter')) scan(['counter'], 0.3, Math.max(0.3, bu - 0.3), 0.3, Math.min(ud - 0.3, bv + 1.2)) || scan(['counter'], 0.3, uw - 0.3, 0.3, ud - 0.3);
   const ax = X(0), bx = X(uw);
   return { x0: r3(Math.min(ax, bx)), z0: r3(z0), x1: r3(Math.max(ax, bx)), z1: r3(z1), door: [r3(doorX), r3(z0)], kind };
 }
@@ -1119,13 +1501,13 @@ export function gymFloor(L, o = {}) {
   if (studio) {
     L.wallGaps(sx0, sz, sx1, sz, [[left ? 1.0 : 6.2, 1.0]], 1); L.wall(left ? sx0 : sx1, iz0, left ? sx0 : sx1, sz, 1);
     L.zone(sx0, iz0, sx1, sz, 'wood');
-    for (let k = 0; k < 6; k++) L.add('yoga_mat', sx0 + 0.9 + k * 1.05, iz0 + 2.0, 0);
+    for (let k = 0; k < 6; k++) addClear(L, 'yoga_mat', sx0 + 0.9 + k * 1.05, iz0 + 2.0, 0);
     L.against('tv_wall', 'z', iz0, +1, (sx0 + sx1) / 2);
     if (left) back1 = sx0; else back0 = sx1;
   }
   // free weights in the middle; a water cooler and lockers on the back wall between the rooms
   for (const z of [zone, zone - 2.2]) for (const c of A.cols(2.4, 0.8, 0.6)) if (c.k < 3) L.add('weights', c.x, z, 0);
-  if (!studio) for (const c of A.cols(1.05, 0.36, 2.6)) if (c.k < 4) L.add('yoga_mat', c.x, zone - 4.6, 0);
+  if (!studio) for (const c of A.cols(1.05, 0.36, 2.6)) if (c.k < 4) addClear(L, 'yoga_mat', c.x, zone - 4.6, 0);
   L.with(D('back'), () => {
     const mx = Math.min(Math.max((back0 + back1) / 2, back0 + 1.4), back1 - 1.4);
     L.against('water_cooler', 'z', iz0, +1, mx + 1.3); L.against('lockers', 'z', iz0, +1, mx - 0.4);
@@ -1950,7 +2332,12 @@ export function themeFloor(L, theme, o = {}) {
     case 'restaurant': return restaurantFloor(L, { ground });
     case 'shop': return shopFloor(L, { ground });
     case 'gym': return gymFloor(L, { ground });
-    case 'office': officeFloor(L, { fancy: true }); L.name = 'Open Office'; return null;
+    case 'office': {   // (laid out in the Office Configurator: its plan, fitted to the floor as it is now; else the open office)
+      const p = o.officeCfg?.layout ? planOffice(L.b, o.officeCfg) : null;
+      if (p?.ok) return plannedOffice(L, p, o);
+      officeFloor(L, { fancy: true }); L.name = 'Open Office'; return null;
+    }
+    case 'residential': return residentialFloor(L, { plan: o.plan, hall: o.hall, rows: o.rows, cfg: o.cfg });
     default: return null;
   }
 }
@@ -2070,7 +2457,7 @@ export function parkLevel(L, o = {}) {
 export function buildLevel(b, f, rng, o = {}) {
   const L = new LevelBuilder(b, rng, b.type === 'park');
   const ground = f === 0;
-  if (o.theme && b.type !== 'park') { themeFloor(L, o.theme, { ground, style: o.style }); return L.result(); }   // a themed floor (Floor Themes; a café's style)
+  if (o.theme && b.type !== 'park') { themeFloor(L, o.theme, { ground, style: o.style, plan: o.plan, hall: o.hall, rows: o.rows, cfg: o.cfg, officeCfg: o.officeCfg }); return L.result(); }   // a themed floor (Floor Themes; a café's style)
   switch (b.type) {
     case 'park': parkLevel(L, { name: b.name, dance: o.dance }); break;
     case 'office':
@@ -2089,7 +2476,7 @@ export function buildLevel(b, f, rng, o = {}) {
         else if (b.mixed === 'shop') shopFloor(L, { name: b.shopName, ground });
         else if (b.mixed === 'restaurant') restaurantFloor(L, { name: b.shopName, ground });
         else apartmentLobby(L);
-      } else apartmentFloor(L, { plan: o.plan });
+      } else apartmentFloor(L, { plan: o.plan, hall: o.hall, rows: o.rows, cfg: o.cfg });
       break;
     case 'cafe': cafeThemeFloor(L, { name: ground ? b.name : b.name + ' Upstairs', ground }); break;
     case 'restaurant': restaurantFloor(L, { name: ground ? b.name : b.name + ' Dining Room', ground }); break;

@@ -1,0 +1,188 @@
+/* My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE). */
+/* Floor Settings (js/ui/floor-settings.js): one panel for one floor, at the right side of the screen (a sheet at the
+   bottom of a phone), so the floor and the Apartment Unit Configurator's plan drawn on it stay in view. Its head, the
+   floor switcher, tabs (Name & theme, Flats, Layout, Floor) and a scrolling body; the plan drawn as an SVG. The ⚙ on
+   the floor control. The plan's tags over the floor itself (js/render/flat-preview.js). */
+#floorw .fs-gear { width: 100%; height: 30px; }
+#floorw .fs-gear.hidden { display: none; }
+
+.fs-win { position: fixed; z-index: 4; right: 10px; top: calc(var(--topbar-height, 56px) + 10px); bottom: 12px; width: min(440px, calc(100vw - 20px));
+  display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; overflow: hidden; user-select: text; }
+.fs-win .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.fs-win .dim { color: var(--dim); }
+.fs-head { display: flex; align-items: center; gap: 8px; }
+.fs-ic { font-size: 20px; }
+.fs-id { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.2; }
+.fs-id b { font-size: 15px; }
+.fs-id small { color: var(--dim); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fs-minb { display: none; }
+.fs-floor { display: flex; align-items: center; gap: 6px; }
+.fs-fsel { flex: 1; min-width: 0; }
+.fs-fsel select { width: 100%; min-height: 32px; border-radius: 9px; border: 1px solid var(--line); background: var(--btn); padding: 4px 8px; font-weight: 600; }
+.fs-floor .btn { min-width: 34px; min-height: 32px; }
+.fs-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; flex: none; }
+.fs-tab { border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--dim); font: inherit; font-size: 13px; font-weight: 600; padding: 6px 8px 7px; cursor: pointer; white-space: nowrap; }
+.fs-tab.on { color: inherit; border-bottom-color: var(--gold); }
+.fs-err { border: 1px solid var(--bad-line, var(--bad)); background: var(--bad-soft, transparent); color: var(--text); border-radius: 9px; padding: 6px 10px; font-size: 12.5px; }
+.fs-body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding-right: 2px; overscroll-behavior: contain; }
+
+.fs-sec { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
+.fs-sec h5 { margin: 0; font-size: 13px; }
+.fs-sec small { font-size: 11.5px; line-height: 1.35; }
+.fs-lead { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--dim); }
+.fs-why { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--dim); }
+.fs-row { display: flex; gap: 6px; align-items: center; }
+.fs-row .input { flex: 1; min-width: 0; }
+.fs-win .input { min-height: 32px; border-radius: 9px; border: 1px solid var(--line); background: var(--btn); padding: 4px 8px; }
+.fs-win .btn.wide { width: 100%; min-height: 36px; }
+.fs-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 6px; }
+.fs-grid .btn { min-height: 36px; }
+.fs-check { display: flex; align-items: center; gap: 7px; font-size: 12.5px; cursor: pointer; }
+.fs-theme { display: flex; align-items: center; gap: 10px; }
+.fs-thic { font-size: 24px; }
+.fs-theme div { display: flex; flex-direction: column; min-width: 0; }
+.fs-theme small { color: var(--dim); }
+.fs-mode { display: inline-block; border-radius: 999px; padding: 1px 9px; font-size: 11.5px; font-weight: 700; border: 1px solid var(--line); color: var(--text); margin-right: 4px; }
+.fs-m-custom { border-color: var(--gold); }
+.fs-danger { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; padding-top: 8px; border-top: 1px dashed var(--line); }
+.fs-win .btn.danger-o { color: var(--bad); border-color: var(--bad-line, var(--bad)); min-height: 36px; }
+.fs-win .btn.danger { color: var(--text); }
+
+/* the configurator */
+.fs-f { display: flex; flex-direction: column; gap: 4px; }
+.fs-lbl { display: flex; align-items: baseline; gap: 8px; font-weight: 600; font-size: 13px; }
+.fs-val { font-style: normal; font-size: 16px; font-weight: 800; font-variant-numeric: tabular-nums; min-width: 3ch; }
+.fs-lbl small { font-weight: 400; }
+.fs-step { display: flex; align-items: center; gap: 8px; }
+.fs-step .btn { min-width: 34px; min-height: 32px; font-size: 15px; }
+.fs-step input[type=range] { flex: 1; min-width: 0; accent-color: var(--gold); height: 28px; }
+.fs-seg { display: grid !important; grid-template-columns: 1fr 1fr; gap: 6px; }
+.fs-seg .btn { display: flex; flex-direction: column; align-items: center; gap: 1px; min-height: 42px; white-space: normal; font-size: 12.5px; font-weight: 600; }
+.fs-seg .btn small { font-weight: 400; color: var(--dim); font-size: 11px; }
+/* the layouts that fit: each a small picture of this floor laid out so, its name, how many flats it takes */
+.fs-lays { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 6px; }
+.fs-lay { position: relative; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 6px 7px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--btn); color: inherit; font: inherit; cursor: pointer; text-align: center; min-width: 0; }
+.fs-lay:hover { border-color: var(--hl-line); }
+.fs-lay.on { border-color: var(--gold); background: var(--gold-soft, var(--btn)); box-shadow: 0 0 0 1px var(--gold) inset; }
+.fs-lay b { font-size: 12.5px; }
+.fs-lay small { font-size: 11px; color: var(--dim); }
+.fs-lay .fs-mini { width: 100%; height: 58px; }
+.fs-best { position: absolute; top: -7px; right: 6px; font-style: normal; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 999px; background: var(--gold); color: #1a1405; }
+.fs-svg.fs-mini .fs-out { stroke-width: .35; }
+.fs-svg.fs-mini .fs-uf { stroke-width: .2; }
+.fs-notes:empty, .fs-impact:empty { display: none; }
+.fs-note { margin: 0; font-size: 12px; color: var(--gold); }
+.fs-plan { border-radius: 10px; background: var(--btn); padding: 4px; }
+.fs-svg { display: block; width: 100%; height: auto; max-height: 300px; }
+.fs-svg .fs-out { fill: none; stroke: var(--text); stroke-width: .22; opacity: .65; }
+.fs-svg .fs-uf { stroke: #fff; stroke-width: .12; }
+.fs-svg .fs-hall { opacity: .9; }
+.fs-svg text { text-anchor: middle; font-family: inherit; pointer-events: none; }
+.fs-svg .fs-un { font-weight: 800; fill: #0e1116; }
+.fs-svg .fs-uk { font-weight: 700; fill: #0e1116; }
+.fs-svg .fs-ud { fill: #0e1116; opacity: .75; }
+.fs-svg .fs-ht { fill: #3b4553; font-weight: 600; }
+.fs-svg .fs-ct { fill: #fff; font-weight: 700; }
+.fs-svg .fs-entr { fill: var(--dim); }
+.fs-sum { font-size: 12.5px; line-height: 1.45; }
+.fs-impact { display: flex; flex-direction: column; gap: 6px; }
+.fs-impact p, .fs-impact > div { margin: 0; font-size: 12.5px; line-height: 1.4; }
+.fs-ok { color: var(--good); }
+.fs-warn { color: var(--text); border-left: 3px solid var(--gold); padding-left: 8px; }
+.fs-warn.bad { border-left-color: var(--bad); }
+.fs-warn .lib-who, .fs-flat .lib-who { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+/* Apply stays in reach while the plan is scrolled: held at the bottom of the panel's body */
+.fs-acts { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; position: sticky; bottom: 0; z-index: 1; margin: 0 -12px -10px; padding: 8px 12px 10px;
+  background: var(--bg); border-top: 1px solid var(--line); border-radius: 0 0 12px 12px; }
+.fs-acts .btn { min-height: 38px; }
+.fs-acts .btn.primary { min-width: 150px; }
+.fs-showrow { justify-content: space-between; flex-wrap: wrap; }
+
+/* the floor plan: Office or Homes, and the Office Configurator */
+.fs-kind { display: grid !important; grid-template-columns: 1fr 1fr; gap: 6px; flex: none; }
+.fs-kind .btn { min-height: 34px; font-weight: 600; }
+.fs-olays { grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); }
+.fs-olay .fs-mini { height: 50px; }
+.fs-olay small { font-size: 10.5px; }
+.fs-zones { display: flex; flex-direction: column; gap: 5px; }
+.fs-zone { display: grid; grid-template-columns: 10px 22px minmax(0, 1fr) auto; grid-template-areas: "dot ic name sz" ". . extra extra"; align-items: center; gap: 4px 6px;
+  padding: 5px 6px; border: 1px solid var(--line); border-radius: 9px; }
+.fs-zone.off { opacity: .62; }
+.fs-zdot { grid-area: dot; width: 10px; height: 10px; border-radius: 3px; background: var(--c); }
+.fs-zic { grid-area: ic; text-align: center; }
+.fs-zone b { grid-area: name; font-size: 12.5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fs-sz { grid-area: sz; display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.fs-sz button { border: 0; background: transparent; color: var(--dim); font: inherit; font-size: 11.5px; font-weight: 700; padding: 4px 8px; min-width: 30px; cursor: pointer; }
+.fs-sz button + button { border-left: 1px solid var(--line); }
+.fs-sz button.on { background: var(--gold); color: #1a1405; }
+.fs-zsel { grid-area: extra; min-height: 28px !important; font-size: 12px; }
+.fs-zhint { grid-area: extra; color: var(--dim); font-size: 11px !important; }
+.fs-svg .fs-desk { fill: #0e1116; opacity: .35; }
+.fs-svg .fs-zl { font-weight: 800; fill: #0e1116; }
+.fs-svg .fs-zs { fill: #0e1116; opacity: .75; }
+@media (pointer: coarse) { .fs-sz button { padding: 7px 10px; min-width: 36px; } }
+
+/* the office plan's editor (js/ui/office-editor.js): rooms to tap and drag, grips on the walls between them and on the
+   hallway's edges, the chosen room's bar */
+.fs-oplan.ed .fs-svg { max-height: 400px; touch-action: none; user-select: none; -webkit-user-select: none; }
+.fs-svg .fs-ec { cursor: grab; }
+.fs-svg .fs-ec:hover { filter: brightness(1.08); }
+.fs-svg .fs-ec:focus { outline: none; filter: brightness(1.15); }
+.fs-svg .fs-empty { fill-opacity: .4; }
+.fs-svg .fs-osel { fill: none; stroke: var(--gold); pointer-events: none; }
+.fs-svg .fs-omove { fill: rgba(255, 255, 255, .22); stroke: #fff; pointer-events: none; }
+.fs-svg .fs-hit { stroke: transparent; fill: none; pointer-events: stroke; cursor: ew-resize; }
+.fs-svg .fs-hit.fs-hx.turned, .fs-svg .fs-hit.fs-hz { cursor: ns-resize; }
+.fs-svg .fs-hit.fs-hz.turned { cursor: ew-resize; }
+.fs-svg .fs-grip { stroke: #fff; stroke-linecap: round; pointer-events: none; }
+.fs-svg .fs-grip-b { stroke: rgba(14, 17, 22, .55); stroke-linecap: round; pointer-events: none; }
+.fs-svg .fs-h:hover .fs-grip { stroke: var(--gold); }
+.fs-ohint { margin: 4px 2px 0; font-size: 12px; font-weight: 600; color: var(--gold); min-height: 16px; }
+.fs-ohint:empty { margin: 0; min-height: 0; }
+.fs-oedit { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.fs-osb { scroll-margin-bottom: 70px; }   /* (clear of the sticky Apply row) */
+.fs-obar { display: flex; gap: 6px; align-items: center; }
+.fs-oadd { flex: 1; min-width: 0; min-height: 32px; font-size: 12.5px; }
+.fs-ohelp { margin: 0; font-size: 11.5px; line-height: 1.4; }
+.fs-osb { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 8px; border: 1px solid var(--gold); border-radius: 10px; background: var(--btn); }
+.fs-osk { display: flex; flex-direction: column; gap: 2px; flex: 1 1 150px; min-width: 0; }
+.fs-osk small { font-size: 11px; }
+.fs-ow, .fs-omv { display: inline-flex; align-items: center; gap: 3px; }
+.fs-ow .fs-val { min-width: 44px; text-align: center; font-size: 12px; }
+.fs-orow { display: flex; gap: 6px; flex-wrap: wrap; }
+.fs-orow .fs-zsel { flex: 1 1 140px; }
+.fs-ocust b { color: var(--gold); }
+@media (pointer: coarse) { .fs-osb .btn.small { min-height: 34px; min-width: 34px; } }
+
+/* the flats there now */
+.fs-flats { display: flex; flex-direction: column; gap: 6px; }
+.fs-flat { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 8px; align-items: start; border: 1px solid var(--line); border-radius: 10px; padding: 7px 8px; }
+.fs-fno { font-size: 16px; font-weight: 800; text-align: center; line-height: 1.6; font-variant-numeric: tabular-nums; }
+.fs-fmain { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.fs-ftop { display: flex; align-items: center; gap: 8px; }
+.fs-ftop small { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fs-flat .chip { cursor: default; }
+
+/* the building card's ⚙ Floor settings and ⚙ Flats layout (js/ui/ui.js) */
+.sel-fhint { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 6px; }
+.sel-fhint > span { flex: 1 1 170px; min-width: 0; }   /* (a narrow card: the button goes under the words) */
+.sel-fhint .btn { flex: none; }
+
+/* the plan's tags over the floor itself (js/render/flat-preview.js) */
+.fp-tags { position: fixed; inset: 0; pointer-events: none !important; overflow: hidden; z-index: 1; }
+.fp-tag { position: absolute; left: 0; top: 0; display: flex; flex-direction: column; align-items: center; gap: 1px; pointer-events: none; text-shadow: 0 1px 2px rgba(0, 0, 0, .55); color: #fff; white-space: nowrap; }
+.fp-tag b { display: grid; place-items: center; min-width: 26px; height: 26px; padding: 0 6px; border-radius: 999px; background: var(--c, #4f9dff); color: #0e1116; font-size: 14px; font-weight: 800; text-shadow: none; border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, .4); }
+.fp-tag small { font-size: 11px; font-weight: 700; }
+.fp-tag.fp-hall small { color: #20262e; background: rgba(255, 255, 255, .85); border-radius: 999px; padding: 1px 8px; text-shadow: none; }
+
+@media (max-width: 760px) {
+  .fs-win { left: 0; right: 0; top: auto; bottom: 0; width: auto; height: min(60dvh, 560px); border-radius: 16px 16px 0 0; padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); }
+  .fs-win.min { height: auto; }
+  .fs-win.min > :not(.fs-head) { display: none !important; }
+  .fs-minb { display: inline-flex; }
+  .fs-tab { font-size: 12.5px; padding: 6px 7px 7px; }
+  .fs-grid { grid-template-columns: 1fr 1fr; }
+  .fs-svg { max-height: 220px; }
+  .fs-oplan.ed .fs-svg { max-height: 300px; }
+}

@@ -279,3 +279,26 @@ test('the sub-menu: its managers only, its listed calls only, never a secret\'s 
     await owner.post('/api/connections/remove', { id: c.json.id });
   } finally { await g4.stop(); }
 });
+
+test('whose its agents are: connected through an account, that account\'s (its "mine", its Home Base); for the whole installation, the world owner\'s', async () => {
+  // (2026-12-01, the product owner: "every agent that connects through the account profile and has access to them should
+  // be under the profile owner, including OpenClaw, Hermes, Grokbot ... or any other agent platform")
+  const gw2 = await startFakeOpenClaw({ token: 'gw2-SECRET', agents: [{ id: 'nova', name: 'Nova' }] });
+  try {
+    const c = await owner.post('/api/connections', { kind: 'openclaw', label: 'My own gateway', scope: 'account', config: { url: gw2.url }, secrets: { token: gw2.token } });
+    assert.equal(c.status, 200, c.text); assert.equal(c.json.scope, 'account');
+    await until(owner, c.json.id, 'connected', { agents: 1 });
+    const made = await owner.post('/api/agents', { name: 'Made Here', emoji: '🧪', role: 'Tester' });   // (an agent made in the owner's account: whose it is)
+    assert.equal(made.status, 200, made.text);
+    const list = (await owner.get('/api/agents')).json.agents, nova = list.find(a => a.name === 'Nova'), myId = list.find(a => a.name === 'Made Here')?.ownerId;
+    assert.ok(Number.isInteger(myId), 'an agent made in an account is that account\'s');
+    assert.ok(nova, 'its agent is listed');
+    assert.equal(nova.ownerId, myId, 'connected through the owner\'s own account: the owner\'s account');
+    assert.equal(nova.mine, true);
+    const inst = list.find(a => a.key.startsWith('prov-') && a.name !== 'Nova');
+    if (inst) { assert.equal(inst.ownerId, null, 'connected for the whole installation: no account of its own'); assert.equal(inst.mine, true, '…the world owner\'s'); }
+    const annSees = (await ann.get('/api/agents')).json.agents.find(a => a.name === 'Nova');
+    assert.ok(!annSees || annSees.mine === false, 'not anyone else\'s');
+    await owner.post('/api/connections/remove', { id: c.json.id });
+  } finally { await gw2.stop(); }
+});

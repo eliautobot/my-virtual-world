@@ -13,6 +13,7 @@ import * as THREE from 'three';
 import { S, bus } from '../core/state.js';
 import { esc } from '../core/util.js';
 import { USES, USE_LIST } from '/shared/catalog.js';
+import { NEED_ICON, NEED_WORDS } from '/shared/home-base.js';
 import { seatedTagY } from './car-occupants.js';
 
 const _v = new THREE.Vector3(), P = { x: 0, y: 0 };
@@ -177,7 +178,9 @@ export class Labels {
       const u = USES[USE_LIST[A.use[i]]], icon = u && u.icon !== '•' ? u.icon : '';
       const nm = p ? (vip || selc || c.pri === 2 ? p.n : p.n.split(' ')[0]) : '#' + i;
       const live = vip && S.presence[p.ag] && S.presence[p.ag].working;
-      const w = 30 + nm.length * 7.5 + (icon ? 18 : 0) + (vip ? 18 : 0) + (p?.po ? 18 : 0), say = S.says.get(i);
+      // (one of the viewer's own agents with a need gone red: its icon after the name — ui/home-base.js loads them)
+      const need = vip ? app.needIcons?.get(i)?.[0] : null;
+      const w = 30 + nm.length * 7.5 + (icon ? 18 : 0) + (vip ? 18 : 0) + (p?.po ? 18 : 0) + (need ? 18 : 0), say = S.says.get(i);
       // (first person: on the side with room for it — and for its bubble, when it speaks)
       let side = 0;
       if (fp) { const at = this.beside(c.x, c.y, c.d, say ? BUBBLE_W : w); side = at.side; c.x = at.x; c.y = at.y; }
@@ -190,7 +193,7 @@ export class Labels {
       placed.push({ x: cx, y, w });
       let html;
       // (🛎 on post around the clock: anyone may walk up and ask — server/agent-posts/)
-      if (vip) html = `<span class="ico" data-avatar>${p.e || '⭐'}</span>${esc(nm)}${live ? '<i class="dot"></i>' : ''}${p.po ? ' <span class="ico post" title="On duty around the clock">🛎</span>' : ''}${selc && icon && !p.po ? ` <span class="ico">${icon}</span>` : ''}`;
+      if (vip) html = `<span class="ico" data-avatar>${p.e || '⭐'}</span>${esc(nm)}${live ? '<i class="dot"></i>' : ''}${p.po ? ' <span class="ico post" title="On duty around the clock">🛎</span>' : ''}${need ? `<span class="ico need" title="${esc(NEED_WORDS[need] || '')}">${NEED_ICON[need] || ''}</span>` : ''}${selc && icon && !p.po ? ` <span class="ico">${icon}</span>` : ''}`;
       else html = `${icon ? `<span class="ico">${icon}</span>` : ''}${esc(nm)}`;
       const talking = i === this.talk.i;
       const cls = `tagname${vip ? ' vip' : ''}${selc ? ' sel' : ''}${c.pri === 4 && !vip ? ' small' : ''}${talking ? ' voicing' : ''}`;

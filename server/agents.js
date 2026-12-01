@@ -46,8 +46,8 @@ export const EXT_PREFIX = 'ext-';
 export const isExtKey = key => typeof key === 'string' && key.startsWith(EXT_PREFIX);
 
 export class Agents {
-  constructor(dbs, { audit = null, ownerId = () => null, resolver, now = () => Date.now(), log = null } = {}) {
-    this.db = dbs.db; this.w = dbs.worldId; this.audit = audit; this.ownerId = ownerId; this.resolver = resolver;
+  constructor(dbs, { audit = null, ownerId = () => null, resolver, now = () => Date.now(), log = null, worldOwner = () => null } = {}) {
+    this.db = dbs.db; this.w = dbs.worldId; this.audit = audit; this.ownerId = ownerId; this.resolver = resolver; this.worldOwner = worldOwner;
     this.now = now; this.log = log;
     const db = this.db;
     this.q = {
@@ -185,6 +185,13 @@ export class Agents {
     if (!P || !P.account) return false;
     return a.ownerId === null ? P.role === 'owner' : a.ownerId === P.account.id;
   }
+  /**
+   * The account agent a belongs to, as isOwner has it: its own account's (an agent made in an account, or connected
+   * through one: a connection of the account's own scope, an Agent API slot), or — an agent of no account's (ownerId
+   * null: connected for the whole installation, e.g. an OpenClaw gateway or Hermes an administrator set up) — the world
+   * owner's. For whatever acts for or tells "its owner" (Home Base, posts): never "nobody" for the installation's agents.
+   */
+  ownerAccount(a) { return a ? (a.ownerId ?? this.worldOwner?.() ?? null) : null; }
   /** 'manage', 'use' or null: what this principal may do with this agent. Owners manage; shares give use or manage;
    *  a role share applies to that role and every role above it. Nothing else grants access: not even an admin's role. */
   level(P, a) {

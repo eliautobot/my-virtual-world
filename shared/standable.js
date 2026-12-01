@@ -15,7 +15,7 @@ export const STAND_TOL = 0.1;      // the server's slack over the browser's step
 
 // Standing heights where an item's h counts something taller than its surface (backs, screens, chairs).
 const TOP = {
-  desk: 0.76, desk_l: 0.76, desk_exec: 0.76, desk_home: 0.76, standing_desk: 1.05, meeting_table: 0.76, reception: 1.05,
+  desk: 0.76, cubicle: 0.76, desk_l: 0.76, desk_exec: 0.76, desk_home: 0.76, standing_desk: 1.05, meeting_table: 0.76, reception: 1.05,
   sofa: 0.45, sofa_l: 0.45, armchair: 0.45, beanbag: 0.4, tv_stand: 0.55, pingpong: 0.76, counter: 0.92,
   dining_table: 0.76, cafe_table: 0.76, cafe_table4: 0.76, bar_counter: 1.08, checkout: 0.9, bed_double: 0.55,
   bed_single: 0.55, nightstand: 0.6, toilet: 0.45, bench: 0.48, picnic_table: 0.78, flowers: 0.3,

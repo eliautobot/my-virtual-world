@@ -29,7 +29,7 @@ export function findFlat(W, ref) {
   const r = parseFlatRef(ref);
   if (!r || !W?.buildings) return null;
   const B = W.buildings.find(x => x && !x.gone && x.id === r.bid);
-  if (!B || B.type !== 'apartment' || r.f < 0 || r.f >= B.floors) return null;
+  if (!B || r.f < 0 || r.f >= B.floors) return null;   // (flats in any building: a Residential floor)
   const L = W.levels?.[B.lv?.[r.f]];
   if (!L?.units) return null;
   for (let u = 0; u < L.units.length; u++) if (flatSeed(L, u) === r.s) return { B, b: B.idx, f: r.f, u, L, U: L.units[u] };

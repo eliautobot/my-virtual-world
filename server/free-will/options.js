@@ -44,7 +44,7 @@ export function nearestVenues(brain, a, vkind, at, econ, n = PER_KIND, slotUses 
   const scored = [];
   for (const v of list) {
     const B = brain.W.buildings[v.b];
-    if (!B || B.gone) continue;
+    if (!B || B.gone || !brain.mayGoAt(a, v.b, v.f, at.h, at.day)) continue;   // (Home Base: only the building's)
     scored.push([hyp(v.x, v.z, at.x, at.z) * (econ ? econ.venueFactor(v.b, v.f) : 1), v]);
   }
   scored.sort((p, q) => p[0] - q[0]);
@@ -182,7 +182,7 @@ function named(brain, a, at, vkind, name, uses) {
   const out = [];
   for (const v of brain.index.venues[vkind] || []) {
     const B = brain.W.buildings[v.b];
-    if (!B || B.gone || !samePlace(brain.placeName(v.b, v.f), name)) continue;
+    if (!B || B.gone || !samePlace(brain.placeName(v.b, v.f), name) || !brain.mayGoAt(a, v.b, v.f, at.h, at.day)) continue;
     if (uses && !brain.freeSlots(v.b, v.f, uses, a.i).length) continue;
     const minutes = minutesTo(brain, at, v);
     if (Number.isFinite(minutes)) out.push({ ...v, minutes });
@@ -208,7 +208,7 @@ export function stillPossible(brain, a, o, live, at = null) {
   const v = (brain.index.venues[vkind] || []).find(x => x.b === o.b && x.f === o.f);
   if (!v) return null;
   const B = brain.W.buildings[o.b];
-  if (!B || B.gone) return null;
+  if (!B || B.gone || !brain.mayGo(a, o.b, o.f)) return null;
   const uses = NEEDS_SLOT[vkind];
   if (uses && !brain.freeSlots(o.b, o.f, uses, a.i).length) return null;
   return v;
@@ -238,7 +238,7 @@ function venueOptions(brain, a, at, econ, vkind, idPrefix, prefix, item, extra =
 const away = m => (m > 0 ? ` (about ${m} min away)` : '');
 function homeMinutes(brain, a, at) {
   const hm = a.p.home; if (!hm) return null;
-  const B = brain.W.buildings[hm.b]; if (!B || B.gone) return null;
+  const B = brain.W.buildings[hm.b]; if (!B || B.gone || !brain.mayGoAt(a, hm.b, hm.f, at.h, at.day)) return null;
   return at.atHome ? 0 : Math.max(1, Math.round(brain.router.estimate(at.ctx, at.x, at.z, { ctx: ctxOf(hm.b, hm.f), x: B.x, z: B.z }) * brain.clock.dayScale / 60));
 }
 
@@ -322,7 +322,7 @@ export function choicePossible(brain, a, type, o, P, h) {
   if (o.venue) {
     const v = (brain.index.venues[o.kind] || []).find(x => x.b === o.b && x.f === o.f);
     const B = v && brain.W.buildings[o.b];
-    if (!v || !B || B.gone || !isOpen(o.kind, h)) return null;
+    if (!v || !B || B.gone || !isOpen(o.kind, h) || !brain.mayGo(a, o.b, o.f, P?.t)) return null;
     if (type === 'meal' && !brain.freeSlots(o.b, o.f, 'eat', a.i).length) return null;
     return { venue: v };
   }

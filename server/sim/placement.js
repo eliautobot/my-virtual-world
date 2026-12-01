@@ -70,7 +70,7 @@ const isAgent = p => !!(p && (p.vip || p.agentId));
 function allBeds(world, index) {
   const out = [];
   for (const B of world.buildings) {
-    if (!B || B.gone || B.type !== 'apartment') continue;
+    if (!B || B.gone || B.type === 'park') continue;   // (flats in any building: a Residential floor)
     for (let f = 1; f < B.floors; f++) {
       const lv = B.lv[f], L = world.levels[lv];
       for (let u = 0; u < (L?.units || []).length; u++) {

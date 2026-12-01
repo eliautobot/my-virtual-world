@@ -21,8 +21,13 @@ const HOUR = 3600, DAY = 24 * HOUR;
 export function bedsOf(world, index) {
   let beds = 0;
   for (const B of world.buildings || []) {
-    if (!B || B.gone || B.type !== 'apartment') continue;
-    for (const lv of B.lv || []) for (const e of index.slots(lv).values()) for (const s of e.slots) if (s.use === 'sleep') beds++;
+    if (!B || B.gone || B.type === 'park') continue;
+    if (B.type === 'apartment') { for (const lv of B.lv || []) for (const e of index.slots(lv).values()) for (const s of e.slots) if (s.use === 'sleep') beds++; continue; }
+    // (another building's Residential floors: the beds in their flats — shared/floor-themes.js)
+    for (let f = 1; f < (B.floors || 0); f++) {
+      const lv = B.lv[f], units = world.levels?.[lv]?.units || [];
+      for (let u = 0; u < units.length; u++) for (const id of index.unitItems(lv, u)) for (const s of index.slots(lv).get(id)?.slots || []) if (s.use === 'sleep') beds++;
+    }
   }
   return beds;
 }

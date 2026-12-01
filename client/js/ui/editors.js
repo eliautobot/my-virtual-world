@@ -9,7 +9,7 @@ import { post } from '../core/net.js';
 import { h, esc } from '../core/util.js';
 import { CATALOG, CATEGORIES } from '/shared/catalog.js';
 import { INDOOR_SIGNS, signFace, signSize, signGeoKey, stylesOf, signStyle, signLit, SIGN_ACCENT, SIGN_LIGHTS } from '/shared/signs.js';
-import { EDIT_TYPES, BUILD_TYPES, BUILD_STYLES, ROOF_KINDS, checkItem, normalizeSpec, checkBuilding, interiorBounds, levelMode, floorsName } from '/shared/edit.js';
+import { EDIT_TYPES, BUILD_TYPES, BUILD_STYLES, ROOF_KINDS, checkItem, normalizeSpec, checkBuilding, interiorBounds, levelMode, floorsName, floorUse, USE_NAME } from '/shared/edit.js';
 import { DEFAULT_ENVELOPES, ENVELOPE_FALLBACK } from '/shared/lots.js';
 import { auth } from '../core/auth.js';
 import { mayOn, whyNot, rightsOn } from '../core/rights.js';
@@ -25,18 +25,17 @@ import { onPose } from '../render/surface-items.js';
 import { GOODS_LIB, GOODS_CAT, goodsFiles } from '/shared/goods-items.js';
 import { GOODS_SUBS } from '/shared/goods-tags.js';
 import { surfacesOf, checkOn, onType, nudgeIn, hostClass, ON_LEVEL_MAX } from '/shared/surfaces.js';
-import { dressContext, storeKind, storeDefault } from '/shared/dress.js';
+import { dressContext, storeKind } from '/shared/dress.js';
 import { ruleFor } from '/shared/dress-rules.js';
-import { STORE_KINDS } from '/shared/store-goods.js';
 import { ABO_LIB, ABO_SUBS } from '/shared/abo-items.js';
 import { aboDefault } from '/shared/abo-replace.js';
 import { initLibrary, saveLayout, openLibrary } from './floor-library.js';
-import { initFloorThemes, openThemes, nameFloor } from './floor-themes.js';
-import { themeOf, themeWhy } from '/shared/floor-themes.js';
+import { initFloorThemes } from './floor-themes.js';
+import { themeOf } from '/shared/floor-themes.js';
 
 export const ICON = {
   sign_stand: '🪧', sign_stand_wide: '🪧', sign_wall: '🖼️', sign_wall_tall: '🖼️',
-  desk: '🖥️', desk_l: '🖥️', desk_exec: '💼', standing_desk: '🧍', meeting_table: '🤝', whiteboard: '📋', tv_wall: '📺', printer: '🖨️',
+  desk: '🖥️', cubicle: '🖥️', desk_l: '🖥️', desk_exec: '💼', standing_desk: '🧍', meeting_table: '🤝', whiteboard: '📋', tv_wall: '📺', printer: '🖨️',
   bookshelf: '📚', filing: '🗄️', phone_booth: '☎️', server_rack: '💾', reception: '🛎️', sofa: '🛋️', sofa_l: '🛋️', armchair: '💺',
   beanbag: '🟤', coffee_table: '☕', rug: '🟫', tv_stand: '📺', kitchen: '🍳', counter: '🥣', fridge: '🧊', coffee_machine: '☕',
   water_cooler: '💧', vending: '🥤', dining_table: '🍽️', cafe_table: '🪑', cafe_table4: '🪑', bar_counter: '🍸', cafe_counter: '🧁',
@@ -290,7 +289,6 @@ function buildFurnish(root) {
   E.fitems = el.querySelector('.items'); E.fsel = el.querySelector('.selbar'); E.fstat = el.querySelector('.status');
   E.ffloor = el.querySelector('.floorbar');
   E.ffloor.onclick = e => { const b = e.target.closest('[data-lop]'); if (b && !b.disabled) floorOp(b); };
-  E.ffloor.onchange = e => { if (e.target.matches('select.sells')) setSells(e.target.value); };
   el.querySelector('.done').onclick = () => app.setMode('explore');
   E.fscopeC.onchange = () => { F.scopeAll = E.fscopeC.checked; };
   const cats = [...CATEGORIES.filter(c => EDIT_TYPES.some(t => CATALOG[t].cat === c)), GOODS_CAT];   // (Goods: the small things put on tables, desks, counters and shelves)
@@ -475,42 +473,35 @@ const FMODE = {
   custom: ['✎', 'Custom', 'Changed by hand: kept when the building is resized'],
   empty: ['○', 'Empty', 'Cleared: it stays empty when the building is resized'],
 };
-/** The floor's mode and its whole-floor actions (Clear floor · Regenerate · Reset to auto) on top of the Furnish panel. */
+/** The floor's mode and name on top of the Furnish panel, and ⚙ Floor settings: its name, theme, flats, layout and the
+ *  floor itself (ui/floor-settings.js, the one place for them, 2026-11-30: "unify them into 1"); furnishing here is by
+ *  hand. A park keeps its own whole-park actions (Clear park · Regenerate · Reset to auto) and saved layouts here. */
 function renderFloorBar(tg) {
   let html = '';
-  if (tg) {
-    const L = levelOf(tg.b, tg.f), m = levelMode(L), [ic, nm, tip] = FMODE[m], park = tg.B.type === 'park', th = themeOf(L?.theme);
-    // Floor Themes (a floor without flats, on a lot I may build on) and the floor's own name (furnishing rights)
-    const themes = !park && mayOn(tg.B, 'build') && !themeWhy(tg.B, tg.f, L) ? `<button type="button" class="btn small ft-open" data-lop="themes" title="Lay this floor out as an arcade, a lounge, a club, a café…">🎨 Floor Themes</button>` : '';
-    const naming = !park && mayOn(tg.B, 'furnish') ? `<button type="button" class="btn small" data-lop="name" title="Give this floor its own name (shown on the floor buttons and when you point at it)">✏️ Name</button>` : '';
+  if (tg && tg.B.type !== 'park') {
+    const L = levelOf(tg.b, tg.f), m = levelMode(L), [ic, nm, tip] = FMODE[m], th = themeOf(L?.theme);
+    const named = L?.name ? `<span class="ft-name" title="This floor's name">${th ? `${th.icon} ` : ''}${esc(L.name)}</span>` : '';
+    html = `<span class="fmode fm-${m}" title="${esc(tip)}">${ic} ${nm}</span>${named}<span class="fm-tip">${esc(th ? `${tip}. Theme: ${th.name}` : tip)}</span>
+      <span class="fm-acts"><button type="button" class="btn small primary" data-lop="settings" title="This floor's name, theme, flats and layout, and adding or taking out floors">⚙ Floor settings</button></span>`;
+  } else if (tg) {   // a park
+    const L = levelOf(tg.b, tg.f), m = levelMode(L), [ic, nm, tip] = FMODE[m];
     const acts = mayOn(tg.B, 'build') ? `<span class="fm-acts">
-      <button type="button" class="btn small" data-lop="clear"${m === 'empty' ? ' disabled' : ''} title="Take out all furniture and inner walls (the elevator stays)">${park ? 'Clear park' : 'Clear floor'}</button>
-      <button type="button" class="btn small" data-lop="regen" title="A new arrangement of the same kind of ${park ? 'park' : 'floor'}">🎲 Regenerate</button>
-      ${m !== 'auto' ? '<button type="button" class="btn small" data-lop="reset" title="Back to the layout made for this building">↺ Reset to auto</button>' : ''}</span>` : '';
-    // a shop floor: what it sells (its shelves' goods: shared/dress.js; its own choice, else what its name says)
-    const sells = L?.venue === 'shop' && !park && mayOn(tg.B, 'furnish') ? `<label class="fm-acts sells-l" title="What this shop's shelves hold by themselves">Sells: <select class="sells">${[['', `${STORE_KINDS[storeDefault(tg.B)] || 'General store'} (its name)`], ...Object.entries(STORE_KINDS)].map(([k, n]) => `<option value="${k}"${(L.goods || '') === k ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select></label>` : '';
-    const lib = `${sells}<span class="fm-acts"><button type="button" class="btn small" data-lop="save" title="Keep this layout in your layouts">💾 Save layout</button><button type="button" class="btn small" data-lop="lib" title="Your saved layouts and the ones shared with you">📂 Layouts</button></span>`;
-    const named = L?.name && !park ? `<span class="ft-name" title="This floor's name">${th ? `${th.icon} ` : ''}${esc(L.name)}</span>` : '';
-    html = `<span class="fmode fm-${m}" title="${esc(tip)}">${ic} ${nm}</span>${named}<span class="fm-tip">${esc(th ? `${tip}. Theme: ${th.name} (🎲 Regenerate rolls it again)` : tip)}</span>${themes || naming ? `<span class="fm-acts">${themes}${naming}</span>` : ''}${acts}${lib}`;
+      <button type="button" class="btn small" data-lop="clear"${m === 'empty' ? ' disabled' : ''} title="Take out all furniture and inner walls">Clear park</button>
+      <button type="button" class="btn small" data-lop="regen" title="A new arrangement of the same kind of park">🎲 Regenerate</button>
+      ${m !== 'auto' ? '<button type="button" class="btn small" data-lop="reset" title="Back to the layout made for this park">↺ Reset to auto</button>' : ''}</span>` : '';
+    const lib = `<span class="fm-acts"><button type="button" class="btn small" data-lop="save" title="Keep this layout in your layouts">💾 Save layout</button><button type="button" class="btn small" data-lop="lib" title="Your saved layouts and the ones shared with you">📂 Layouts</button></span>`;
+    html = `<span class="fmode fm-${m}" title="${esc(tip)}">${ic} ${nm}</span><span class="fm-tip">${esc(tip)}</span>${acts}${lib}`;
   }
   if (E.ffloor._h !== html) { E.ffloor.innerHTML = html; E.ffloor._h = html; }
 }
 /** Clear / regenerate / reset the floor being furnished: one change, one undo. Losing changes made by hand takes a second
  *  tap (the button asks for 3 s). */
-/** What the shop floor being furnished sells (lvl.goods; '' back to what its name says): its shelves dressed again. */
-async function setSells(v) {
-  const tg = target(); if (!tg) return;
-  const r = await edit([{ op: 'lvl.goods', b: tg.b, f: tg.f, goods: v || null, ...scopeOp(tg) }]);
-  E.ffloor._h = ''; refreshFurnish();
-  if (r) app.toast(`🛍️ This shop sells ${(STORE_KINDS[v || storeDefault(tg.B)] || 'goods').toLowerCase()} — its shelves are stocked again`, 'good', 2400);
-}
 async function floorOp(btn) {
   const tg = target(); if (!tg) return;
   const op = btn.dataset.lop, L = levelOf(tg.b, tg.f), custom = levelMode(L) === 'custom';
+  if (op === 'settings') return app.floorSettings?.open(tg.b, tg.f);
   if (op === 'save') return saveLayout(tg);
   if (op === 'lib') return openLibrary(tg, scopeOp(tg));
-  if (op === 'themes') return openThemes(tg, scopeOp(tg), scopeOp(tg).scope ? shared(tg) : 1);
-  if (op === 'name') return nameFloor(tg, scopeOp(tg));
   if (custom && !btn.dataset.armed) {
     btn.dataset.armed = '1'; btn.dataset.label = btn.textContent; btn.classList.add('danger');
     btn.textContent = op === 'clear' ? 'Tap again: clear your changes' : op === 'regen' ? 'Tap again: replace your changes' : 'Tap again: undo your changes';
@@ -1008,11 +999,28 @@ function renderEdit() {
   <section class="be-sec"><h5>${park ? 'Place' : 'Size and place'}</h5>
     ${park ? '' : `<div class="be-row"><span class="be-lbl">Floors</span><div class="be-step"><button type="button" class="btn small" data-a="fl-" title="Remove the top floor" aria-label="Remove the top floor">−</button><input type="number" class="input bfl" min="1" max="${cap}" value="${B.floors}" aria-label="Floors"><button type="button" class="btn small" data-a="fl+" title="Add a floor" aria-label="Add a floor">+</button></div><small class="dim">up to ${cap}</small></div>`}
     <button type="button" class="btn wide" data-a="place" title="Handles on the building: move, resize, turn${park ? '' : ', floors'}">✥ Move, resize or turn</button></section>
+  ${park ? '' : floorsSection(B, cap)}
   ${park ? '' : `<section class="be-sec"><h5>Look</h5>
     <div class="be-f"><span>Style</span><div class="be-chips">${BUILD_STYLES.map(s => `<span class="chip${B.style === s ? ' on' : ''}" data-a="style" data-v="${s}">${STYLE_NAME[s]}</span>`).join('')}</div></div>
     <div class="be-f"><span>Roof</span><div class="be-chips">${ROOF_KINDS.map(s => `<span class="chip${(B.roofKind || 'hvac') === s ? ' on' : ''}" data-a="roof" data-v="${s}">${ROOF_NAME[s]}</span>`).join('')}</div></div>
     <div class="be-f"><span>Colours</span><div class="be-colors">${COLOR_KEYS.map(([k, n]) => `<label class="be-color" title="${n}"><input type="color" data-k="${k}" value="${(B.colors && B.colors[k]) || '#888888'}"><span>${n}</span></label>`).join('')}</div></div></section>`}
   <div class="be-acts"><button type="button" class="btn" data-a="look">🔍 ${park ? 'Visit' : 'Look inside'}</button><button type="button" class="btn" data-a="furn">🛋️ Furnish</button>${B.type === 'hq' ? '' : '<button type="button" class="btn danger" data-a="del">🗑 Demolish</button>'}</div></div>`;
+}
+/**
+ * Each floor, top first, with its name and what it is; tapping one opens its Floor Settings (ui/floor-settings.js: its
+ * name, theme, flats and layout, a floor added above or below it or taken out — the one place for a floor's settings,
+ * 2026-11-30: "unify them into 1").
+ */
+function floorsSection(B, cap) {
+  if (B.floors < 2 && cap < 2) return '';
+  const rows = [];
+  for (let f = B.floors - 1; f >= 0; f--) {
+    const L = levelOf(B.idx, f), name = String(L?.name || '').trim(), th = themeOf(L?.theme);
+    const what = f === 0 ? 'the way in' : L?.units?.length ? `🛏️ ${L.units.length} flat${L.units.length === 1 ? '' : 's'}` : th ? `${th.icon} ${th.name}` : (USE_NAME[floorUse(B, f, L)] || '');
+    rows.push(`<button type="button" class="be-floor" data-a="fl-set" data-f="${f}" title="Floor settings: its name, theme, flats and layout; add a floor or take it out"><b class="be-fn">${f + 1}</b><span class="be-fname">${esc(name || (f === 0 ? 'Street floor' : `Floor ${f + 1}`))}<small>${esc(what)}</small></span><span class="be-fgo" aria-hidden="true">⚙</span></button>`);
+  }
+  return `<section class="be-sec be-floors"><h5>Floors</h5><div class="be-flist">${rows.join('')}</div>
+    <small class="dim">Tap a floor for its settings: its name, theme, flats and layout, or a floor added above or below it, or taken out.</small></section>`;
 }
 async function setFloors(n) {
   const b = S.selB, B = bld(b); if (!B) return;
@@ -1027,6 +1035,7 @@ async function onEditClick(e) {
   const a = t.dataset.a;
   if (a === 'fl-') setFloors(B.floors - 1);
   else if (a === 'fl+') setFloors(B.floors + 1);
+  else if (a === 'fl-set') app.floorSettings?.open(b, Number(t.dataset.f));
   else if (a === 'style') await edit([{ op: 'bld.set', b, style: t.dataset.v }]);
   else if (a === 'roof') await edit([{ op: 'bld.set', b, roofKind: t.dataset.v }]);
   else if (a === 'look') app.lookInside(b);

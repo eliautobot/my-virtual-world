@@ -75,9 +75,8 @@ export function openFlat(b, f, u) {
         <input type="text" placeholder="Buyer: @player or a resident" data-in="buyer" list="flat-people" class="${deal === 'sold' ? '' : 'hidden'}">
         <button type="button" class="btn small primary" data-a="deal">Save</button></div></div>
       <div class="flat-sec"><b>The floor's flats</b><div class="lib-btns" style="justify-content:flex-start">
-        <button type="button" class="btn small" data-a="split"${U.x1 - U.x0 >= 10 ? '' : ' disabled title="A flat takes 10 m to make two"'}>✂️ Split into two flats</button>
-        <button type="button" class="btn small" data-a="remove">🗑 Remove this flat</button></div>
-        <span class="dim">The flat beside it takes its room; the other flats stay as they are.</span></div>` : ''}
+        <button type="button" class="btn small" data-a="layout">⚙ Lay out this floor's flats</button></div>
+        <span class="dim">How many flats the floor has and how wide its hallway is, with a plan to see first (Floor settings).</span></div>` : ''}
       ${power ? '' : '<p class="hint">Only the building’s owner, the flat’s buyer or its tenants can change it.</p>'}${names}`;
     const eb = box.querySelector('.flat-econ');
     if (eb) app.econ.flatSection(eb, { ref, b, f, u, power, title: `Flat ${u + 1} on ${floorsName(B, [f])} of ${B.name}`, reload: () => render() });
@@ -94,12 +93,7 @@ export function openFlat(b, f, u) {
     if (a === 'untenant') { const k = e.target.closest('[data-a]').dataset; return send({ op: 'flat.set', tenants: list.filter(t => !(t.kind === k.k && String(t.id) === k.id)) }); }
     if (a === 'invite') { const w = readWho(val('visitor')); if (w) await send({ op: 'flat.invite', who: w, hours: +val('hours') || 3 }); return; }
     if (a === 'uninvite') { const k = e.target.closest('[data-a]').dataset; return send({ op: 'flat.uninvite', who: { kind: k.k, id: k.k === 'person' ? +k.id : k.id } }); }
-    if (a === 'split') { await send({ op: 'flat.add' }); close(); return; }
-    if (a === 'remove') {
-      const btn = e.target.closest('[data-a]');
-      if (!btn.dataset.armed) { btn.dataset.armed = '1'; btn.textContent = 'Tap again to remove it'; btn.classList.add('danger'); setTimeout(() => { if (btn.isConnected) { delete btn.dataset.armed; btn.textContent = '🗑 Remove this flat'; btn.classList.remove('danger'); } }, 3000); return; }
-      await send({ op: 'flat.del' }); close(); return;
-    }
+    if (a === 'layout') { close(); app.floorSettings?.open(b, f, { tab: 'flats', back: () => openFlat(b, f, u) }); return; }
     if (a === 'deal') { const d = val('deal'), op = { op: 'flat.set', deal: d }; if (d === 'rented') op.rent = +val('rent') || 0; if (d === 'sold') { const w = readWho(val('buyer')); if (!w) { app?.toast('Who buys it?', 'bad'); return; } op.owner = w; } void B; return send(op); }
   });
   const close = () => { el.remove(); document.removeEventListener('keydown', onKey, true); if (cur?.el === el) cur = null; };

@@ -17,7 +17,7 @@ test('the library joins the catalog after MVW pieces, which keep their order and
   assert.ok(first > 0 && TYPE_LIST.slice(first, first + lib).every(t => CATALOG[t].abo), 'every Amazon type after every MVW one');
   assert.ok(TYPE_LIST.slice(first + lib).every(t => CATALOG[t].goods), 'then only the goods (tests/goods-catalog.test.mjs)');
   assert.equal(TYPE_LIST[0], 'desk');
-  assert.equal(TYPE_LIST[first - 1], 'reception', 'the last MVW type stays last of MVW\'s');
+  assert.deepEqual(TYPE_LIST.slice(first - 2, first), ['reception', 'cubicle'], 'MVW\'s pieces keep their order; the Cubicle (2026-11-30) the last one added');
   assert.equal(USE_LIST[0], 'work'); assert.equal(USE_LIST.at(-3), 'gogo', 'no use moved'); assert.deepEqual(USE_LIST.slice(-2), ['fish', 'fly'], 'fishing and flying (2026-11-17) the last ones added');
   assert.ok(!EDIT_TYPES.some(t => t.startsWith('a:')), 'the Furnish panel lists the library apart');
   for (const x of ABO_LIB) {

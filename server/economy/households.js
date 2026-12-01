@@ -475,6 +475,7 @@ export class Households {
       this.e.log(`[economy] day ${day} settled: ${plan.wallets.size} wallets, ${fmt(plan.summary.volume)} VC moved (${ms} ms)`);
       this.e.parts.realty?.endLeasesDue();   // tenants past their grace move out (the world's edit, after the commit)
       this.agentPay(plan.agentPay || []);
+      if (plan.homeBaseShort?.length) { try { this.e.d.homeBaseShort?.(plan.homeBaseShort); } catch (err) { this.e.log.warn?.('[economy] Home Base rent:', err.message); } }
       this.e.bump();
       return { day, ms, summary: plan.summary };
     } finally { this.settling = false; }
@@ -604,14 +605,23 @@ export class Households {
       if (rec?.owner?.kind === 'account') return subj('account', rec.owner.id);
       const o = bz.ownerOfBuilding(B); return o.kind === 'municipality' ? null : subj(o.kind, o.id);
     };
-    /** { payer, rate (cents an hour) } for person p working at seat r for business jb (or none). */
-    const payFor = (p, r, jb) => {
+    /** Whether seat r is in the building Home Base keeps AI agent p in (shared/home-base.js, server/home-base/). */
+    const keptSeat = (p, r) => !!((p.keep || p.keepFloor) && p.vip && p.agentId && r && (r.b === p.keep?.b || r.b === p.keepFloor?.b) && r.id !== undefined);   // (either keep layer: shared/home-base.js)
+    /**
+     * { payer, rate (cents an hour) } for person p working at seat r for business jb (or none). kept: at a desk or a
+     * counter in its Home Base with no business there (2026-11-30, the product owner: "make the agents have the income
+     * from sitting on their desk ... they get paid on whatever rate they would have gotten paid on any other building
+     * since the income comes from an outside source"): unless the place's owner set its pay, its work is sold outside the
+     * city as a remote worker's is (the exports), at the usual wage for that seat; capped at a shift a day (below).
+     */
+    const payFor = (p, r, jb, kept = false) => {
       const own = r ? PAY[keyOf(r)] : undefined, set = Number.isSafeInteger(own) && own >= 0;
       if (jb) return { payer: payerOf(`biz:${jb.biz.id}`, () => ({ key: `biz:${jb.biz.id}`, wallet: bz.wallet(jb.biz).id, name: jb.biz.name, biz: jb.biz })), rate: set ? own : bz.wageOf(jb.biz, jb.role) };
       if (!r) return null;
       const B = Wd?.buildings?.[r.b], it = B ? Wd.levels[B.lv?.[r.f]]?.items.find(x => x.id === r.id) : null;
       const use = e.d.sim?.()?.index?.entry(r.b, r.f, r.id)?.slots?.[r.k]?.use, role = (use ? use === 'staff' : it && isServiceDesk(it.t)) ? 'receptionist' : 'office';
       if (B?.module) return { payer: payerOf('city', () => ({ key: 'city', wallet: T, name: 'the city', city: true })), rate: set ? own : pol.wages[role] ?? pol.minWage };
+      if (kept && !set) return { payer: payerOf('homebase', () => ({ key: 'homebase', wallet: fExports, name: 'work sold outside the city' })), rate: pol.wages[role] ?? pol.minWage };
       if (!set || own <= 0) return null;
       const o = placeOwner(r.b, r.f, r.id); if (!o) return null;
       const k = `own:${subjKey(o)}`;
@@ -624,12 +634,14 @@ export class Households {
       if (!p || p.retired) continue;
       const R = D.res.get(p.id), own = jobOf(p), jb = own || (R?.ph ? postJobOf(p) : null), seat = seatOf(p);
       // hours on post count as its job's (its employer pays them, up to its shift); without a job, the post's place pays,
-      // for the hours it was on duty (on post around the clock: up to all of them)
-      const worked = (own ? R?.h || 0 : 0) + (R?.ph || 0);
+      // for the hours it was on duty (on post around the clock: up to all of them). At its Home Base with no business
+      // there (kept): its hours at its desk or counter, up to one shift a day (a post's: a full day's shift)
+      const at = own ? seat : p.post || seat, kept = !jb && keptSeat(p, at);
+      const worked = (own || kept ? R?.h || 0 : 0) + (R?.ph || 0);
       if (!(worked > 0)) continue;
-      const pay = payFor(p, own ? seat : p.post || seat, jb);
+      const pay = payFor(p, at, jb, kept);
       if (!pay || !(pay.rate > 0)) continue;
-      let hours = Math.min(worked, own ? shiftHours(p) : p.post ? 24 : POST_SHIFT);
+      let hours = Math.min(worked, own ? shiftHours(p) : kept ? (p.post ? POST_SHIFT : shiftHours(p)) : p.post ? 24 : POST_SHIFT);
       const c = jb && jb.biz.f !== -1 ? covered.get(jb.biz.id) || 0 : 0;
       if (c > 0) { const cut = Math.min(c, hours); hours -= cut; covered.set(jb.biz.id, c - cut); sum.covered = (sum.covered || 0) + cut; }
       if (!(hours > 0)) continue;
@@ -707,11 +719,35 @@ export class Households {
     const occupants = new Map();   // flat key → residents living there
     for (const p of people) { if (!p || p.retired || !p.home) continue; const k = `${p.home.b}:${p.home.f}:${p.home.u}`; occupants.set(k, (occupants.get(k) || 0) + 1); }
     const assist = pol.ordinances.housingAssist, rentNights = [], seenFlat = new Set();
+    // Home Base (shared/home-base.js, 2026-11-30, the product owner: "the flat on Easy Mode is free, unless the owner wants
+    // to ... have a rate set"; "if they can't pay, they still don't need to get evicted"): its owner's own agent kept in its
+    // owner's own building pays the Home Base rent there — none unless its owner set one (whole VC a month) — and what it
+    // can't pay is let go: no debt, its owner told (homeBaseShort)
+    const homeBaseShort = [];
+    const keptRent = (p, fr) => {
+      const k = [p.keep, p.keepFloor].find(x => x && x.b === p.home.b);   // (a keep layer in the building it lives in)
+      if (!k || !p.vip || !p.agentId || p.home.b !== k.b || fr.landlord?.kind !== 'account') return null;
+      const s = e.personSubject(p);
+      if (s?.kind !== 'agent' || String(e.agentOwner(s.id)) !== String(fr.landlord.id)) return null;
+      const month = Number(Wd?.homeBase?.[k.b]?.rent);
+      return Number.isFinite(month) && month > 0 ? Math.floor(month * 100 / 30) : 0;
+    };
     for (const p of people) {
       if (!p || p.retired || !p.home) continue;
       const s = e.personSubject(p); if (!s) continue;
       const fr = this.flatRent(p.home.b, p.home.f, p.home.u);
-      if (!fr.landlord || !fr.rent) continue;
+      if (!fr.landlord) continue;
+      const kr = keptRent(p, fr);
+      if (kr !== null) {
+        if (!kr) continue;
+        const w = e.walletFor(s, 'main'), lw = e.walletFor(fr.landlord, 'main').id;
+        if (lw === w.id) continue;
+        const paid = Math.max(0, Math.min(kr, room(w.id)));
+        if (paid > 0) { add(w.id, 'rent', -paid); add(lw, 'rent', paid); sum.rent += paid; }
+        if (kr - paid > 0) homeBaseShort.push({ p, short: kr - paid, b: p.home.b, day });
+        continue;
+      }
+      if (!fr.rent) continue;
       const fk = `${p.home.b}:${p.home.f}:${p.home.u}`;
       if (!seenFlat.has(fk)) { seenFlat.add(fk); rentNights.push(fr.rent); }
       const due = Math.floor(fr.rent / (occupants.get(`${p.home.b}:${p.home.f}:${p.home.u}`) || 1));
@@ -791,7 +827,7 @@ export class Households {
     for (const [id, x] of wallets) { const ww = L.wallet(id); if (ww?.owner_kind === 'system') continue; if (!ww) continue; sum.perKind[ww.owner_kind] = (sum.perKind[ww.owner_kind] || 0) + x.amount; }
     sum.treasury = (L.wallet(T).balance) + (wallets.get(T)?.amount || 0);
     const paid = new Map([...D.biz].filter(([, Bx]) => Bx.px && Object.keys(Bx.px).length).map(([id, Bx]) => [id, Bx.px]));
-    return { day, wallets, books, debts, debtPays, summary: sum, cityLines: city.lines, rentNights, leases, customersOf, prices: paid, agentPay };
+    return { day, wallets, books, debts, debtPays, summary: sum, cityLines: city.lines, rentNights, leases, customersOf, prices: paid, agentPay, homeBaseShort };
   }
   /** The nearest shop business to a building (groceries for meals at home), cached per building. */
   _shopFinder(W) {

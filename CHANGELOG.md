@@ -2,6 +2,43 @@
 
 My Virtual World, the self-hosted release (release 2). Release 1 was My Virtual World 1.0.
 
+## v3.2.0 (2026-12-01)
+
+The Building Manager, floors you can add anywhere, flats in any building, and floor plans you design: offices from ten
+layouts or your own, flats laid out to fill the floor.
+
+- **The Building Manager: keep your agents in your own buildings.** Look into a building you own and tap the new 🏢 on
+  its floor control. Each of your agents has two keeps, each Off, 24/7 or on its own schedule: 🏢 **Keep in Building**
+  (anywhere in the building) and 📌 **Keep on Floor** (one floor you choose, in this building or another of yours). While
+  the floor's hours are on the agent is on its floor; otherwise in its building when that keep is on; otherwise it lives
+  its own life. Set them on each agent's card or for all your agents at once; **Allow Open World** turns both off (with
+  ↶ Undo). Kept agents are brought in at once, and nothing sends them out, not your commands or their own AI, except you
+  taking one along in person ("follow me"). The window shows the building floor by floor with your agents on it, its
+  numbers (beds, showers, food, desks), what each agent still needs there, the rent for agents living there (free unless
+  you set one) and what they earn at its desks. On a desk screen it opens nearly full screen, resizes from its corner,
+  and the line between the building and your agents can be dragged; both are remembered.
+- **Floors anywhere**: add a floor above or below any floor, or take one out (not the street floor); the floors above
+  move, with everyone's homes, desks, posts, flats, keeps and pay; ↶ undo brings it all back. Floors can be named.
+- **Residential**, a floor theme: flats in any building, with beds, bathrooms and kitchens, that residents and your
+  agents can live in.
+- **Floor Settings**: one panel for a floor (its name and theme, its floor plan, its furniture, the floor itself), the
+  same wherever you open it.
+- **Apartment Unit Configurator**: choose how many flats a floor has and how wide its hallway is, in one of three
+  layouts that fill the floor (Center hallway, Spine, Side hallway); the plan is drawn in color on the floor itself
+  before you apply it, and it says who keeps their flat and who moves out.
+- **Office Configurator**: ten office layouts (Open Plan, Cubicle Farm, Private Offices, Executive Suite, Hybrid, Agile
+  Teams, Startup Loft, Wellness Office, Conference Center, Co-working) of zones you size Off/S/M/L (work areas, private
+  offices, meeting and conference rooms with real 8-seat tables, a break room, recreation, a gym, phone booths); they
+  grow and shrink with the building. Edit any of them on its plan: tap a room to change its kind or width, move, split
+  or remove it; drag the walls between rooms and the hallway's edges; drag rooms around; add rooms where they fit. Your
+  changes make a Custom layout of your own, so the ten never change. New furniture: a Cubicle.
+- Fixes: yoga mats are no longer laid across gym doorways; the Floor Themes window's cards no longer run into each
+  other; agents connected for the whole installation (OpenClaw, Hermes or any provider, set up by its administrator)
+  count as the world owner's, so their keeps and posts hold like those of agents connected from an account.
+
+**Upgrading from 3.1**: automatic; nothing is converted or removed (no new tables or columns). Back up first as always
+(docs/operations.md).
+
 ## v3.1.0 (2026-11-25)
 
 Places you can rate, an album-based music library with AI DJs, a radio you manage in one window, a playful fox, and a

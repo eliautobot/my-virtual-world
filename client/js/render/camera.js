@@ -20,6 +20,7 @@ export class CityCamera {
     this.pitch = 0.9; this.goalPitch = 0.9;
     this.minDist = 2.5; this.maxDist = 950; this.minPitch = 0.12; this.maxPitch = 1.5;
     this.lens = 0; this.lensGoal = 0;   // sideways lens shift in px (DECISIONS C114); ui/docks.js sets the goal
+    this.lensY = 0; this.lensYGoal = 0;   // upward lens shift in px: a sheet over the bottom of a phone's screen (ui/floor-settings.js) leaves the target in the middle of what shows above it
     this.bounds = null;
     this.enabled = true; this.keysEnabled = true;
     this.keys = new Set();
@@ -267,6 +268,8 @@ export class CityCamera {
     this.pitch += (this.goalPitch - this.pitch) * kr;
     const dl = this.lensGoal - this.lens;
     this.lens = Math.abs(dl) < 0.3 ? this.lensGoal : this.lens + dl * (1 - Math.exp(-dt * 14));   // glides in about 0.2 s
+    const dly = this.lensYGoal - this.lensY;
+    this.lensY = Math.abs(dly) < 0.3 ? this.lensYGoal : this.lensY + dly * (1 - Math.exp(-dt * 14));
     this.apply();
   }
   apply() {
@@ -305,9 +308,9 @@ export class CityCamera {
     c.far = clamp(this.dist * 10 + (this.farBase || 1400), 1600, this.maxFar || 7000);   // farther on an island (WP4.2)
     // A lens shift draws the target in the middle of the area the docks leave visible (C114). It moves the picture, not
     // the camera, so picking, labels and every projection stay exact.
-    if (Math.abs(this.lens) > 0.2 && !(this.pin && this.pinK > 0)) {
+    if ((Math.abs(this.lens) > 0.2 || Math.abs(this.lensY) > 0.2) && !(this.pin && this.pinK > 0)) {
       const w = this.dom.clientWidth || innerWidth, h = this.dom.clientHeight || innerHeight, v = c.view;
-      if (!v || !v.enabled || v.offsetX !== this.lens || v.fullWidth !== w || v.fullHeight !== h) c.setViewOffset(w, h, this.lens, 0, w, h);
+      if (!v || !v.enabled || v.offsetX !== this.lens || v.offsetY !== this.lensY || v.fullWidth !== w || v.fullHeight !== h) c.setViewOffset(w, h, this.lens, this.lensY, w, h);
     } else if (c.view && c.view.enabled) c.clearViewOffset();
     c.updateProjectionMatrix();
     c.updateMatrixWorld();

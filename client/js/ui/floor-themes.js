@@ -26,9 +26,9 @@ const where = tg => (tg.B.floors > 1 ? floorsName(tg.B, [tg.f]) : 'this floor');
 /** The themes for the floor being furnished (tg: { B, b, f }; scope: { scope: 'all' } when every floor sharing its
  *  layout changes with it, n: how many). */
 export function openThemes(tg, scope = {}, n = 1) {
-  const L = levelOf(tg.b, tg.f), cur = themeOf(L?.theme), why = themeWhy(tg.B, tg.f, L);
-  const card = t => `<button type="button" class="ft-card${cur?.id === t.id ? ' on' : ''}" data-theme="${t.id}"${why ? ' disabled' : ''}>
-      <span class="ft-ic" aria-hidden="true">${t.icon}</span><b>${esc(t.name)}</b><small>${esc(t.blurb)}</small>${t.venue && t.venue !== 'lounge' ? '<i class="ft-tag">a business</i>' : t.venue === 'lounge' ? '<i class="ft-tag">people hang out</i>' : ''}</button>`;
+  const L = levelOf(tg.b, tg.f), cur = themeOf(L?.theme), whyOf = t => themeWhy(tg.B, tg.f, L, t?.id), why = FLOOR_THEMES.every(t => whyOf(t)) ? whyOf(null) || whyOf(FLOOR_THEMES.find(t => t.flats)) : null;
+  const card = t => `<button type="button" class="ft-card${cur?.id === t.id ? ' on' : ''}" data-theme="${t.id}"${whyOf(t) ? ` disabled title="${esc(whyOf(t))}"` : ''}>
+      <span class="ft-ic" aria-hidden="true">${t.icon}</span><b>${esc(t.name)}</b><small>${esc(t.blurb)}</small>${t.venue && t.venue !== 'lounge' ? '<i class="ft-tag">a business</i>' : t.venue === 'lounge' ? '<i class="ft-tag">people hang out</i>' : t.flats ? '<i class="ft-tag">homes</i>' : ''}</button>`;
   const { el, close } = modal('ftdlg', `<h3><span>🎨 Floor Themes</span><button type="button" class="btn small" data-a="close" aria-label="Close">✕</button></h3>
     <p class="hint">${why ? esc(why) + '.' : `Lay ${esc(where(tg))} of ${esc(tg.B.name)} out as a kind of place, fitted to its size. ${n > 1 ? `All ${n} floors with this layout change together. ` : ''}Furnish it further by hand, keep it with 💾 Save layout, or ↶ undo.`}${cur ? ` It is ${/^[aeiou]/i.test(cur.name) ? 'an' : 'a'} <b>${esc(cur.name)}</b> now: 🎲 Regenerate in the floor bar rolls it again.` : ''}</p>
     <div class="ft-grid">${FLOOR_THEMES.map(t => (t.id !== 'cafe' ? card(t) : `<div class="ft-wrap">${card(t)}

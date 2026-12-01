@@ -18,6 +18,7 @@ import { MUNICIPALITY } from '../property.js';
 import { POST_USES, SHIFTS, daysMask, schedule } from '../sim/population.js';
 import { RNG } from '../../shared/rng.js';
 import { checkHours, overlaps, onHours } from '../../shared/shifts.js';
+import { inAllKeeps, keepLayers } from '../../shared/home-base.js';
 
 /** A kitchen's pass (Order Up): its cook is posted there (2026-10-28: agents cook Rushes on their shifts, server/play/kitchen-shifts.js). */
 const isKitchenPass = t => t === 'ou_pass';
@@ -148,6 +149,13 @@ export class Posts {
   }
 
   // ---------------------------------------------------------------- changing
+  /** A post at (b, f) for agent body p, refused while Home Base keeps it elsewhere (on duty around the clock somewhere it
+   *  may not go: server/home-base/). */
+  keptElsewhere(a, p, b, f) {
+    if (!p || inAllKeeps(p, b, f)) return;   // (inside every keep layer it has: shared/home-base.js)
+    const k = keepLayers(p).find(x => x.b !== b || (Number.isInteger(x.f) && x.f >= 0 && x.f !== f)), B = k && this.worldOf().buildings[k.b];
+    throw new PostError(409, 'home_base', `${a.name} is kept ${k && k.f >= 0 ? 'on a floor' : 'in a building'}${B ? ` of ${B.name}` : ''}: let it out there first (the building's Building Manager), or post it there`);
+  }
   /** Posts agent a at slot k of item `item` on floor f of building b. */
   set(P, a, { b, f, item, slot }) {
     const sim = this.simOf(), i = this.bodyOf(a);
@@ -158,6 +166,7 @@ export class Posts {
     if (!s) throw new PostError(404, 'no_spot', 'That spot is no longer there');
     if (!POST_USES.has(s.use)) throw new PostError(400, 'not_a_post', 'An agent is posted where it serves or works: a reception desk, a counter, a checkout, a desk or a kitchen');
     if (!this.mayPost(this.actorFor(P), b, f, item)) throw new PostError(403, 'not_yours', 'You can post your agents only on your own property: a building on a lot your account holds, or a flat it owns');
+    this.keptElsewhere(a, sim.people[i], b, f);
     const h = this.holders(i).get(`${b}:${f}:${item}:${slot}`);
     if (h) throw new PostError(409, 'taken', h.post ? `${h.name} is on post there already` : `That is ${h.name}'s place at work`);
     sim.setPost(i, { b, f, id: item, k: slot, since: Date.now() });   // (its job record becomes its post's: sim.js setPost)
@@ -289,6 +298,7 @@ export class Posts {
     if (!e) throw new PostError(404, 'no_spot', 'That piece is no longer there');
     if (!isServiceDesk(it.t) && !isKitchenPass(it.t)) throw new PostError(400, 'not_a_post', 'An agent is put on post here at a counter, a checkout, a reception desk or a kitchen\'s pass');
     if (!this.mayPost(this.actorFor(P), b, f, item)) throw new PostError(403, 'not_yours', 'You can post your agents only on your own property: a building on a lot your account holds, or a flat it owns');
+    this.keptElsewhere(a, sim.people[i], b, f);
     const use = isKitchenPass(it.t) ? 'cook' : 'staff';   // (a kitchen's pass: its cook)
     const ks = e.slots.map((s, k) => (s.use === use ? k : -1)).filter(k => k >= 0), at = this.servingAt(b, f, item), seats = this.seatsAt(b, f, item), ALL = { all: true };
     // its own spot here already; else a free one; else a resident's place at work; else one of its owner's own (switched)
@@ -426,6 +436,8 @@ export class Posts {
     if (sim && i >= 0 && sim.people[i]?.post) { sim.setPost(i, null); this.save({ people: [i] }); }
     return null;
   }
+  /** The account agent a belongs to (server/agents.js ownerAccount: an agent of no account's is the world owner's). */
+  ownerOf(a) { return typeof this.agents.ownerAccount === 'function' ? this.agents.ownerAccount(a) : (a?.ownerId ?? null); }
   /** Every few minutes: a post its owner no longer holds the place of (a lot sold, a flat left) ends, its owner told. */
   check() {
     const sim = this.simOf();
@@ -438,19 +450,22 @@ export class Posts {
         if (!r) {
           if (was) {
             this.ended(a);
-            if (a.ownerId != null) this.notify?.(a.ownerId, { t: 'mind', ev: 'note', agent: { id: a.id, name: a.name, emoji: a.emoji || '' }, text: `${a.name} is no longer on post at ${this.place(was.b, was.f)}: the furniture it was posted at is gone. It has gone back to its day; post it again from the ⋯ on a counter or desk.` });
+            const told = this.ownerOf(a);
+            if (told != null) this.notify?.(told, { t: 'mind', ev: 'note', agent: { id: a.id, name: a.name, emoji: a.emoji || '' }, text: `${a.name} is no longer on post at ${this.place(was.b, was.f)}: the furniture it was posted at is gone. It has gone back to its day; post it again from the ⋯ on a counter or desk.` });
           }
           continue;
         }
         this.known.set(a.id, { b: r.b, f: r.f, id: r.id, k: r.k });
         // on post, its post is its work: a job left beside it (posted before 2026-10-28, or given by the rules) ends
         if (this.syncJob(i)) { sim.setJob(i); this.save({ people: [i] }); if (typeof this.log === 'function') this.log(`[posts] ${a.name}: on post, its job is its post's now`); }
-        if (a.ownerId == null) continue;
-        const role = this.roleOf(a.ownerId);
-        if (this.mayPost(role ? this.actorOf({ id: a.ownerId, role }) : null, r.b, r.f, r.id)) continue;
+        // (its owner: its account's, or — an agent of no account's, connected for the whole installation — the world owner's)
+        const owner = this.ownerOf(a);
+        if (owner == null) continue;
+        const role = this.roleOf(owner);
+        if (this.mayPost(role ? this.actorOf({ id: owner, role }) : null, r.b, r.f, r.id)) continue;
         const where = this.place(r.b, r.f);
         sim.setPost(i, null); this.save({ people: [i] }); this.ended(a);
-        this.notify?.(a.ownerId, { t: 'mind', ev: 'note', agent: { id: a.id, name: a.name, emoji: a.emoji || '' }, text: `${a.name} left its post at ${where}: you no longer hold that place.` });
+        this.notify?.(owner, { t: 'mind', ev: 'note', agent: { id: a.id, name: a.name, emoji: a.emoji || '' }, text: `${a.name} left its post at ${where}: you no longer hold that place.` });
       }
     } catch (e) { this.log?.warn?.('[posts] check failed:', e.message); }
   }

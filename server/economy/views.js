@@ -61,7 +61,7 @@ export class Views {
           if (!B || B.gone) continue;
           for (let f = 0; f < B.floors; f++) {
             const lv = B.lv[f];
-            if (B.type === 'apartment' && f > 0) beds += idx.findUsesCached(lv, 'sleep').length;
+            if (f > 0 && W.levels[lv]?.units?.length) beds += idx.findUsesCached(lv, 'sleep').length;   // (flats: any building's)
             if ((B.type === 'office' || B.type === 'hq') && f > 0) desks += idx.findUsesCached(lv, 'work').length;
             counters += idx.findUsesCached(lv, 'staff').length;
           }
@@ -106,7 +106,7 @@ export class Views {
         for (const b of bz.open()) { const t = hh?.todayOf(b.id); if (t && kind === 'revenue') addTo(b.b, 0); }
       } else if (kind === 'rent') {
         for (const B of W.buildings) {
-          if (!B || B.gone || B.type !== 'apartment') continue;
+          if (!B || B.gone || B.type === 'park') continue;
           let s = 0, n = 0;
           for (let f = 1; f < B.floors; f++) (W.levels[B.lv[f]]?.units || []).forEach((u, k) => { const r = hh.flatRent(B.idx, f, k); if (r.rent) { s += r.rent; n++; } });
           if (n) out.set(B.idx, Math.round(s / n));

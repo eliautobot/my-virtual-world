@@ -51,7 +51,7 @@ export function generatePopulation(world, index, opts = {}) {
   // ---- homes: shuffle every apartment unit with beds ----
   const units = [];
   for (const b of world.buildings) {
-    if (b.gone || b.type !== 'apartment') continue;
+    if (b.gone || b.type === 'park') continue;
     for (let f = 1; f < b.floors; f++) {
       const lv = b.lv[f], L = world.levels[lv];
       (L.units || []).forEach((U, u) => {
@@ -259,7 +259,7 @@ export function makeCitizen(people, o = {}, seed = Date.now()) {
 /** A free bed in apartment building b (one nobody else sleeps in), or null — for the resident editor (WP4.12). */
 export function freeBed(world, index, people, b, except = -1) {
   const B = world.buildings[b];
-  if (!B || B.gone || B.type !== 'apartment') return null;
+  if (!B || B.gone || B.type === 'park') return null;   // (flats in any building: a Residential floor)
   const used = new Set();
   people.forEach((p, i) => { if (i !== except && !p.retired && p.home) used.add(`${p.home.b}:${p.home.f}:${p.home.bed[0]}:${p.home.bed[1]}`); });
   for (let f = 1; f < B.floors; f++) {
@@ -332,7 +332,7 @@ export function reassign(world, index, people, rng) {
   if (needHome.length) {
     const free = [];
     for (const b of world.buildings) {
-      if (b.gone || b.type !== 'apartment') continue;
+      if (b.gone || b.type === 'park') continue;   // (flats in any building: a Residential floor)
       for (let f = 1; f < b.floors; f++) {
         const lv = b.lv[f], L = world.levels[lv];
         (L.units || []).forEach((U, u) => {

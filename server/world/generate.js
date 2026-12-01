@@ -262,9 +262,17 @@ export function freshLevels(b) {
 /** Floor f of building b laid out with its own roll of the dice (Regenerate, a floor's `roll`): the same kind of floor,
  *  a different arrangement; the same roll at the same size gives the same floor back. theme: lay it out as that theme
  *  (Floor Themes, shared/floor-themes.js) — it stays the floor's (its `theme`), so a re-roll or a resize keeps it. */
+/** A floor's flats as chosen: laid out in the Unit Configurator (B.flatCfg[f]: { layout, hall, count } —
+ *  shared/flat-plan.js), else its plan (B.flatPlans[f]: the flats added or taken away by hand; { rows, hall }: the
+ *  Configurator's first floors). */
+export function flatOpts(b, f) {
+  const c = b.flatCfg?.[f];
+  if (c?.layout) return { cfg: c };
+  return { ...(b.flatPlans?.[f] ? { plan: b.flatPlans[f] } : {}), ...(c ? { hall: c.hall, rows: c.rows } : {}) };
+}
 export function freshLevel(b, f, roll, theme = null, style = null) {
   const rng = new RNG(`${b.seed}:roll:${roll}:${f}${theme ? `:${theme}` : ''}`);
-  const built = buildLevel(b, f, rng, b.type === 'park' ? { dance: rng.chance(0.3) } : theme ? { theme, style } : {});
+  const built = buildLevel(b, f, rng, b.type === 'park' ? { dance: rng.chance(0.3) } : theme ? { theme, style, ...(theme === 'residential' ? flatOpts(b, f) : {}), ...(theme === 'office' && b.officeCfg?.[f]?.layout ? { officeCfg: b.officeCfg[f] } : {}) } : {});
   const lvl = validate(b, built, f);
   if (built.style) lvl.style = built.style;   // (a café's style, kept by a re-roll: shared/floor-themes.js CAFE_STYLES)
   lvl.b = b.idx;
@@ -352,7 +360,7 @@ export function generateLevels(world, b, rng) {
   const tpl = [];
   for (let k = 0; k < nT; k++) tpl.push(addLevel(world, b, validate(b, buildLevel(b, 1 + k, fr(1 + k)), 1), false));
   // a floor whose flats were added or taken away by hand has its own layout from its plan (the same dice as its neighbours)
-  for (let f = 1; f < b.floors; f++) b.lv[f] = b.flatPlans?.[f] ? addLevel(world, b, validate(b, buildLevel(b, f, fr(1), { plan: b.flatPlans[f] }), 1), false) : tpl[(f - 1) % nT];
+  for (let f = 1; f < b.floors; f++) b.lv[f] = b.type === 'apartment' && (b.flatPlans?.[f] || b.flatCfg?.[f]) ? addLevel(world, b, validate(b, buildLevel(b, f, fr(1), flatOpts(b, f)), 1), false) : tpl[(f - 1) % nT];
 }
 /** Create a building record from a spec (used by the editor's "new building" tool). */
 export function createBuilding(world, spec, seed = Date.now()) {

@@ -454,6 +454,11 @@ export const CATALOG = {
     slots: [S(-1.2, 1.55, P, 'use', 'luggage', { dur: [3, 8] }), S(1.2, 1.55, P, 'use', 'luggage', { dur: [3, 8] }), S(0, -1.55, 0, 'use', 'luggage', { dur: [3, 8] })] },
   reception: { name: 'Reception Desk', cat: 'Office', h: 1.15, rect: [-1.5, -0.45, 1.5, 0.45], tint: true,
     slots: [S(0, -0.85, 0, 'sit_type', 'staff', { az: -1.35, y: 0 }), S(-0.8, 0.8, P, 'talk', 'reception', { az: 1.05, dur: [1, 3] })] },
+  // (pieces added since the goods came go here, after the others: their order stays — tests/goods-catalog.test.mjs)
+  // a workstation in a cubicle (the Office Configurator's Cubicle Farm, 2026-11-30): the desk inside low fabric partitions
+  // on three sides, its chair in the open side
+  cubicle: { name: 'Cubicle', cat: 'Office', h: 1.4, rect: [-0.88, -0.45, 0.88, 0.95], tint: true,
+    slots: [S(0, 0.58, P, 'sit_type', 'work', { az: 1.28 })] },
 };
 // the Amazon furniture library (shared/abo-items.js), after MVW's own pieces: their types ('a:<id>') after MVW's in TYPE_LIST
 Object.assign(CATALOG, ABO_ITEMS);

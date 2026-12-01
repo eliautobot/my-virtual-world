@@ -10,13 +10,25 @@ like other floors"), with the floor names on hover; built 2026-10-23.
 
 ## Using it
 
-In the Furnish panel, the floor bar (above the categories) has two buttons next to Clear floor and Regenerate:
+A floor's theme and name are set in its **Floor Settings** ([floor settings](floor-settings.md)), under **Name &
+theme**. Floor Settings opens from the ⚙ on the floor control, the Furnish panel's floor bar, the building editor's
+floors, Home Base and the building card.
 
-- **🎨 Floor Themes** opens the list of themes. A tap on one asks to confirm (it replaces the floor); the second tap lays
+- **🎨 Choose a theme…** opens the list of themes. A tap on one asks to confirm (it replaces the floor); the second tap lays
   the floor out. One edit: ↶ undo brings the floor back. With "Same on all floors with this layout" ticked, every floor
   sharing the layout changes together.
-- **✏️ Name** gives the floor its own name (up to 40 characters). Taking the name off brings back the name it was laid
+- **Name** gives the floor its own name (up to 40 characters). Taking the name off brings back the name it was laid
   out with.
+
+Residential (2026-11-30, the product owner: "a new floor theme 'Residential' so that it makes the floor into flats")
+goes on any floor above the street floor (that has the way in) of a building with room for flats: a flat at least
+5 m wide and 6.5 m deep beside a hallway to the elevator (an apartment building's always). It is not allowed on a floor
+that has flats already. A floor with flats keeps them, and other themes are refused there. How many flats, in one row
+or two, and how wide the hallway is are chosen in Floor Settings → Flats, the Apartment Unit Configurator.
+
+An office floor can also be planned in Floor Settings → Floor plan → Office (the Office Configurator, ten layouts of
+zones: [floor settings](floor-settings.md)); the **Open Office** theme gives the open office as it comes, and another
+theme on a planned office floor drops its plan.
 
 A themed floor keeps its theme: 🎲 Regenerate rolls the same theme again, a resize of the building lays it out again for
 the new size, and ↺ Reset to auto gives the building's own floor back. 💾 Save layout keeps a themed floor like any
@@ -38,6 +50,7 @@ floor from outside, on the tag where a floor was picked, and under the floor num
 | Gym | The city's gym layout | a gym: a business |
 | Open Office | The city's office layout (fancy) | none |
 | Conference | Meeting rooms behind glass along the back, a boardroom in the middle where the floor is deep enough, a reception with a waiting corner, a coffee point | none |
+| Residential | Flats off a corridor: studios, one- and two-bedroom flats, each with its own kitchen, bathroom and bed. Where the elevator stands as an apartment building's, it is laid out as that building's floors are; elsewhere (an office tower's elevator by its front wall, a shop's in a corner) the corridor runs along that wall past the elevator and one row of flats takes the rest | homes: residents move in, the owner's agents can live there, flats are assigned, let or sold like an apartment building's (the flats window; split or take away a flat) |
 
 Every cabinet on an arcade floor plays like any other ([arcade](arcade.md)): its screens and marquees are drawn
 together, two instanced meshes a game, however many cabinets the floor has.

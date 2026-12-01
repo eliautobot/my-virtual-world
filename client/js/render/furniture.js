@@ -314,6 +314,25 @@ D.desk_exec = f => {
   for (const s of [-1, 1]) f.box(0.27 * s - 0.04, 0.48, -0.25, 0.27 * s + 0.04, 0.66, 0.14);
   f.pop(); f.pop();
 };
+// a cubicle: the workstation inside fabric partitions on three sides (back and both ends), a pin board and a shelf on the
+// back one, its chair in the open side (+z) — the Office Configurator's Cubicle Farm
+D.cubicle = f => {
+  f.col('#6b7280'); f.box(-0.88, 0, -0.45, 0.88, 1.38, -0.4);                    // the back partition
+  for (const s of [-1, 1]) f.box(0.83 * s - 0.025, 0, -0.45, 0.83 * s + 0.025, 1.38, 0.5);   // the end ones
+  f.col(C.metal); f.box(-0.88, 1.38, -0.46, 0.88, 1.41, -0.39); for (const s of [-1, 1]) f.box(0.83 * s - 0.03, 1.38, -0.46, 0.83 * s + 0.03, 1.41, 0.5);
+  f.col('#c9a66b'); f.box(-0.7, 0.95, -0.4, -0.15, 1.3, -0.395);               // a cork board, a note pinned to it
+  f.col('#f2e86d'); f.box(-0.6, 1.1, -0.395, -0.48, 1.2, -0.39);
+  f.tint(); f.box(-0.8, 0.722, -0.4, 0.8, 0.755, 0.37);                         // the desk top, end to end
+  f.col(C.dark); f.box(-0.8, 1.05, -0.4, -0.05, 1.075, -0.18);                 // a shelf on the back partition
+  f.col('#3a6ea5'); f.box(-0.7, 1.075, -0.38, -0.62, 1.3, -0.2); f.col('#b5432f'); f.box(-0.6, 1.075, -0.38, -0.53, 1.27, -0.2);
+  f.col('#30343b'); f.box(-0.44, 0.755, -0.02, 0.44, 0.759, 0.31);
+  f.col('#1f2329'); f.box(-0.22, 0.759, 0.07, 0.16, 0.772, 0.2); f.col('#454b55'); f.box(-0.21, 0.772, 0.08, 0.15, 0.775, 0.19);
+  f.col('#1f2329'); f.box(0.24, 0.759, 0.1, 0.3, 0.781, 0.19);
+  bigMonitor(f, 0, -0.16);
+  mug(f, -0.6, 0.755, 0.15);
+  potPlant(f, 0.6, -0.25, 0.3);
+  officeChair(f, 0, 0.58, P);
+};
 D.standing_desk = f => {
   f.tint(); f.box(-0.7, 1.02, -0.37, 0.7, 1.05, 0.37);
   f.col(C.dark); for (const s of [-1, 1]) { f.box(0.6 * s - 0.03, 0, -0.03, 0.6 * s + 0.03, 1.02, 0.03); f.box(0.6 * s - 0.035, 0, -0.33, 0.6 * s + 0.035, 0.03, 0.33); }
@@ -1092,7 +1111,7 @@ const cache = new Map();
 /**
  * Where the screens of an item are, in its own frame: for each, the matrix that puts a 1 × 1 quad facing +z exactly over
  * the picture (render/pc-screens.js draws an agent's PC there for its owner). From the same numbers the geometry uses.
- *   desk, desk_l, standing_desk, reception   the large monitor   desk_exec, desk_home   the laptop on it
+ *   desk, desk_l, standing_desk, cubicle, reception   the large monitor   desk_exec, desk_home   the laptop on it
  *   tv_wall                       the wall screen (a team's board, on its office's floor)
  */
 const _sq = new THREE.Matrix4(), _sr = new THREE.Matrix4();
@@ -1109,6 +1128,7 @@ export const SCREENS = Object.freeze({
   desk: { kind: 'monitor', quads: [monQuad(-0.16)] },
   desk_l: { kind: 'monitor', quads: [monQuad(-0.26)] },
   standing_desk: { kind: 'monitor', quads: [monQuad(-0.16, 0.29)] },
+  cubicle: { kind: 'monitor', quads: [monQuad(-0.16)] },
   desk_exec: { kind: 'laptop', quads: [lapQuad(0, 0.77, 0.0)] },
   desk_home: { kind: 'laptop', quads: [lapQuad(-0.05, 0.755, -0.05)] },
   // (a meeting table's two laptops: nobody's PC — plain screens only, render/pc-screens.js)

@@ -13,7 +13,7 @@ export { DEFAULT_ENVELOPES };
 
 /** A building's footprint (grown by pad m) as a lot-geometry polygon in µm; turned buildings stay turned. */
 const footPoly = (b, pad = 0) => corners(b, pad).map(p => ({ x: mToUm(p.x), z: mToUm(p.z) }));
-const NEED = { 'item.add': 'furnish', 'imod.add': 'furnish', 'imod.set': 'furnish', 'imod.del': 'furnish', 'imod.piece': 'furnish', 'item.move': 'furnish', 'item.del': 'furnish', 'item.tint': 'furnish', 'item.sign': 'furnish', 'item.look': 'furnish', 'item.on': 'furnish', 'bld.set': 'build', 'bld.signs': 'build', 'bld.floors': 'build', 'bld.del': 'build', 'bld.place': 'build', 'wall.add': 'build', 'wall.del': 'build', 'wall.door': 'build', 'wall.edit': 'build', 'lvl.clear': 'build', 'lvl.regen': 'build', 'lvl.reset': 'build', 'lvl.apply': 'build', 'lvl.theme': 'build', 'lvl.name': 'furnish', 'lvl.goods': 'furnish' };
+const NEED = { 'item.add': 'furnish', 'imod.add': 'furnish', 'imod.set': 'furnish', 'imod.del': 'furnish', 'imod.piece': 'furnish', 'item.move': 'furnish', 'item.del': 'furnish', 'item.tint': 'furnish', 'item.sign': 'furnish', 'item.look': 'furnish', 'item.on': 'furnish', 'bld.set': 'build', 'bld.signs': 'build', 'bld.floors': 'build', 'bld.floorAdd': 'build', 'bld.floorDel': 'build', 'bld.del': 'build', 'bld.place': 'build', 'wall.add': 'build', 'wall.del': 'build', 'wall.door': 'build', 'wall.edit': 'build', 'lvl.clear': 'build', 'lvl.regen': 'build', 'lvl.reset': 'build', 'lvl.apply': 'build', 'lvl.theme': 'build', 'lvl.name': 'furnish', 'lvl.flats': 'build', 'lvl.office': 'build', 'lvl.goods': 'furnish' };
 
 export class LotRights {
   /** @param {import('./property.js').Property} property @param {() => object} world */
@@ -51,6 +51,10 @@ export class LotRights {
     if (o.op === 'bld.floors') {
       const env = this.envelope(lot.zoning), n = o.floors | 0;
       if (n > env.maxFloors) return `${lot.zoning} zoning allows at most ${env.maxFloors} floors on lot ${lot.id}`;
+    }
+    if (o.op === 'bld.floorAdd') {   // (a floor added between others: one more, as on top)
+      const env = this.envelope(lot.zoning);
+      if (B.floors + 1 > env.maxFloors) return `${lot.zoning} zoning allows at most ${env.maxFloors} floors on lot ${lot.id}`;
     }
     if (o.op === 'bld.place' && spec) return this.checkPlacement(spec, actor);   // where it goes: a lot I may build on
     return null;

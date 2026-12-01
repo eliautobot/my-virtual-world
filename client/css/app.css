@@ -410,6 +410,17 @@ kbd { background: var(--line); border: 1px solid var(--line); border-bottom-widt
 #buildp .be-step { display: inline-flex; align-items: center; gap: 4px; }
 #buildp .be-step .btn { width: 32px; height: 32px; padding: 0; font-size: 16px; }
 #buildp .be-step input { width: 58px; height: 32px; text-align: center; }
+/* each floor, top first: its number, its name and what it is; tapping one opens its Floor Settings (js/ui/editors.js floorsSection) */
+#buildp .be-flist { display: grid; gap: 4px; max-height: min(42vh, 360px); overflow-y: auto; padding-right: 2px; }
+#buildp .be-floor { display: grid; grid-template-columns: 28px minmax(0, 1fr) 30px; align-items: center; gap: 4px; padding: 5px 4px; border: 1px solid var(--line); border-radius: 9px;
+  background: transparent; color: inherit; font: inherit; text-align: left; width: 100%; cursor: pointer; }
+#buildp .be-floor:hover, #buildp .be-floor:focus-visible { border-color: var(--hl-line); background: var(--btn); }
+#buildp .be-fgo { text-align: center; font-size: 15px; opacity: .7; }
+@media (pointer: coarse) { #buildp .be-floor { min-height: 44px; } }
+#buildp .be-floor:hover .be-fgo { opacity: 1; }
+#buildp .be-fn { text-align: center; font-variant-numeric: tabular-nums; font-size: 14px; }
+#buildp .be-fname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; display: flex; flex-direction: column; line-height: 1.15; }
+#buildp .be-fname small { font-size: 10.5px; color: var(--dim); }
 #buildp .be-chips { display: grid; grid-template-columns: repeat(auto-fill, minmax(86px, 1fr)); gap: 6px; }
 #buildp .be-chips.wide { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); }
 #buildp .be-chips .chip { display: flex; align-items: center; justify-content: center; gap: 5px; border-radius: 9px; padding: 7px 8px; text-align: center; font-size: 12.5px; }

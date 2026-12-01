@@ -43,13 +43,13 @@ export function townNeeds({ world, index, people, townOf, names, books = null })
       if (L.venue && VENUES.has(L.venue)) { if (L.venue === 'gym') { both(t, s => s.fun++); funAt.push(B); } else both(t, s => s.venues++); }
       let beds = 0, jobs = 0;
       for (const [, e] of index.slots(lv)) for (const sl of e.slots) {
-        if (sl.use === 'sleep' && B.type === 'apartment' && f > 0) beds++;
+        if (sl.use === 'sleep' && f > 0 && L.units?.length) beds++;   // (a flat's: an apartment building's, a Residential floor's)
         else if ((sl.use === 'work' && company && f > 0) || (sl.use === 'staff' && (VENUES.has(L.venue) || company))) jobs++;
       }
       if (beds) both(t, s => { s.beds += beds; });
       if (jobs) both(t, s => { s.jobs += jobs; });
     }
-    if (B.type === 'apartment') homes.push(B);
+    if (B.type === 'apartment' || (B.lv || []).some((lv, f) => f > 0 && world.levels[lv]?.units?.length)) homes.push(B);
   }
   // each home: a park or a gym near it, a station near it
   const near = new Map();

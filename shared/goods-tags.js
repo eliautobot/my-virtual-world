@@ -33,7 +33,7 @@ export const SIZES = ['floor', 'surface', 'wall', 'hang', 'flat'];
 // ------------------------------------------------------------------ MVW's own pieces
 /** Sub-groups of MVW's own pieces, by category: every type listed once (tests/goods-catalog.test.mjs). */
 export const NATIVE_SUB = {
-  Office: { Desks: 'desk desk_l desk_exec standing_desk reception', Meeting: 'meeting_table', Storage: 'bookshelf filing server_rack',
+  Office: { Desks: 'desk desk_l desk_exec standing_desk cubicle reception', Meeting: 'meeting_table', Storage: 'bookshelf filing server_rack',
     Tech: 'printer tv_wall whiteboard', Booths: 'phone_booth' },
   Lounge: { Sofas: 'sofa sofa_l curve_sofa serp_sofa loveseat sofa_lounge chaise banquette_table booth_round',
     Armchairs: 'armchair boucle_chair shell_chair club_chair beanbag pouf', Tables: 'coffee_table stone_table side_lamp_table fire_table table_two table_four highboy',

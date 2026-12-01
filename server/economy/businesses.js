@@ -32,6 +32,7 @@ export class Businesses {
         VALUES ($id, $w, $kind, $name, $b, $f, $ok, $oid, 'open', '{}', $at, $at)`),
       set: db.prepare('UPDATE econ_businesses SET name = $name, owner_kind = $ok, owner_id = $oid, status = $status, updated = $at WHERE world_id = $w AND id = $id'),
       settings: db.prepare('UPDATE econ_businesses SET settings_json = $s, updated = $at WHERE world_id = $w AND id = $id'),
+      floor: db.prepare('UPDATE econ_businesses SET f = $f, updated = $at WHERE world_id = $w AND id = $id'),
       rating: db.prepare('UPDATE econ_businesses SET rating = $r, reviews = $n, updated = $at WHERE world_id = $w AND id = $id'),
       days: db.prepare('SELECT * FROM econ_biz_days WHERE world_id = ? AND biz = ? ORDER BY day DESC LIMIT ?'),
       dayAll: db.prepare('SELECT * FROM econ_biz_days WHERE world_id = ? AND day = ?'),
@@ -51,6 +52,31 @@ export class Businesses {
     this.byId.set(b.id, b);
     if (b.status === 'open') this.byPlace.set(`${b.b}:${b.f}`, b.id); else if (this.byPlace.get(`${b.b}:${b.f}`) === b.id) this.byPlace.delete(`${b.b}:${b.f}`);
     return b;
+  }
+  /**
+   * Floors added or taken out between others (server/world/edit.js bld.floorAdd / bld.floorDel, and their undo): a
+   * venue's business follows its floor to its new number — its wallet, prices, staff and reviews with it. moves:
+   * [{ b, map }] (map[f]: floor f's new number, -1: it went; its business closes at the next sync, as ever).
+   */
+  moveFloors(moves) {
+    const at = this.e.now(), list = [];
+    for (const { b, map } of moves || []) {
+      for (const biz of this.open()) {
+        if (biz.b !== b || !(biz.f >= 0) || biz.f >= map.length) continue;
+        const nf = map[biz.f];
+        if (Number.isInteger(nf) && nf >= 0 && nf !== biz.f) list.push([biz, nf]);
+      }
+    }
+    if (!list.length) return 0;
+    // (two steps: one place per open business at any moment — econ_businesses_place —, while several move past each other)
+    this.e.dbs.tx(() => {
+      list.forEach(([biz], k) => this.q.floor.run({ f: -1000 - k, at, w: this.w, id: biz.id }));
+      for (const [biz, nf] of list) this.q.floor.run({ f: nf, at, w: this.w, id: biz.id });
+    });
+    for (const [biz] of list) if (this.byPlace.get(`${biz.b}:${biz.f}`) === biz.id) this.byPlace.delete(`${biz.b}:${biz.f}`);
+    for (const [biz, nf] of list) { biz.f = nf; this.byPlace.set(`${biz.b}:${nf}`, biz.id); }
+    this.version++;
+    return list.length;
   }
   get(id) { return this.byId.get(String(id)) || null; }
   all() { return [...this.byId.values()].filter(b => b.status !== 'dissolved'); }
