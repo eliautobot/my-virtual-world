@@ -112,6 +112,9 @@ test('until an installation saves its own, the release\'s tuning is used (client
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crowd-tuning-rel-'));
   const rel = normalizeTuning(JSON.parse(fs.readFileSync(path.join(root, 'client/assets/crowd/tuning.json'), 'utf8')));
   assert.ok(Object.keys(rel.clips.m || {}).length >= 50, 'the men\'s animation fixes');
+  // the seated typing at a desk (2026-12-01: hands on the keyboard, both bodies) and the woman seated a little higher
+  for (const s of ['m', 'f']) for (const b of ['LeftArm', 'RightArm', 'LeftForeArm', 'RightForeArm']) assert.ok(rel.clips[s]?.sit_work?.bones?.[b], `${s} sit_work ${b}`);
+  assert.ok(rel.clips.f.sit_work.shift && rel.clips.f.sit_idle?.shift, 'the woman seated where the seat is');
   assert.equal(rel.by, undefined); assert.equal(rel.at, undefined);
   const routes = []; addCrowdTuningRoutes({ add: r => routes.push(r) }, { dataDir, root });
   const get = routes.find(r => r.method === 'GET'), post = routes.find(r => r.method === 'POST');

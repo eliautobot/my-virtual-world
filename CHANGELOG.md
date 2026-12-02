@@ -2,6 +2,20 @@
 
 My Virtual World, the self-hosted release (release 2). Release 1 was My Virtual World 1.0.
 
+## v3.2.1 (2026-12-01)
+
+A fix for people seated at a desk.
+
+- **Hands on the keyboard.** Agents and residents working at a desk sat with their arms out to the side and their hands
+  in the air over the keyboard; their arms now reach the desk and their hands rest on the keys, for men and women alike
+  (women's hands turned flat onto the keyboard and their seat raised to the chair). This covers characters built in the
+  character builder, the city's residents and the ready-made characters.
+- **Women sitting to relax** sit on the seat, not in front of it.
+- **Holding a drink**: men's hand closes around the cup.
+
+If you saved your own tuning in the Crowd Studio (`MVW_CROWD_STUDIO=1`), yours stays in use; everyone else gets these
+fixes with the update. Nothing to migrate: no new tables or columns.
+
 ## v3.2.0 (2026-12-01)
 
 The Building Manager, floors you can add anywhere, flats in any building, and floor plans you design: offices from ten
