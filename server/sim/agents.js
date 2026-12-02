@@ -163,7 +163,32 @@ export class Brain {
     const t0 = win ? win[0] : this.sim.now(), t1 = win ? win[1] : t0 + 1;
     return l.some(r => r[0] !== who && r[2] > t0 && r[1] < t1);
   }
-  taken(b, f, id, k, who, win = null) { return this.heldBy(this.key(b, f, id, k), who, win) || this.playerOn(b, f, id, k, win, who); }
+  taken(b, f, id, k, who, win = null) { return this.assignedTo(b, f, id, k, who) || this.heldBy(this.key(b, f, id, k), who, win) || this.playerOn(b, f, id, k, win, who); }
+  /**
+   * The places someone has to themselves, whether they are there or not (2026-12-02, the product owner: "when agents are
+   * idle they sometimes just sit at random desks ... if a desk has an assigned agent it shouldnt be made avaible for another
+   * agent to choose to sit on it"): a desk of an office job (a resident's or an AI agent's, its owner's choice of desk
+   * too) and every post — slot key → the holder's index. Nobody else is offered them: a rest in a chair, a visit to a
+   * floor, a seat chosen near them (taken, freeSlots). Not a staff place: those are shared by the shifts (and an agent
+   * working a shift there, server/play/work-play.js). Rebuilt when the world's time has moved on (or a second later), or
+   * at once when a job or a post changes (Sim.setJob / setPost: forgetAssigned).
+   */
+  assigned() {
+    const t = this.sim.now(), ms = Date.now();
+    if (this._asg && this._asgT === t && ms - this._asgMs < 1000) return this._asg;
+    const m = new Map();
+    (this.sim.people || []).forEach((p, i) => {
+      if (!p || p.retired) return;
+      const j = p.job;
+      if (j && j.b !== undefined && j.id !== undefined && j.kind !== 'staff') m.set(this.key(j.b, j.f, j.id, j.k), i);
+      if (p.post) m.set(this.key(p.post.b, p.post.f, p.post.id, p.post.k), i);
+    });
+    this._asg = m; this._asgT = t; this._asgMs = ms;
+    return m;
+  }
+  forgetAssigned() { this._asg = null; }
+  /** Is slot k of item id someone else's own place (a desk of their job, their post)? */
+  assignedTo(b, f, id, k, who) { const h = this.assigned().get(this.key(b, f, id, k)); return h !== undefined && h !== who; }
   /** Where slot k of item id on floor f of building b is in the world: { x, z }, or null. */
   slotAt(b, f, id, k) { const B = this.W.buildings[b], s = this.index.entry(b, f, id)?.slots[k]; return B && s ? toWorld(B, s.lx, s.lz) : null; }
   /** A player at that slot now, for a stay starting within PLAYER_HOLD world minutes (win: by default now). who: the body

@@ -2,6 +2,18 @@
 
 My Virtual World, the self-hosted release (release 2). Release 1 was My Virtual World 1.0.
 
+## v3.2.2 (2026-12-02)
+
+A fix for desks.
+
+- **A desk at work belongs to the one who works there.** Agents with free time (resting in a chair, visiting a floor,
+  sitting down near where they are) no longer take someone else's desk, even while its owner is away from it; they pick
+  a free desk, a meeting chair, a table or a sofa instead. The same goes for an agent's post. A desk you give an agent
+  is its own at once, and the desk it had is free again. Shop counters and bars stay shared by the people who work
+  there in shifts.
+
+Nothing to migrate: no new tables or columns.
+
 ## v3.2.1 (2026-12-01)
 
 A fix for people seated at a desk.

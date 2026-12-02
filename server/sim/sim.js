@@ -231,6 +231,7 @@ export class Sim {
     // assigned post is their job"; "fix any inconsistencies on how a post is reported as a job")
     if (post) { a.p.post = { b: post.b, f: post.f, id: post.id, k: post.k, since: post.since }; a.p.job = this.postJob(a.p, a.p.post); }
     else { delete a.p.post; if (a.p.job?.kind === 'post') a.p.job = { kind: 'free', title: a.p.role || 'Agent', seek: 1, prev: 'vip' }; }
+    this.brain.forgetAssigned?.();   // (its place is its own from now on, or no longer)
     a.resume = null;
     if (!(post && o.now && this.brain.postNow(a))) this.brain.interruptSoon(a);
     this.emit({ t: 'person', i, person: this.publicPerson(a.p, i) });
@@ -246,6 +247,7 @@ export class Sim {
    *  on (o.now: Brain.workNow); everyone sees its new work. */
   setJob(i, o = {}) {
     const a = this.agents[i]; if (!a) return false;
+    this.brain.forgetAssigned?.();   // (its desk is its own from now on: Brain.assigned)
     a.resume = null;
     if (!(o.now && this.brain.workNow(a))) this.brain.interruptSoon(a);
     this.emit({ t: 'person', i, person: this.publicPerson(a.p, i) });
