@@ -2,6 +2,8 @@
 // Shared constants + tiny math helpers. Imported by the Node server AND the browser client.
 export const FLOOR_H = 3.4;          // storey height (m)
 export const SIGN_RIM = 0.045;      // m: a sign's board beyond its face, each side (shared/signs.js, geom.js itemRect)
+/** A wider board beyond the face for some sign types (an art frame's moulding, an easel's ledge): m, each side. */
+export const SIGN_RIMS = Object.freeze({ art_frame: 0.1, art_frame_grand: 0.12, art_easel: 0.06 });
 export const GROUND_Y = 0.15;        // sidewalk / lot surface height (road surface is 0)
 export const CELL = 0.5;             // indoor nav grid resolution (m)
 export const AGENT_R = 0.22;
@@ -27,6 +29,9 @@ export function lerp(a, b, t) { return a + (b - a) * t; }
 export function floorY(f) { return GROUND_Y + f * FLOOR_H; }
 /** A building's base (m above the city's ground level): 0 in the city; on the island its level pad's height (WP4.6). */
 export const baseOf = B => (B && B.base) || 0;
+/** How tall a building stands above its base: its floors — or, for a hall that draws its own shell and roof (a world
+ *  module's: shared/world-modules.js terminalSpec, B.shell 'custom'), its own height to the top of its roof (B.top). */
+export const bodyH = B => (B ? (B.top > 0 ? B.top : B.floors * FLOOR_H) : 0);
 /** Height of floor f of building B (its base included). */
 export function floorAt(B, f) { return floorY(f) + baseOf(B); }
 export function smooth(t) { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); }

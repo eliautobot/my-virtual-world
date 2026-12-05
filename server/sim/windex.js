@@ -53,11 +53,12 @@ export class WorldIndex {
     if (!B || B.gone) return false;
     if (PUBLIC_TYPES.has(B.type)) return true;
     if (f === 0) { const v = this.world.levels[B.lv[0]].venue; if (v && v !== 'lounge') return true; }
-    return NIGHTLIFE.has(this.world.levels[B.lv[f]]?.venue);   // (an arcade, a lounge, a club: open to the city on any floor)
+    const v = this.world.levels[B.lv[f]]?.venue;
+    return NIGHTLIFE.has(v) || v === 'gallery';   // (an arcade, a lounge, a club, a gallery: open to the city on any floor)
   }
   rebuild() {
     this.pub = new Map();
-    this.venues = { cafe: [], restaurant: [], shop: [], gym: [], park: [], lounge: [], arcade: [], lounge_bar: [], club: [] };
+    this.venues = { cafe: [], restaurant: [], shop: [], gym: [], park: [], lounge: [], arcade: [], lounge_bar: [], club: [], gallery: [], debate: [] };
     for (const B of this.world.buildings) {
       if (B.gone) continue;
       for (let f = 0; f < B.floors; f++) {

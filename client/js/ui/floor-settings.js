@@ -25,9 +25,10 @@ import { post } from '../core/net.js';
 import { h, esc } from '../core/util.js';
 import { mayOn, whyNot } from '../core/rights.js';
 import { inset } from './docks.js';
-import { floorsName, levelMode, floorUse, USE_NAME } from '/shared/edit.js';
+import { floorsName, levelMode, floorUse, USE_NAME, artOnOuterWall } from '/shared/edit.js';
 import { floorAt } from '/shared/constants.js';
 import { themeOf, themeWhy, FLOOR_THEMES, MAX_FLOOR_NAME } from '/shared/floor-themes.js';
+import { isArtFrame } from '/shared/signs.js';
 import { planFlats, flatsNow, flatsWhy, FLAT_MIN_W, FLAT_MIN_D, FLAT_LAYOUTS } from '/shared/flat-plan.js';
 import { CATALOG } from '/shared/catalog.js';
 import { planOffice, officeWhy, officeDefaults, officeNow, sameOffice, editOffice, addable, OFFICE_LAYOUTS, LAYOUT_ORDER, OFFICE_ZONES, ZONE_ORDER, SIZES, WORK_STYLES, OFFICE_SIZES, MEETING_MIN, CUSTOM } from '/shared/office-plan.js';
@@ -260,6 +261,14 @@ function generalHtml(B, f, L) {
   html += sec('Floor theme', `<div class="fs-theme"><span class="fs-thic" aria-hidden="true">${th ? th.icon : '🏢'}</span><div><b>${esc(th ? th.name : cap1(USE_NAME[floorUse(B, f, L)] || 'floor'))}</b><small>${esc(th ? th.blurb : 'Laid out for this building')}</small></div></div>
     ${!build ? why(whyNot(B, 'build')) : allWhy ? why(allWhy) : `<button type="button" class="btn wide" data-a="themes" title="Lay this floor out as an arcade, a lounge, a café, flats (Residential)…">🎨 Choose a theme…</button>`}
     ${build && !allWhy && n > 1 ? scopeHtml(n) : ''}`);
+  // (a floor with art frames: its shows — docs/features/art.md; planned, edited and hung from here too)
+  if (L?.items?.some(it => isArtFrame(it.t))) {
+    // (frames left on the building's own walls — its windows — take no art: taken down here at once, one undo)
+    const outer = L.items.filter(it => artOnOuterWall(B, it)).length;
+    html += sec('Art shows', `<button type="button" class="btn wide" data-a="art-shows" title="Exhibitions on this floor: plan one, edit it, hang its works">🗓 Shows on this floor…</button>
+      <small class="dim">A show hangs its works in this floor's frames while it is on. Frames with nothing in them aren't shown to visitors.</small>
+      ${outer && furnish ? `<p class="fs-why">${outer} frame${outer === 1 ? ' is' : 's are'} on the building's outer walls, where its windows are: no art hangs there.</p><button type="button" class="btn wide" data-a="art-outer">🧹 Take down the ${outer} frame${outer === 1 ? '' : 's'} on outer walls</button>` : ''}`);
+  }
   if (L?.venue === 'shop' && furnish) {
     const cur = L.goods || '';
     html += sec('What the shop sells', `<select class="input" data-in="goods" aria-label="What this shop sells"><option value=""${cur ? '' : ' selected'}>${esc(STORE_KINDS[storeDefault(B)] || 'General store')} (its name says so)</option>${Object.entries(STORE_KINDS).map(([k, v]) => `<option value="${k}"${cur === k ? ' selected' : ''}>${esc(v)}</option>`).join('')}</select>
@@ -756,6 +765,15 @@ async function onClick(e) {
     return;
   }
   if (a === 'themes') return openThemes({ B, b: win.b, f }, scopeOp(B), scopeOp(B).scope ? sharing(B, f) : 1);
+  if (a === 'art-shows') return app.art?.openShows?.(win.b, f);
+  if (a === 'art-outer') {
+    const L = levelOf(win.b, f), ids = (L?.items || []).filter(it => artOnOuterWall(B, it)).map(it => it.id);
+    if (!ids.length) return;
+    let done = 0;
+    for (let k = 0; k < ids.length; k += 50) { const r = await edit(ids.slice(k, k + 50).map(id => ({ op: 'item.del', b: win.b, f, id, ...scopeOp(B) }))); if (!r) break; done += Math.min(50, ids.length - k); }
+    if (done) app.toast(`Took down ${done} frame${done === 1 ? '' : 's'} from the outer walls · undo with ↶`, 'good', 3200);
+    return;
+  }
   // Flats
   if (a === 'layout') { setDraft('layout', t.dataset.v); paint(); return; }
   if (a === 'count-' || a === 'count+') { const d = draftOf(B, f, levelOf(win.b, f)), p = planFlats(B, d); setDraft('count', p.count + (a === 'count+' ? 1 : -1)); refreshPlan(); return; }

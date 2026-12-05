@@ -2,8 +2,9 @@
 // A Residential floor in an office tower over HTTP (shared/floor-themes.js; server/world/edit.js levelOp, flatOp,
 // flatPlanOp; server/home-base/): its owner lays a floor out as flats; they are flats like an apartment building's —
 // her Home Base window lists them with their free beds, her agent moves in (the flats window's own edit), a flat is
-// split in two and keeps who lives there; not on the street floor, not over flats, not on someone else's building; a
-// café theme on the flats is refused; the building's name and floors from the window's own edits.
+// split in two and keeps who lives there; not on the street floor, not over flats, not on someone else's building; the
+// building's name and floors from the window's own edits; and another theme laid over the flats (2026-12-03): they go, the
+// people living there find homes elsewhere, and the floor can be made Residential again.
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { spawnSync } from 'node:child_process';
@@ -72,8 +73,8 @@ test('her agent moves into one, and the flat split in two keeps it there', async
   }
 });
 
-test('refused: the street floor, over flats, another theme on the flats, someone else\'s building', async () => {
-  for (const [op, why] of [[{ op: 'lvl.theme', b: hers, f: 0, theme: 'residential' }, /street floor/], [{ op: 'lvl.theme', b: hers, f: 2, theme: 'residential' }, /flats already/], [{ op: 'lvl.theme', b: hers, f: 2, theme: 'cafe' }, /keep their flats/]]) {
+test('refused: the street floor, over flats, someone else\'s building', async () => {
+  for (const [op, why] of [[{ op: 'lvl.theme', b: hers, f: 0, theme: 'residential' }, /street floor/], [{ op: 'lvl.theme', b: hers, f: 2, theme: 'residential' }, /flats already/]]) {
     const r = await ann.post('/api/edit', { ops: [op] });
     assert.equal(r.status, 400, r.text);
     assert.match(r.json.error, why);
@@ -94,4 +95,21 @@ test('the window\'s building controls: its name and a floor on top, its floor li
   st = await status();
   assert.equal(st.floors.length, n + 1);
   assert.equal(st.floors.find(x => x.f === 2).kind, 'flats', 'the flats stay where they were');
+});
+
+test('another theme over the flats (2026-12-03, the product owner: a Residential floor couldn\'t be given another theme): they go, their people move out, and Residential is there again', async () => {
+  const before = (await status()).agents.find(a => a.id === nova.id).home;
+  assert.ok(before?.here && before.f === 2, 'Nova lives on the floor of flats');
+  let r = await ann.post('/api/edit', { ops: [{ op: 'lvl.theme', b: hers, f: 2, theme: 'gallery' }] });
+  assert.equal(r.status, 200, r.text); assert.equal(r.json.ok, true, r.json.error);
+  const w = await world(ann), B = w.buildings[hers], L = w.levels[B.lv[2]];
+  assert.equal(L.theme, 'gallery'); assert.equal(L.venue, 'gallery');
+  assert.ok(!L.units?.length, 'no flats on it now');
+  assert.ok(!B.flatPlans?.[2] && !B.flatCfg?.[2], 'nor their plan');
+  assert.ok(!Object.keys(w.flats || {}).some(k => k.startsWith(`${hers}:2:`)), 'nor their records');
+  const after = (await status()).agents.find(a => a.id === nova.id).home;
+  assert.ok(!(after?.here && after.f === 2), `Nova lives elsewhere now (${JSON.stringify(after)})`);
+  r = await ann.post('/api/edit', { ops: [{ op: 'lvl.theme', b: hers, f: 2, theme: 'residential' }] });
+  assert.equal(r.status, 200, r.text);
+  assert.ok((await world(ann)).levels[(await world(ann)).buildings[hers].lv[2]].units?.length >= 1, 'flats again');
 });

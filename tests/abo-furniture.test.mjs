@@ -17,8 +17,8 @@ test('the library joins the catalog after MVW pieces, which keep their order and
   assert.ok(first > 0 && TYPE_LIST.slice(first, first + lib).every(t => CATALOG[t].abo), 'every Amazon type after every MVW one');
   assert.ok(TYPE_LIST.slice(first + lib).every(t => CATALOG[t].goods), 'then only the goods (tests/goods-catalog.test.mjs)');
   assert.equal(TYPE_LIST[0], 'desk');
-  assert.deepEqual(TYPE_LIST.slice(first - 2, first), ['reception', 'cubicle'], 'MVW\'s pieces keep their order; the Cubicle (2026-11-30) the last one added');
-  assert.equal(USE_LIST[0], 'work'); assert.equal(USE_LIST.at(-3), 'gogo', 'no use moved'); assert.deepEqual(USE_LIST.slice(-2), ['fish', 'fly'], 'fishing and flying (2026-11-17) the last ones added');
+  assert.deepEqual(TYPE_LIST.slice(first - 26, first), ['reception', 'cubicle', 'art_frame', 'art_frame_grand', 'art_easel', 'gallery_bench', 'art_reception', 'show_board', 'debate_bench', 'debate_bench_r1', 'debate_bench_r2', 'debate_bench_r3', 'debate_bench_r4', 'debate_lectern', 'debate_dais', 'debate_screen', 'chandelier', 'debate_desk', 'debate_reception', 'debate_board', 'debate_cabinet', 'debate_chesterfield', 'debate_wingchair', 'debate_table', 'debate_lamp', 'debate_rug'], 'MVW\'s pieces keep their order; the Cubicle (2026-11-30), then art\'s pieces (2026-12-03) the last ones added');
+  assert.equal(USE_LIST[0], 'work'); assert.equal(USE_LIST.at(-7), 'gogo', 'no use moved'); assert.deepEqual(USE_LIST.slice(-6), ['fish', 'fly', 'art', 'debate', 'debater', 'moderator'], 'fishing and flying (2026-11-17), then looking at art (2026-12-03) the last ones added');
   assert.ok(!EDIT_TYPES.some(t => t.startsWith('a:')), 'the Furnish panel lists the library apart');
   for (const x of ABO_LIB) {
     const d = CATALOG[x.t];

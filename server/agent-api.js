@@ -31,7 +31,7 @@ export class AgentApiError extends Error {
 
 /** The agent kit (client/agent-api/mvw-agent.mjs, mvw_agent.py) sends its version (x-mvw-kit); an older one, or a program
  *  of its own, gets what a kit of today shows as notices it already prints (AgentApi.withFacts). */
-export const AGENT_KIT_VERSION = '2026-10-12';
+export const AGENT_KIT_VERSION = '2026-12-04';
 const KIT_NOTICE_MS = 6 * 3600000;
 export const AGENT_LIMITS = Object.freeze({
   codeMs: 15 * 60000,          // C123

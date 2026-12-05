@@ -12,7 +12,11 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
-import { generateWorld, markLevelModes, themeVenues, aboLooks, surfaceItems } from './world/generate.js';
+import { generateWorld, markLevelModes, themeVenues, aboLooks, surfaceItems, artLobbies } from './world/generate.js';
+import { DebateHall } from './debate/hall.js';
+import { House } from './debate/house.js';
+import { HallVoice } from './debate/voice.js';
+import { addDebateRoutes } from './debate/routes.js';
 import { joinCityEdge } from '../shared/city-roads.js';
 import { addPropertyRoutes } from './property-routes.js';
 import { createEconomy, subj as econSubj } from './economy/index.js';
@@ -50,6 +54,9 @@ import { addPlaceRoutes } from './places/routes.js';
 import { CodeVersion, VERSIONED } from './code-version.js';
 import { CrowdSplit } from './crowd-split.js';
 import { Music } from './music/music.js';
+import { Art } from './art/art.js';
+import { addArtRoutes } from './art/routes.js';
+import { artBrain } from './art/brain.js';
 import { DjBrain } from './music/dj.js';
 import { seedSoundtrack } from './music/soundtrack.js';
 import { addMusicRoutes } from './music/routes.js';
@@ -359,6 +366,8 @@ const levelModesMarked = markLevelModes(world);
 if (levelModesMarked) log(`[boot] floor layouts: ${levelModesMarked} marked generated or changed by hand`);
 const themedVenues = themeVenues(world);   // (arcades, lounges and clubs: places the city visits)
 if (themedVenues) log(`[boot] themed floors: ${themedVenues} made places of their own (arcade, lounge, club)`);
+const lobbiesLaid = artLobbies(world);   // (Art Centers from before their lobby: its street floor laid out again, once)
+if (lobbiesLaid) { world.version = (world.version || 1) + 1; log(`[boot] Art Centers: ${lobbiesLaid} street floor${lobbiesLaid === 1 ? '' : 's'} laid out with the reception lobby`); }
 // Roads that stop short of a city edge junction (an older island's Beach Road at the curb) carried on to join it, once.
 let roadsJoined = 0;
 if (Array.isArray(world.roads)) {
@@ -481,7 +490,8 @@ const presenceSeen = new Map();  // agent id → working, for the activity log's
 let coordinator = null;
 let agentApi = null;   // agents that connect outbound (WP2.14); built after the friends store
 let wakeUps = null;    // their wake-up links (server/agent-wakeup.js)
-let agentWorldRef = null;   // their eyes and hands (server/agent-world.js), for their tools over MCP (server/connector/body-tools.js)
+let agentWorldRef = null;
+let debateHallRef = null;   // the Debate Hall (server/debate/hall.js), once it stands   // their eyes and hands (server/agent-world.js), for their tools over MCP (server/connector/body-tools.js)
 // Agent presence (WP2.3): what each agent is doing, from its provider connection's runs and its connected session.
 coordinator = new PresenceCoordinator({
   bus: providerBus, agents, connections, registry, log, online: key => (agentApi ? agentApi.onlineAgentKey(key) : undefined),
@@ -629,7 +639,7 @@ function saveNow() { store.flushAll(); wdb.sweep(); flushWorld(); exportWorld();
 if (worldFile || peopleFile) wdb.replace(worldFile ? world : null, peopleFile ? people : null);
 wdb.sweep();
 flushWorld();
-if (worldFile || peopleFile || worldIdAdded || levelModesMarked || aboLooked || roadsJoined || !fs.existsSync(store.file('world'))) { exportWorld(); saveMeta(); }
+if (worldFile || peopleFile || worldIdAdded || levelModesMarked || aboLooked || roadsJoined || lobbiesLaid || !fs.existsSync(store.file('world'))) { exportWorld(); saveMeta(); }
 else exportedRev = wdb.rev;
 setInterval(saveMeta, 30000).unref();
 setInterval(() => save(), 300000).unref();   // anything nobody named, every five minutes
@@ -1352,7 +1362,8 @@ const api = createApi({
   demoAgentRoom,   // (demo mode: an installation has at most 3 agents, built in or connected)
   updates,   // ("New version available": server/updates.js)
   agentPublic: a => (agentTalk ? agentTalk.isPublic(a) : false),   // (the info dock's Public agents: anyone may talk with it)
-  radioTune: (conn, m) => carRadio?.fromPage(conn, m),   // (a driver's car radio, for the agents riding with them: server/senses/car-radio.js)
+  radioTune: (conn, m) => carRadio?.fromPage(conn, m),
+  debate: () => debateHallRef,   // (the Debate Hall's rooms: server/debate/)   // (a driver's car radio, for the agents riding with them: server/senses/car-radio.js)
   seeReply: (conn, m) => eyes.reply(conn, m),   // (an agent's eyes: one frame a page drew from where it stands: server/senses/eye.js)
   // a player playing with a fox (pet, treat, fetch, chase: server/world/fox.js) — on foot, near it; the answer to the page
   foxPlay: (conn, m) => {
@@ -1855,6 +1866,34 @@ const posts = new Posts({ sim: () => sim, world: () => world, agents, perms, pro
   roleOf: id => postRoleQ.get(dbs.worldId, Number(id))?.role || null, notify: (id, m) => notifyAccount(id, m), moved: () => settleSoon(),
   pay: (b, f, id, k) => economy?.econ?.parts?.households?.payInfo(b, f, id, k) ?? null }).attach();
 addPostRoutes(router, posts, { agents });
+// Art (server/art/, docs/features/art.md): works people and their agents make, the frames they hang in, shows on a floor
+const art = new Art({ dbs, dataDir: DATA, world: () => world, sim: () => sim, agents, rights: lotRights, property, log, setting: k => settings.get(k),
+  notify: (id, m) => { notifications.create(id, { kind: 'art', ...m }); },
+  broadcast: o => broadcast(o), nameOf: id => visitorNameQ.get(dbs.worldId, Number(id))?.display_name || '',
+  placeName: (b, f) => sim?.brain?.placeName?.(b, f) || '' }).start();
+addArtRoutes(router, { art, perms, audit, readStream: (req, limit) => readStream(req, limit) });
+if (agentWorldRef) agentWorldRef.art = art;   // (a connected agent's hands: server/agent-world.js art_*)
+if (sim) sim.artHung = (b, f) => art.hungAt(b, f);   // (the city's gallery visitors look at the works: server/sim/agents.js galleryVisit)
+// The Debate Hall (server/debate/, docs/features/debate.md): debates booked, run on the server's clock, voiced and
+// heard by the hall's own voice services, moderated and judged by its own people; their rooms over the world's socket
+const debateHouse = new House({ connection: id => connections.get(Number(id)), log, setting: k => settings.get(k),
+  complete: (c, req) => host.call('models', 'complete', { connectionId: String(c.id), config: c.config, secrets: connections.secretsFor(c.id), allowPrivate: connections.mayReachLocal(c), ...req }, { timeoutMs: (req.timeoutMs || 45000) + 2000 }) });
+const debateVoice = new HallVoice({ voice, principalFor: id => ownerPrincipal(id), setting: k => settings.get(k), log });
+const debateAccountQ = dbs.db.prepare('SELECT id, login, display_name FROM accounts WHERE world_id = ? AND login = ?');
+const debateHall = new DebateHall({ dbs, world: () => world, sim: () => sim, mind: () => mind, life: () => agentLife, agents, house: debateHouse, voice: debateVoice, speech: voice,
+  principalFor: id => ownerPrincipal(id), accountByLogin: login => debateAccountQ.get(dbs.worldId, String(login).normalize('NFKC').trim().toLowerCase()) || null,
+  nameOf: id => visitorNameQ.get(dbs.worldId, Number(id))?.display_name || '', notify: (id, m) => { notifications.create(id, { kind: 'debate', ...m }); },
+  agentNotice: (agentId, n) => agentWorldRef?.debateNotice?.(agentId, n), send: (conn, f) => send(conn, f), broadcast: o => broadcast(o),
+  screen: text => (mind?.screen ? mind.screen(text, 2400, { stage: true }) : Promise.resolve({ ok: true, text })), setting: k => settings.get(k), log, players: () => players }).start();
+addDebateRoutes(router, { hall: debateHall, perms, audit });
+debateHallRef = debateHall;   // (its rooms over the world's socket: server/routes.js db*)
+if (agentWorldRef) agentWorldRef.debate = debateHall;   // (a connected agent's tongue at a debate: server/agent-world.js debate_*)
+// (the city comes to a debate on now and its agent debaters to their lecterns: server/sim/agents.js debateVisit, eventUse)
+if (sim) { sim.debateLeft = b => debateHall.leftAt(b); sim.eventUse = (p, b, f, use) => debateHall.eventUse(p, b, f, use); sim.roped = (b, f, lx, lz) => debateHall.roped(b, f, lx, lz); }
+// (a hall's chamber in session is the house's: a player in only to the seat it is given, or as one of its debaters)
+if (players) players.mayBe = (id, x, z, ctx, using) => debateHall.playerMay(id, x, z, ctx, using);
+// (a built-in brain's art tools in its owner's chat: server/art/brain.js — where its body is, for what hangs there)
+if (mind) mind.artFor = agent => { try { return artBrain({ art, agents, agent, here: () => { const i = agentLife?.byAgent?.get(agent.id), P = i === undefined ? null : sim?.agents?.[i]?.plan; if (!P) return null; const e = evalPlan(P, sim.now()); return e.ctx >= 0 ? { b: e.ctx >> 6, f: e.ctx & 63 } : null; } }); } catch { return null; } };
 // Home Base (server/home-base/, docs/features/home-base.md): an owner keeps agents of their own in a building they own — the
 // rule is the world's (server/sim/agents.js: nothing outside offered while kept); this is the owner's side of it
 homeBase = new HomeBase({ sim: () => sim, world: () => world, agents, posts, rights: lotRights, log,
@@ -2284,7 +2323,7 @@ wss.on('connection', ws => {
   ws.on('pong', () => { ws.isAlive = true; });
   if (!perms.allowed(ws.P, 'world.view')) return refuseWatch(ws);
   playerOn(ws);
-  ws.on('close', () => playerOff(ws));
+  ws.on('close', () => { playerOff(ws); debateHallRef?.gone(ws); });
   send(ws, { t: 'hello', version: world.version, clock: sim.clockInfo(), count: sim.agents.length, serverVersion: VERSION, role: ws.P.role, weather: weather ? weather.info() : null });
   if (ws.P.account) send(ws, { t: 'history', ...journal.tops(ws.P.account.id) });   // the top bar's undo and redo (WP1.8)
   { const list = sim.activeDrives(); if (list.length) send(ws, { t: 'rcars', list }); }   // residents at the wheel now (WP4.9)

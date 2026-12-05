@@ -116,11 +116,19 @@ export function bulkheadAt(core, rx, rz, hw, hd, boards = []) {
  * Standing signs have two faces, wall signs one.
  */
 export const INDOOR_SIGNS = Object.freeze({
-  sign_stand: Object.freeze({ label: 'Standing sign', family: 'stand', face: { w: 0.6, h: 0.9, y: 1.05 }, two: true }),
-  sign_stand_wide: Object.freeze({ label: 'Standing sign (wide)', family: 'stand', face: { w: 0.9, h: 0.6, y: 0.95 }, two: true }),
-  sign_wall: Object.freeze({ label: 'Wall sign', family: 'wall', face: { w: 1.2, h: 0.8, y: 0 }, pivot: 1.6, two: false }),
-  sign_wall_tall: Object.freeze({ label: 'Wall sign (tall)', family: 'wall', face: { w: 0.8, h: 1.2, y: 0 }, pivot: 1.55, two: false }),
+  sign_stand: Object.freeze({ label: 'Standing sign', family: 'stand', mount: 'stand', face: { w: 0.6, h: 0.9, y: 1.05 }, two: true }),
+  sign_stand_wide: Object.freeze({ label: 'Standing sign (wide)', family: 'stand', mount: 'stand', face: { w: 0.9, h: 0.6, y: 0.95 }, two: true }),
+  sign_wall: Object.freeze({ label: 'Wall sign', family: 'wall', mount: 'wall', face: { w: 1.2, h: 0.8, y: 0 }, pivot: 1.6, two: false }),
+  sign_wall_tall: Object.freeze({ label: 'Wall sign (tall)', family: 'wall', mount: 'wall', face: { w: 0.8, h: 1.2, y: 0 }, pivot: 1.55, two: false }),
+  // art frames (docs/features/art.md, shared/art.js): the face is the frame's opening; the work hangs in it on a mat, at
+  // its own shape (fitInFrame) — what it shows is the art's own (server/art/art.js), never a sign's design or an ad
+  art_frame: Object.freeze({ label: 'Art frame', family: 'art', mount: 'wall', face: { w: 0.9, h: 0.7, y: 0 }, pivot: 1.55, two: false, art: true }),
+  art_frame_grand: Object.freeze({ label: 'Art frame (grand)', family: 'art', mount: 'wall', face: { w: 1.8, h: 1.2, y: 0 }, pivot: 1.6, two: false, art: true }),
+  art_easel: Object.freeze({ label: 'Easel', family: 'easel', mount: 'stand', face: { w: 0.6, h: 0.75, y: 1.22 }, two: false, art: true }),
 });
+/** Whether type t is an art frame (it shows a work: server/art/art.js), and how a sign of type t is held up. */
+export const isArtFrame = t => !!INDOOR_SIGNS[t || '']?.art && Object.hasOwn(INDOOR_SIGNS, t);
+export const signMount = t => INDOOR_SIGNS[t]?.mount || null;
 /**
  * The sizes a panel may take (m), by family (2026-10-06: "a lot bigger"): inside a building up to nearly floor to
  * ceiling (a storey is FLOOR_H high) and as wide as the room allows (it must fit where it stands); in a park, under
@@ -129,6 +137,8 @@ export const INDOOR_SIGNS = Object.freeze({
 export const SIGN_SIZE = Object.freeze({
   stand: Object.freeze({ w: [0.3, 8], h: [0.3, 2.9], open: Object.freeze({ w: [0.3, 12], h: [0.3, 6] }) }),
   wall: Object.freeze({ w: [0.3, 20], h: [0.3, 2.9], open: Object.freeze({ w: [0.3, 20], h: [0.3, 6] }) }),
+  art: Object.freeze({ w: [0.25, 8], h: [0.25, 2.9], open: Object.freeze({ w: [0.25, 8], h: [0.25, 2.9] }) }),
+  easel: Object.freeze({ w: [0.25, 1.4], h: [0.25, 1.5], open: Object.freeze({ w: [0.25, 1.4], h: [0.25, 1.5] }) }),
 });
 /** The sizes a sign of type t may take inside a building, or in a park (open): { w: [min, max], h: [min, max] }. */
 export const signLimits = (t, open = false) => { const L = SIGN_SIZE[INDOOR_SIGNS[t]?.family]; return L ? (open ? L.open : L) : null; };
@@ -147,7 +157,7 @@ export function signSize(t, w, h, open = false) {
 export function signFaceY(t, h) {
   const T = INDOOR_SIGNS[t]; if (!T) return 0;
   const bottom = T.face.y - T.face.h / 2;
-  const y = T.family === 'stand' ? Math.max(LOW, Math.min(bottom, HIGH - h)) + h / 2
+  const y = T.mount === 'stand' ? Math.max(LOW, Math.min(bottom, HIGH - h)) + h / 2
     : Math.max(LOW + h / 2, Math.min(HIGH - h / 2, T.pivot));
   return Math.round(y * 1000) / 1000;
 }
@@ -181,6 +191,17 @@ export const SIGN_STYLES = Object.freeze({
     Object.freeze({ id: 'lightbox', label: 'Lightbox', blurb: 'A deep box with glowing edges', light: true }),
     Object.freeze({ id: 'floating', label: 'Floating', blurb: 'No frame: held off the wall on chrome pins' }),
     Object.freeze({ id: 'neon', label: 'Neon', blurb: 'A neon tube round its edge', light: true }),
+  ]),
+  // (art frames: a mat inside each but the float frame, where the work sits proud of a white box)
+  art: Object.freeze([
+    Object.freeze({ id: 'gallery', label: 'Gallery', blurb: 'A slim black frame and a white mat' }),
+    Object.freeze({ id: 'gilded', label: 'Gilded', blurb: 'A carved gold frame and a cream mat, for the old masters' }),
+    Object.freeze({ id: 'oak', label: 'Oak', blurb: 'A natural oak frame and a warm white mat' }),
+    Object.freeze({ id: 'float', label: 'Float', blurb: 'A white shadow box: the work floats in it, no mat' }),
+  ]),
+  easel: Object.freeze([
+    Object.freeze({ id: 'studio', label: 'Studio', blurb: 'A beech tripod easel with its ledge' }),
+    Object.freeze({ id: 'museum', label: 'Museum', blurb: 'A black steel display stand' }),
   ]),
 });
 /** The styles of a sign type, and a style checked against them (undefined for the plain one). */
@@ -222,9 +243,13 @@ export function normalizeSignSettings(raw, { keep = null } = {}) {
 export function indoorSignFaces(it) {
   const T = INDOOR_SIGNS[it?.t]; if (!T) return [];
   const { w, h, y } = signFace(it);
+  if (T.art) return [{ x: 0, y, z: ART_FACE_Z[T.family], w, h, yaw: 0 }];
   if (!T.two) return [{ x: 0, y, z: 0.034, w, h, yaw: 0 }];
   return [{ x: 0, y, z: 0.028, w, h, yaw: 0 }, { x: 0, y, z: -0.028, w, h, yaw: PI }];
 }
+/** How far in front of its item's origin an art frame's mat is (its picture just proud of it): a wall frame from the wall,
+ *  an easel's canvas from its post (render/furniture.js ART_FRAMED, EASELS). */
+export const ART_FACE_Z = Object.freeze({ art: 0.036, easel: 0.06 });
 export { SIGN_RIM };   // its board beyond its face, each side (shared/geom.js itemRect widens a sign by it)
 export const indoorSlot = (B, lv, it) => `in:${B.id}:${lv}:${it.id}`;
 /** The building, level and item an indoor slot names (world: buildings, levels), or null. */

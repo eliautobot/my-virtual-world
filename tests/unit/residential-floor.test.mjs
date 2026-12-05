@@ -51,12 +51,13 @@ for (const [what, want] of [['an office tower', B => B.type === 'office' && B.w 
   });
 }
 
-test('refused: the street floor, a floor with flats, a building too shallow; other themes on flats', () => {
+test('refused: the street floor, a floor with flats, a building too shallow; other themes on flats are allowed (their people move out)', () => {
   const office = pick(B => B.type === 'office' && B.d >= 12), apt = pick(B => B.type === 'apartment');
   assert.match(themeWhy(office, 0, null, 'residential'), /street floor/);
   assert.equal(themeWhy(office, 1, null, 'residential'), null);
   assert.match(themeWhy(office, 1, { units: [{}] }, 'residential'), /flats already/);
-  assert.match(themeWhy(office, 1, { units: [{}] }, 'cafe'), /keep their flats/);
+  assert.equal(themeWhy(office, 1, { units: [{}] }, 'cafe'), null, 'a floor of flats may become a café (2026-12-03)');
+  assert.equal(themeWhy(apt, 2, world.levels[apt.lv[2]], 'gallery'), null, 'an apartment building\'s floor too, as the Office Configurator allows');
   const shallow = { ...office, d: 10 }; shallow.core = coreFor(shallow);
   assert.match(themeWhy(shallow, 1, null, 'residential'), /shallow/);
   assert.match(themeWhy(apt, 2, world.levels[apt.lv[2]], 'residential'), /flats already/);

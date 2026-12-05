@@ -32,7 +32,7 @@
 //   interaction registry asks for it (server/interactions/).
 // Nothing here draws a simulation random number: the city's routines are unchanged (tools/sim-digest.mjs).
 import { A, PROP } from '../../shared/anims.js';
-import { CATALOG, USE_ID, USES } from '../../shared/catalog.js';
+import { CATALOG, USE_ID, USES, EVENT_USES } from '../../shared/catalog.js';
 import { GROUND_Y, floorAt, ctxB, ctxF, ctxOf, RUN_SPEED, JOG_SPEED } from '../../shared/constants.js';
 import { F_HIDDEN, F_SNAP, CTX_OUT, CTX_UNDER } from '../../shared/proto.js';
 import { toWorld, toLocal, footprint, inFootprint } from '../../shared/geom.js';
@@ -136,7 +136,9 @@ export const COMPANION_MOVES = {
       if (!B || B.gone) return null;
       const lv = B.lv[ctxF(ctx)], g = this.nav.grid(lv), R = this.nav.reach(lv), L = toLocal(B, x, z);
       let best = null, bd = Infinity;
-      for (const c of R.cells) { const q = cellCenter(g, c), d = (q.x - L.x) ** 2 + (q.z - L.z) ** 2; if (d < bd) { bd = d; best = q; } }
+      // (a Debate Hall's chamber in session is the house's: nobody is put standing past its ropes — its entrance hall instead)
+      const roped = this.sim.roped && ctxF(ctx) === 0 ? q => this.sim.roped(ctxB(ctx), 0, q.x, q.z) : null;
+      for (const c of R.cells) { const q = cellCenter(g, c); if (roped && roped(q)) continue; const d = (q.x - L.x) ** 2 + (q.z - L.z) ** 2; if (d < bd) { bd = d; best = q; } }
       if (!best) return null;
       const w = toWorld(B, best.x, best.z);
       return { ctx, x: w.x, z: w.z, lx: best.x, lz: best.z };
@@ -588,6 +590,7 @@ export const COMPANION_MOVES = {
     if (!L || L.gone) return { ok: false, why: 'leader_gone' };
     if (a.ride || L.car) return { ok: false, why: 'riding' };
     if (dec !== undefined && dec !== null) return this.useDecorWith(a, o, L, { dec, use, minutes, now });
+    if (EVENT_USES.has(use) && !this.eventUse(a, b, f, use)) return { ok: false, why: 'not_now' };   // (an event's: a debate's benches while it is on)
     const B = this.W.buildings[b], e = B && !B.gone ? this.index.entry(b, f, id) : null;
     if (!e) return { ok: false, why: 'gone' };
     const ctx = ctxOf(b, f);

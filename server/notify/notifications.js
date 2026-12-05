@@ -11,7 +11,7 @@ const KEEP = 200;                       // notifications kept per account (the o
 const KEEP_READ_MS = 30 * 86400000;     // read ones, this long
 const MAX_FAILS = 5;                    // a subscription that fails this often in a row is dropped
 const MAX_DEVICES = 10;                 // browsers and phones per account
-const KINDS = new Set(['approval', 'note', 'chat', 'problem', 'system', 'phone', 'pc', 'update', 'place']);   // (update: a newer version of My Virtual World, server/updates.js; phone: an agent's phone — a text, a missed call, a draft: server/phone/; pc: work an agent did on its PC, server/pc/work.js; place: a review of, or a message about, a place of yours: server/places/)
+const KINDS = new Set(['approval', 'note', 'chat', 'problem', 'system', 'phone', 'pc', 'update', 'place', 'art', 'debate']);   // (debate: an invitation, a reminder, a result — server/debate/hall.js; art: a note left for an artist, server/art/art.js; update: a newer version of My Virtual World, server/updates.js; phone: an agent's phone — a text, a missed call, a draft: server/phone/; pc: work an agent did on its PC, server/pc/work.js; place: a review of, or a message about, a place of yours: server/places/)
 const VAPID = 'push.vapid';
 const clean = (s, n) => String(s ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
 
@@ -119,6 +119,10 @@ export class Notifications {
     if (link.agent) return `/?chat=${link.agent}${link.session ? `:${link.session}` : ''}`;
     if (link.update) return '/?update=1';   // (a newer version: Settings → About)
     // (a place of yours: its billboard's window, on its reviews or its messages)
+    // (a work of yours: its notes)
+    if (typeof link.art === 'string' && /^[0-9a-f]{16}$/.test(link.art)) return `/?art=${link.art}`;
+    // (a debate: its page at the hall)
+    if (typeof link.debate === 'string' && /^[0-9a-f]{16}$/.test(link.debate)) return `/?debate=${link.debate}`;
     if (Number.isInteger(link.place) && link.place >= 0) return `/?place=${link.place}${link.tab ? `&tab=${encodeURIComponent(link.tab)}` : ''}`;
     return '/';
   }

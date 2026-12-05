@@ -4,7 +4,7 @@
 // Details (entrances, awnings, roofs, balconies) share one merged mesh per chunk; signs use the shared text atlas.
 // The focused building is cut away above the focused floor (uFocusB / uCutY); occluders fade (uFade).
 import * as THREE from 'three';
-import { FLOOR_H, GROUND_Y, baseOf, floorAt } from '/shared/constants.js';
+import { FLOOR_H, GROUND_Y, baseOf, floorAt, bodyH } from '/shared/constants.js';
 import { footprint, bRot, toWorld, toLocal, square } from '/shared/geom.js';
 import { blockIJ, blockAt } from '/shared/city.js';
 import { commonUniforms, FRAG_PARS, WP_VERT, makeFurnMat, makeBDepthMat } from './mats.js';
@@ -14,19 +14,29 @@ import { QB, hsh } from './qb.js';
 import { MASK_COL } from './outline.js';
 import { GU } from './scene.js';
 
-export const STY = { glass: 0, brick: 1, concrete: 2, modern: 3, classic: 4, stucco: 5 };
+export const STY = { glass: 0, brick: 1, concrete: 2, modern: 3, classic: 4, stucco: 5, museum: 6 };
 const TYPE = { office: 0, hq: 0, apartment: 1, cafe: 2, restaurant: 2, shop: 2, gym: 2 };
 // per style: column width, window width, sill, head (metres within a storey)
-export const FACADE = [[1.5, 1.44, 0.14, 3.26], [2.8, 1.25, 0.95, 2.55], [3.0, 2.6, 0.95, 2.45], [3.2, 2.3, 0.6, 2.85], [2.6, 1.15, 0.9, 2.7], [3.0, 1.1, 1.0, 2.45]];
+export const FACADE = [[1.5, 1.44, 0.14, 3.26], [2.8, 1.25, 0.95, 2.55], [3.0, 2.6, 0.95, 2.45], [3.2, 2.3, 0.6, 2.85], [2.6, 1.15, 0.9, 2.7], [3.0, 1.1, 1.0, 2.45], [3.6, 0.45, 0.35, 3.25]];
+/** The window of column i of n on floor fl in style sty: [width, sill, head] (m), or null where the wall is blank. A
+ *  museum (an Art Center's, shared/world-modules.js): glass bays all along its street floor, then white stone with a tall
+ *  slit every third bay counted from the wall's middle (the same from either end; its walls are for the art inside). The
+ *  facade shader (FAC_COLOR) draws the same. */
+export const museumSlit = (i, n) => { const d = Math.abs(i - (n - 1) / 2) + (n % 2 ? 0 : 1.5), m = d % 3; return m < 0.25 || m > 2.75; };
+export function facadeOpening(sty, fl, i, n = 1) {
+  if (sty === 6) return fl === 0 ? [3.3, 0.2, 3.15] : museumSlit(i, n) ? [0.45, 0.35, 3.25] : null;
+  const F = FACADE[sty] || FACADE[3];
+  return [F[1], F[2], F[3]];
+}
 export function facadeCols(sty, W) { const cw = FACADE[sty][0], n = Math.max(1, Math.floor((W - 1) / cw)); return { n, cw, off: (W - n * cw) / 2 }; }
 const _inL = {};
 export const isStore = B => B.type === 'cafe' || B.type === 'restaurant' || B.type === 'shop' || B.type === 'gym' || !!B.mixed;
-export const buildingTop = B => GROUND_Y + baseOf(B) + B.floors * FLOOR_H;
+export const buildingTop = B => GROUND_Y + baseOf(B) + bodyH(B);
 // The street front, building-local heights. A store's awning stays below its sign; the sign over the entrance sits just
 // above the ground floor, unless the brick or classic top cornice (shellAt) would cross it on a one-storey building:
 // then it goes up onto the parapet, over the cornice.
 const AWNING_TOP = 2.9;
-const CORNICE = [0, 0.12, 0, 0, 0.24, 0];   // per style: how far the top cornice stands out (0: none)
+const CORNICE = [0, 0.12, 0, 0, 0.24, 0, 0];   // per style: how far the top cornice stands out (0: none)
 const streetSignY = (B, y0, h) => {
   const H = B.floors * FLOOR_H;
   return CORNICE[STY[B.style] ?? 3] && y0 + h + 0.06 > H - 0.5 && y0 - 0.06 < H - 0.12 ? H + 0.1 : y0;
@@ -80,9 +90,14 @@ if (kind == 1) {
   else if (sty == 2) { cw = 3.0; ww = 2.6; sill = 0.95; head = 2.45; }
   else if (sty == 3) { cw = 3.2; ww = 2.3; sill = 0.6; head = 2.85; }
   else if (sty == 4) { cw = 2.6; ww = 1.15; sill = 0.9; head = 2.7; }
+  else if (sty == 6) { cw = 3.6; ww = fl < 0.5 ? 3.3 : 0.45; sill = fl < 0.5 ? 0.2 : 0.35; head = fl < 0.5 ? 3.15 : 3.25; }   // (a museum: facadeOpening)
   float n = max(1.0, floor((W - 1.0) / cw)), off = (W - n * cw) * 0.5;
   float cu = (u - off) / cw, ci = floor(cu), cx = (fract(cu) - 0.5) * cw;
   bool inCols = ci >= 0.0 && ci < n;
+  if (sty == 6 && fl > 0.5) {   // (a museum's stone: a slit every third bay from the wall's middle — museumSlit)
+    float sd = mod(abs(ci - (n - 1.0) * 0.5) + (mod(n, 2.0) > 0.5 ? 0.0 : 1.5), 3.0);
+    if (sd > 0.25 && sd < 2.75) inCols = false;
+  }
   float aaD = 1.0 - smoothstep(0.006, 0.03, fw);
   // ---- wall surface per style
   vec3 wall = vWC;
@@ -106,6 +121,10 @@ if (kind == 1) {
     wall = vWC * (0.92 + 0.1 * h21(floor(pp) + vec2(row, vB)) + 0.05 * vnoise(vec2(u, y) * 2.0)) * (1.0 - 0.22 * j * aaD);
   } else if (sty == 5) {
     wall = vWC * (0.93 + 0.08 * vnoise(vec2(u, y) * 1.3) + 0.05 * vnoise(vec2(u, y) * 7.0) * aaD);
+  } else if (sty == 6) {   // limestone: large honed panels, hairline joints, a little veining
+    vec2 pp = vec2(u, y) / vec2(1.8, 0.85), pf = fract(pp);
+    float j = max(1.0 - smoothstep(0.0, 0.006 + fwy / 0.85, pf.y), 1.0 - smoothstep(0.0, 0.005 + fwu / 1.8, pf.x));
+    wall = vWC * (0.95 + 0.05 * h21(floor(pp) + vB) + 0.035 * vnoise(vec2(u * 0.6, y * 2.2))) * (1.0 - 0.12 * j * aaD);
   } else if (sty == 3) {
     vec2 pf = fract(vec2(u, y) / vec2(1.6, 3.4));
     float j = max(1.0 - smoothstep(0.0, 0.008 + fwy / 3.4, pf.y), 1.0 - smoothstep(0.0, 0.006 + fwu / 1.6, pf.x));
@@ -148,7 +167,7 @@ if (kind == 1) {
     inWin = mx * my;
     if (inWin > 0.0) {
       float e = min(ww * 0.5 - abs(cx), min(fy - sill, head - fy));
-      float fwid = sty == 0 ? 0.03 : 0.055;
+      float fwid = sty == 0 || sty == 6 ? 0.03 : 0.055;
       frameM = 1.0 - smoothstep(fwid - fw * 0.7, fwid + fw * 0.7, e);
       if (ww > 1.7) frameM = max(frameM, 1.0 - smoothstep(0.022 - fw * 0.7, 0.022 + fw * 0.7, abs(cx)));
       wid = h21(vec2(vB * 1.37 + vK * 5.1 + ci * 0.73, fl * 1.91 + 0.5));
@@ -291,7 +310,8 @@ if (fadeOut(vWP, vBi)) discard;`);
   buildChunk(k, list) {
     const q = new QB({ aB: 1, aK: 1, aS: 4, aF: 4, aDoor: 3, aWC: 3, aGC: 3, aTC: 3 });
     const f = new FB(), sq = new QB({ uv: 2, aB: 1 });
-    for (const idx of list) { const B = this.world.buildings[idx]; this.shell(q, B, idx); this.details(f, B, idx); this.signs(sq, f, B, idx); }
+    // (a hall with a shell of its own — a Debate Hall's: render/debate-hall.js — has none of these drawn here)
+    for (const idx of list) { const B = this.world.buildings[idx]; if (B.shell === 'custom') continue; this.shell(q, B, idx); this.details(f, B, idx); this.signs(sq, f, B, idx); }
     const out = [];
     const add = (geo, mat, cast, depth) => {
       if (!geo) return;
@@ -541,7 +561,7 @@ if (fadeOut(vWP, vBi)) discard;`);
     const inside = B => {
       if (!B || B.gone || B.type === 'park') return false;
       const y0 = GROUND_Y + baseOf(B);
-      if (p.y < y0 - 1 || p.y > y0 + B.floors * FLOOR_H + 1.1) return false;
+      if (p.y < y0 - 1 || p.y > y0 + bodyH(B) + 1.1) return false;
       const l = toLocal(B, p.x, p.z, _inL);
       return Math.abs(l.x) < B.w / 2 + m && Math.abs(l.z) < B.d / 2 + m;
     };

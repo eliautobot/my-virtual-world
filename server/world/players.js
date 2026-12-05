@@ -242,6 +242,7 @@ export class Players {
     const d = Math.hypot(x - p.x, z - p.z);
     if (d > RUN_SPEED * 1.35 * dt + 0.6) return 'too_fast';
     if (ctx < 0 && this.vehicles?.blockedMove(p, x, z)) return 'vehicle';
+    if (this.mayBe && !this.mayBe(p.id, x, z, ctx, using) && this.mayBe(p.id, p.x, p.z, p.ctx, using)) return 'roped';   // (a Debate Hall's chamber in session: in only to a seat — server/debate/hall.js playerMay)
     if (using) return null;   // seated: the body sits on the furniture, off the walkable grid
     if (!nav.ok(x, z, ctx, up)) return 'blocked';   // up > 0: on top of furniture or decorations (jumping, standable.js)
     if (ctx >= 0 && ctx === p.ctx && nav.wallCrossed(ctx, p.x, p.z, x, z)) return 'wall';
@@ -276,6 +277,13 @@ export class Players {
     if (took) try { this.onUse?.(p); } catch { /* the sim's own business */ }   // (sat down, or started playing: the sim gives that place to nobody else)
     p.seq = (m.seq | 0) & 65535; p.lastAt = now; p.ver++; p.dirty = true;
     this.stats.moves++;
+  }
+  /** The server puts a player somewhere (a Debate Hall's reception showing it to a seat, or back to its entrance hall):
+   *  its accepted state there, the browser told with pmoved (text: a word for the player, null for none). */
+  place(p, x, z, ctx, yaw = null, text = null, { tell = true } = {}) {
+    p.x = x; p.z = z; p.ctx = ctx; p.y = this.groundY(x, z, ctx); if (Number.isFinite(yaw)) p.yaw = yaw;
+    p.flags &= ~PF_USING; p.lastAt = this.now(); p.ver++; p.dirty = true;
+    if (tell) this.toAccount(p.id, { t: 'pmoved', x: p.x, y: p.y, z: p.z, ctx: p.ctx, yaw: p.yaw, seq: p.seq, placed: true, ...(text ? { text, ok: true } : {}) });
   }
   /** Play mode began or ended: the character walks, or waits where it is with an "observing" marker. */
   observe(ws, on) {

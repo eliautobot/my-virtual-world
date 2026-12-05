@@ -17,7 +17,9 @@ import { addressOf } from '../../shared/city.js';
 import { docksOf } from '../../shared/ferries.js';
 import { worldRoads, cityRoadSet } from '../../shared/city-roads.js';
 import { tangentAt } from '../../shared/roads.js';
-import { roadRoute, routePath } from '../../shared/car-route.js';
+import { roadRoute, routePath, withLegs } from '../../shared/car-route.js';
+import { arrivalOf, bayDrive, bayWalk, onGrounds, groundsToGate, withinGrounds } from '../../shared/module-arrival.js';
+import { moduleOfBuilding, modulesOf } from '../../shared/world-modules.js';
 import { stationY } from '../../shared/stations.js';
 
 export const SUBWAY_SPEED = 18;
@@ -37,6 +39,8 @@ export class Nav {
     this.reachCache = new Map();
     this.approachCache = new Map();
     this.stats = { searches: 0, failed: 0, detours: 0, straight: 0 };   // indoor path searches (read by tools/simhealth.mjs)
+    this.arrivals = new Map();   // module id → its arrival plan in the world (shared/module-arrival.js), kept while it stands still
+    this.lotUse = new Map();     // module id → [{ k (bay), t0, t1 }]: who has which bay of its car park when
     this.buildGraph();
     this.refreshAccess();
   }
@@ -171,6 +175,58 @@ export class Nav {
     for (let i = 0; i <= k; i++) { const u = i / k, px = x + (tx - x) * u, pz = z + (tz - z) * u; out.push({ x: px, z: pz, y: i === k ? W.Y[n] : this.groundY(px, pz) }); }
     return reverse ? out.reverse() : out;
   }
+  /**
+   * The points from access E to its footpath point (reverse: from it): along E's own way when it has one (a world
+   * module's building or grounds: its paths to its gate, shared/module-arrival.js), else straight; every ~4 m, on the
+   * ground.
+   */
+  accessPts(E, reverse = false) {
+    if (!E.via) return this.spurPts(E.x, E.z, E.node, reverse);
+    const W = this._walk.walk, out = [], way = [...E.via, W.point(E.node)];
+    for (let k = 0; k + 1 < way.length; k++) {
+      const a = way[k], b = way[k + 1], n = Math.max(1, Math.ceil(hyp(a.x, a.z, b.x, b.z) / 4));
+      for (let i = k ? 1 : 0; i <= n; i++) { const u = i / n, x = a.x + (b.x - a.x) * u, z = a.z + (b.z - a.z) * u; out.push({ x, z, y: k + 2 === way.length && i === n ? W.Y[E.node] : this.groundY(x, z) }); }
+    }
+    return reverse ? out.reverse() : out;
+  }
+  /** A world module's arrival plan in the world (shared/module-arrival.js), kept while it stands where it is. */
+  arrival(m) {
+    const key = `${m.x},${m.z},${m.rot},${m.y}`, c = this.arrivals.get(m.id);
+    if (c && c.key === key) return c.A;
+    const A = arrivalOf(m);
+    if (A) {   // each bay's walk to the door, measured (the nearest bays first when parking)
+      A.bayLen = A.bays.map((_, k) => { const w = bayWalk(A, k); let L = 0; for (let i = 1; i < w.length; i++) L += hyp(w[i].x, w[i].z, w[i - 1].x, w[i - 1].z); return L; });
+      A.walkAvg = A.bayLen.reduce((a, b) => a + b, 0) / Math.max(1, A.bayLen.length);
+    }
+    this.arrivals.set(m.id, { key, A });
+    return A;
+  }
+  /** An access by a world module's own way: from (x, z) along `via` (its points, (x, z) first) to its gate, then the
+   *  footpath beside its access road there. */
+  viaAccess(A, via, extra = {}) {
+    const W = this.walk(), g = A.gate, n = W ? (W.nearestNode(g.x, g.z, 120) >= 0 ? W.nearestNode(g.x, g.z, 120) : W.nearestNode(g.x, g.z, 400)) : -1;
+    let L = 0; for (let k = 1; k < via.length; k++) L += hyp(via[k].x, via[k].z, via[k - 1].x, via[k - 1].z);
+    const spur = L + (n >= 0 ? hyp(g.x, g.z, W.X[n], W.Z[n]) : 0);
+    return { x: via[0].x, z: via[0].z, walk: true, node: n, spur, via, mod: A, ...extra };
+  }
+  /**
+   * A free bay in module plan A's car park from time t0 to t1 (s), for resident `seed`: the free ones nearest the door
+   * first (a few of them, by the seed, so cars spread along the row), kept for it; else the one free soonest. −1 with
+   * no bays.
+   */
+  pickBay(A, t0, t1, seed = 0) {
+    if (!A.bays.length) return -1;
+    const id = A.m.id, list = (this.lotUse.get(id) || []).filter(u => u.t1 > t0 - 3600);
+    const busy = k => list.some(u => u.k === k && u.t0 < t1 && t0 < u.t1);
+    const order = A.bays.map((_, k) => k).sort((a, b) => A.bayLen[a] - A.bayLen[b]);
+    const free = order.filter(k => !busy(k));
+    let k;
+    if (free.length) k = free[Math.abs(seed | 0) % Math.min(4, free.length)];
+    else { let soon = Infinity; for (const u of list) if (u.t1 < soon) { soon = u.t1; k = u.k; } }
+    list.push({ k, t0, t1 });
+    this.lotUse.set(id, list);
+    return k;
+  }
   /** Cost (s) and, with pts, the points from city access A to city street-corner node n. */
   cityToNode(A, n, pts = false) {
     const N = this.N, P = this.P, ba = blockIndex(this.g, A.i, A.j);
@@ -201,13 +257,19 @@ export class Nav {
       if (wantPts) for (let i = 0; i <= k; i++) { const px = A.x + (B.x - A.x) * i / k, pz = A.z + (B.z - A.z) * i / k; pts.push({ x: px, z: pz, y: this.beyond(px, pz) ? this.groundY(px, pz) : undefined }); }
       return { cost: L / WALK_SPEED * 1.5 + 30, pts };
     };
+    // both on one world module's grounds (its building's door one of them): along its own paths, never out to its gate
+    // and back (shared/module-arrival.js)
+    if (A.mod && A.mod === B.mod) {
+      const pts = withinGrounds(A.mod, A, B); let L = 0; for (let k = 1; k < pts.length; k++) L += hyp(pts[k].x, pts[k].z, pts[k - 1].x, pts[k - 1].z);
+      return { cost: L / WALK_SPEED, pts: wantPts ? pts.map(p => ({ x: p.x, z: p.z, y: this.groundY(p.x, p.z) })) : null };
+    }
     if (!W || (A.walk && A.node < 0) || (B.walk && B.node < 0)) return straight();
     const fp = nodes => W.pts(nodes);
     if (A.walk && B.walk) {
       const c = A.spur / WALK_SPEED + W.cost(A.node, B.node) + B.spur / WALK_SPEED;
       if (!Number.isFinite(c)) return straight();
       const nodes = W.ferry.size || wantPts ? W.path(A.node, B.node) : null;
-      return { cost: c, ferry: W.takesFerry(nodes), pts: wantPts ? [...this.spurPts(A.x, A.z, A.node), ...fp(nodes).slice(1), ...this.spurPts(B.x, B.z, B.node, true).slice(1)] : null };
+      return { cost: c, ferry: W.takesFerry(nodes), pts: wantPts ? [...this.accessPts(A), ...fp(nodes).slice(1), ...this.accessPts(B, true).slice(1)] : null };
     }
     // one end in the city: through the best link at the city's edge
     const [C, I] = A.walk ? [B, A] : [A, B];
@@ -220,12 +282,12 @@ export class Nav {
     const nodes = W.ferry.size || wantPts ? W.path(link.node, I.node) : null, ferry = W.takesFerry(nodes);
     if (!wantPts) return { cost: best, ferry, pts: null };
     const city = this.cityToNode(C, link.city, true).pts;
-    if (!A.walk) return { cost: best, ferry, pts: [...city, ...fp(nodes), ...this.spurPts(I.x, I.z, I.node, true).slice(1)] };
+    if (!A.walk) return { cost: best, ferry, pts: [...city, ...fp(nodes), ...this.accessPts(I, true).slice(1)] };
     // From the island into the city: the same way backwards (a ferry on it is taken from the other side); a crosswalk
     // flag marks the segment ending at its point.
     const L = city.length, back = city.map((p, m) => ({ x: city[L - 1 - m].x, z: city[L - 1 - m].z }));
     for (let k = 1; k < L; k++) if (city[k].c) Object.assign(back[L - k], { c: 1, ix: city[k].ix, ba: city[k].bb, bb: city[k].ba });
-    return { cost: best, ferry, pts: [...this.spurPts(I.x, I.z, I.node), ...fp([...nodes].reverse()).slice(1), ...back] };
+    return { cost: best, ferry, pts: [...this.accessPts(I), ...fp([...nodes].reverse()).slice(1), ...back] };
   }
   /**
    * A drive between two access records where one or both are beyond the city: from the road nearest each (the
@@ -237,7 +299,8 @@ export class Nav {
     if (!W || (A.walk && A.node < 0) || (B.walk && B.node < 0)) return null;
     const r = this.walkRoute(A, B);
     if (!Number.isFinite(r.cost) || r.ferry) return null;   // across the water by ferry: on foot (cars don't board yet)
-    const end = E => (E.walk ? { ...W.point(E.node), d: E.spur } : { x: E.bx, y: GROUND_Y, z: E.bz, d: hyp(E.x, E.z, E.bx, E.bz) });
+    // (a world module's building: its car is in its car park — the walk to it, the drive out to its gate)
+    const end = E => (E.lot ? { x: E.lot.gate.x, y: this.groundY(E.lot.gate.x, E.lot.gate.z), z: E.lot.gate.z, d: E.lot.walkAvg ?? E.spur } : E.walk ? { ...W.point(E.node), d: E.spur } : { x: E.bx, y: GROUND_Y, z: E.bz, d: hyp(E.x, E.z, E.bx, E.bz) });
     const from = end(A), to = end(B), len = Math.max(0, r.cost * WALK_SPEED - from.d - to.d);
     const time = len / RIDE_SPEED + RIDE_EXTRA;
     return { cost: (from.d + to.d) / WALK_SPEED + time, time, from, to };
@@ -249,7 +312,7 @@ export class Nav {
    * junction plans and the island's (signals, stop signs, stop bars), kept while the roads stay as they are.
    * { pts, S, vmax, stops, len, plans } or null.
    */
-  carRoute(A, B) {
+  carRoute(A, B, { bayA = -1, bayB = -1 } = {}) {
     const W = this.world;
     if (!this._carNet || this._carNet.grid !== W.grid || this._carNet.roads !== W.roads || this._carNet.terrain !== W.terrain) {
       const net = worldRoads(W), plans = new Map();
@@ -260,12 +323,15 @@ export class Nav {
       this._carNet = { grid: W.grid, roads: W.roads, terrain: W.terrain, net, plans };
     }
     const C = this._carNet, Wk = this.walk();
-    const end = E => (E.walk ? (Wk && E.node >= 0 ? { x: Wk.X[E.node], z: Wk.Z[E.node] } : null) : { x: E.bx, z: E.bz });
-    const a = end(A), b = end(B);
+    // (a world module's building, its bay given: the road from its gate, and the way between the gate and the bay)
+    const lotA = A.lot && bayA >= 0, lotB = B.lot && bayB >= 0;
+    const end = (E, lot) => (lot ? { x: E.lot.gate.x, z: E.lot.gate.z } : E.walk ? (Wk && E.node >= 0 ? { x: Wk.X[E.node], z: Wk.Z[E.node] } : null) : { x: E.bx, z: E.bz });
+    const a = end(A, lotA), b = end(B, lotB);
     if (!a || !b) return null;
     try {
       const legs = roadRoute(C.net, a.x, a.z, b.x, b.z, { grid: this.g });
-      const path = legs && routePath(C.net, legs, { plans: C.plans, grid: this.g });
+      let path = legs && routePath(C.net, legs, { plans: C.plans, grid: this.g, kerbA: !lotA, kerbB: !lotB });
+      if (path && (lotA || lotB)) path = withLegs(path, lotA ? bayDrive(A.lot, bayA).reverse() : null, lotB ? bayDrive(B.lot, bayB) : null);
       return path ? { ...path, plans: C.plans } : null;
     } catch (e) { this.lastCarError = e.message; return null; }
   }
@@ -338,7 +404,12 @@ export class Nav {
   accessFor(b) {
     if (b.base !== undefined) {   // beyond the city: a path from the door to the nearest footpath
       const dp = doorPoints(b), o = toWorld(b, dp.outside.x, dp.outside.z), w = toWorld(b, dp.inside.x, dp.inside.z), s = toWorld(b, dp.sill.x, dp.sill.z);
-      return [this.walkAccess(o.x, o.z, { lx: dp.inside.x, lz: dp.inside.z, wx: w.x, wz: w.z, sx: s.x, sz: s.z, b: b.idx })];
+      const extra = { lx: dp.inside.x, lz: dp.inside.z, wx: w.x, wz: w.z, sx: s.x, sz: s.z, b: b.idx };
+      // a world module's building: by its front, along its own paths to its gate, and its car park (shared/module-
+      // arrival.js) — never straight over its grounds to the nearest road (through its walls)
+      const m = b.module ? moduleOfBuilding(this.world, b) : null, A = m && this.walk() ? this.arrival(m) : null;
+      if (A) { const foot = A.foot, via = [{ x: o.x, z: o.z }, ...(hyp(o.x, o.z, foot[0].x, foot[0].z) < 1.5 ? foot.slice(1) : foot)]; return [this.viaAccess(A, via, { ...extra, lot: A })]; }
+      return [this.walkAccess(o.x, o.z, extra)];
     }
     const g = this.g, { i, j } = blockIJ(g, b.block);
     const mk = (out, inn, side) => {
@@ -366,7 +437,11 @@ export class Nav {
   /** Outdoor pseudo-access for an arbitrary street-level point (interrupted agents, players). */
   accessAt(x, z) {
     const g = this.g;
-    if (g.empty || (this.beyond(x, z) && this.walk())) return this.walkAccess(x, z);
+    if (g.empty) return this.walkAccess(x, z);   // (no ways at all: the public edition's empty world)
+    if (this.beyond(x, z) && this.walk()) {
+      for (const m of modulesOf(this.world)) if (onGrounds(m, x, z)) { const A = this.arrival(m); if (A) return this.viaAccess(A, groundsToGate(A, x, z)); }   // (along its paths)
+      return this.walkAccess(x, z);
+    }
     const i = clamp(Math.floor((x - g.X[0]) / g.px), 0, g.nx - 1), j = clamp(Math.floor((z - g.Z[0]) / g.pz), 0, g.nz - 1);
     let side = 0, bd = Infinity, bp = null;
     for (let s = 0; s < 4; s++) {

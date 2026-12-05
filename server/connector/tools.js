@@ -246,6 +246,27 @@ export function checkArgs(schema, args) {
     if (p.type === 'string' && (typeof v !== 'string' || (p.maxLength && v.length > p.maxLength) || (p.enum && !p.enum.includes(v)))) return `${k}: ${p.enum ? `one of ${p.enum.join(', ')}` : `text up to ${p.maxLength} characters`}`;
     if (p.type === 'integer' && (!Number.isInteger(v) || (p.minimum !== undefined && v < p.minimum) || (p.maximum !== undefined && v > p.maximum))) return `${k}: a whole number${p.minimum !== undefined ? ` from ${p.minimum}` : ''}${p.maximum !== undefined ? ` to ${p.maximum}` : ''}`;
     if (p.type === 'boolean' && typeof v !== 'boolean') return `${k}: true or false`;
+    if (p.type === 'array') {   // a list: its length, and each item's type and length
+      if (!Array.isArray(v)) return `${k}: a list`;
+      if (p.maxItems && v.length > p.maxItems) return `${k}: at most ${p.maxItems} items`;
+      const it = p.items || {};
+      for (const [i, x] of v.entries()) {
+        if (it.type === 'string' && (typeof x !== 'string' || (it.maxLength && x.length > it.maxLength))) return `${k}[${i}]: text up to ${it.maxLength || '…'} characters`;
+        if (it.type === 'integer' && !Number.isInteger(x)) return `${k}[${i}]: a whole number`;
+      }
+    }
+    if (p.type === 'object') {   // a map ({ "<key>": value }): its size, and each value's type and length
+      if (!v || typeof v !== 'object' || Array.isArray(v)) return `${k}: an object`;
+      const e = Object.entries(v), ap = p.additionalProperties;
+      if (p.maxProperties && e.length > p.maxProperties) return `${k}: at most ${p.maxProperties} entries`;
+      if (ap && typeof ap === 'object') {
+        const types = [].concat(ap.type || []);
+        for (const [kk, vv] of e) {
+          const t = vv === null ? 'null' : Number.isInteger(vv) ? 'integer' : typeof vv;
+          if ((types.length && !types.includes(t) && !(t === 'integer' && types.includes('number'))) || (typeof vv === 'string' && ap.maxLength && vv.length > ap.maxLength)) return `${k}.${kk}: ${types.join(' or ')}${ap.maxLength ? ` (up to ${ap.maxLength} characters)` : ''}`;
+        }
+      }
+    }
   }
   return null;
 }

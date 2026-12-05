@@ -93,6 +93,20 @@ test('only administrators place an airport; it levels its land and keeps everyth
   w = await world(); assert.equal(w.worldModules.length, 1, 'redo brings it back');
   assert.ok(!w.buildings[m.terminal].gone, 'its terminal too');
   assert.equal((await edit(alice, [{ op: 'wmod.del', id: m.id }])).status, 403);
+  // its terminal is part of it: it moves, and keeps its floors, with the airport; demolishing it closes the whole airport
+  // in one edit (no airport left drawn without its building, none brought back at the next start), and one undo brings
+  // both back; its building never comes back alone
+  const T = m.terminal, B0 = w.buildings[T];
+  assert.equal((await edit(alice, [{ op: 'bld.del', b: T }])).status, 403, 'members do not demolish a module');
+  assert.match((await edit(owner, [{ op: 'bld.place', b: T, x: B0.x + 6, z: B0.z }])).json.error, /moves with/);
+  assert.match((await edit(owner, [{ op: 'bld.floors', b: T, floors: B0.floors + 1 }])).json.error, /its own floors/);
+  { const r = await edit(owner, [{ op: 'bld.del', b: T }]); assert.equal(r.status, 200, JSON.stringify(r.json)); assert.equal(r.json.results[0].module, m.id); }
+  w = await world(); assert.equal(w.worldModules.length, 0, 'demolishing its terminal closes the airport'); assert.ok(w.buildings[T].gone);
+  assert.equal((await owner.post('/api/undo', {})).status, 200);
+  w = await world(); assert.equal(w.worldModules.length, 1, 'one undo brings the airport back'); assert.ok(!w.buildings[T].gone, 'and its terminal');
+  assert.equal((await edit(owner, [{ op: 'wmod.del', id: m.id }])).status, 200);
+  assert.equal((await owner.post('/api/undo', {})).status, 200);
+  w = await world(); assert.equal(w.worldModules.length, 1); assert.ok(!w.buildings[T].gone, 'closing and undoing it: the same');
 });
 
 test('an airport and its access road go in together, or neither does', async () => {

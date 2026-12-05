@@ -109,22 +109,23 @@ export function editIndoorSign(app, { b, f, id }) {
   const open = B.type === 'park', T = INDOOR_SIGNS[it.t], Z = signLimits(it.t, open), sg = it.sg || { mode: 'private', cr: null }, styles = stylesOf(it.t), F0 = signFace(it);
   const st = { w: F0.w, h: F0.h, keep: false, v: it.v || styles[0].id, c: it.c || SIGN_ACCENT };
   const shapeNow = () => signShape({ t: it.t, fw: st.w, fh: st.h });
+  const art = !!T.art;   // (an art frame: its opening's size and its style; the work hangs from ui/art-panel.js)
   const D = dialog(T.label);
-  D.box.innerHTML = `<h3><span>🪧 ${esc(T.label)} · ${esc(B.name)}</span><button type="button" class="btn small" data-c="close" aria-label="Close">✕</button></h3>
+  D.box.innerHTML = `<h3><span>${art ? '🖼' : '🪧'} ${esc(T.label)} · ${esc(B.name)}</span><button type="button" class="btn small" data-c="close" aria-label="Close">✕</button></h3>
     ${sg.blocked ? `<p class="bad">Hidden by an administrator: ${esc(sg.blocked)}</p>` : ''}
     <div class="ab-sec"><b class="ab-h">Style</b><div class="is-styles">${styles.map(x => `<button type="button" class="is-style" data-v="${x.id}"><span class="is-thumb" data-style="${x.id}"></span><b>${esc(x.label)}${x.light ? ' 💡' : ''}</b><small>${esc(x.blurb)}</small></button>`).join('')}</div>
       <div class="is-light"><span class="dim">Light colour</span><span class="is-swatches">${SIGN_LIGHTS.map(c => `<span class="sw" data-col="${c}" style="background:${c}" title="${c}"></span>`).join('')}<input type="color" class="is-c"></span></div></div>
-    <div class="ab-sec"><b class="ab-h">Size of the sign</b>
+    <div class="ab-sec"><b class="ab-h">${art ? 'The room a work may take' : 'Size of the sign'}</b>
       <div class="is-dims"><label>Width <input type="number" class="input is-w" min="${Z.w[0]}" max="${Z.w[1]}" step="0.05"> m</label><span class="dim">×</span>
         <label>Height <input type="number" class="input is-h" min="${Z.h[0]}" max="${Z.h[1]}" step="0.05"> m</label>
         <label class="is-keep"><input type="checkbox"> Keep its shape</label></div>
       <div class="chips is-shapes">${SHAPES.map(([n, a, r]) => `<span class="chip" data-ar="${a}" title="${r}">${n} <small class="dim">${r}</small></span>`).join('')}</div>
-      <p class="hint">Only the sign's panel changes — any width and height, up to ${Z.w[1]} m wide (as the room allows) and ${Z.h[1]} m high${open ? ' here in the open' : ', nearly floor to ceiling'}; ${T.family === 'stand' ? 'its base and posts stay as they are and the panel grows upwards' : 'it grows round its centre'}. Or select it while furnishing and drag its handles.</p>
+      <p class="hint">${art ? 'The frame takes the shape of the work hung in it, as large as this allows: a portrait in a wide space is a tall frame as high as the space. ' : ''}Only the ${art ? 'opening' : 'sign\'s panel'} changes — any width and height, up to ${Z.w[1]} m wide (as the room allows) and ${Z.h[1]} m high${open ? ' here in the open' : ', nearly floor to ceiling'}; ${T.mount === 'stand' ? 'its base and posts stay as they are and the panel grows upwards' : 'it grows round its centre'}. Or select it while furnishing and drag its handles.</p>
       <p class="hint bad is-fit" role="alert"></p></div>
-    <div class="ab-sec is-dsec"><b class="ab-h">Design</b><div class="is-designer"></div></div>
+    ${art ? '' : '<div class="ab-sec is-dsec"><b class="ab-h">Design</b><div class="is-designer"></div></div>'}
     <div class="lib-btns"><button type="button" class="btn" data-c="close">Cancel</button><button type="button" class="btn primary" data-a="save">Save</button></div>`;
   const q = s2 => D.box.querySelector(s2);
-  const des = designer(q('.is-designer'), { cr: sg.cr, shapes: [shapeNow()], placeholder: B.name, captions: { [shapeNow()]: T.label } });
+  const des = art ? null : designer(q('.is-designer'), { cr: sg.cr, shapes: [shapeNow()], placeholder: B.name, captions: { [shapeNow()]: T.label } });
   let shown = shapeNow();
   const thumbs = async () => {
     const key = x => signGeoKey({ t: it.t, v: x, fw: st.w, fh: st.h }), urls = await signThumbs(styles.map(x => key(x.id)), st.c);
@@ -137,7 +138,7 @@ export function editIndoorSign(app, { b, f, id }) {
     q('.is-fit').textContent = why ? `⚠️ At this size: ${why}` : '';
     q('[data-a="save"]').disabled = !!why;
     const sh = shapeNow();
-    if (sh !== shown) { shown = sh; clearTimeout(D.ts); D.ts = setTimeout(() => des.setShapes([sh], { [sh]: T.label }), 150); }
+    if (des && sh !== shown) { shown = sh; clearTimeout(D.ts); D.ts = setTimeout(() => des.setShapes([sh], { [sh]: T.label }), 150); }
     clearTimeout(D.tt); D.tt = setTimeout(thumbs, 450);
   };
   const paint = (inputs = true) => {
@@ -179,6 +180,12 @@ export function editIndoorSign(app, { b, f, id }) {
     }
     const t = e.target.closest('[data-a],[data-v]'); if (!t) return;
     if (t.dataset.v) { st.v = t.dataset.v; paint(); return; }
+    if (t.dataset.a === 'save' && art) {
+      t.disabled = true;
+      const r = await send(app, [{ op: 'item.sign', b, f, id, fw: st.w, fh: st.h, v: st.v }], 'Frame saved.');
+      if (r) D.close(); else t.disabled = false;
+      return;
+    }
     if (t.dataset.a === 'save') {
       const cr = des.value();
       if (cr instanceof Error) { app.toast(cr.message, 'bad', 3000); return; }

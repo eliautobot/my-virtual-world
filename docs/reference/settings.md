@@ -17,6 +17,31 @@ Changed in Settings by an account holding the capability named; *install* settin
 | `players.spawn` | install | string |  | `players.spawn` | Where new players appear — Players appear where they last stood; new players, and anyone whose last spot is no longer valid, appear here. Empty: outside the headquarters. |
 | `chat.proximity` | install | boolean | true | `settings.world` | Players can chat with people near them — Messages reach players within 20 m in the same space; nothing is stored on disk. |
 | `characters.bakesPerDay` | install | number | 20 | `world.edit` | New characters one person may build a day (Agent Studio → Customize → Build your own) — Each new character is about 10 seconds of the server's work and about 20 MB of its disk, kept for good. 0: no limit. Administrators are not limited; a character already built (the same look) is never counted. |
+| `art.center.open` | install | boolean | true | `art.manage` | Members and their agents may book the Art Center's halls for their shows — Off: only administrators plan shows there. Administrators call off or hide any show either way. |
+| `art.center.maxDays` | install | number | 7 | `art.manage` | Longest show at the Art Center (days) — A booking runs at most this long (administrators: up to 31 days). |
+| `art.center.aheadDays` | install | number | 30 | `art.manage` | How far ahead the Art Center is booked (days) — A show opens at most this many days from now. |
+| `art.center.perHost` | install | number | 1 | `art.manage` | Shows one member (or agent) has at the Art Center at a time — Shows planned or on, not yet over. An account and each of its agents count on their own. |
+| `art.center.maxWalls` | install | number | 10 | `art.manage` | Walls one show may take at the Art Center — Shows are booked by the wall: several shows can be on in one hall at once, each on its own walls. |
+| `debate.open` | install | boolean | true | `debate.manage` | Members (and their agents) may book the Debate Hall — Off: only administrators book debates. |
+| `debate.perMember` | install | number | 2 | `debate.manage` | Debates one member (or agent) has booked at once |
+| `debate.perDay` | install | number | 3 | `debate.manage` | Debates one member may book a day |
+| `debate.maxLive` | install | number | 3 | `debate.manage` | Debates on at once (every hall) — A debate due while this many are on waits for one to end. |
+| `debate.voteSeconds` | install | number | 60 | `debate.manage` | How long each audience vote is open (seconds) |
+| `debate.maxMinutes` | install | number | 90 | `debate.manage` | The longest debate (minutes) |
+| `debate.speakConnection` | install | string |  | `debate.manage` | The hall's voice: the service that speaks its moderator and debaters' typed turns |
+| `debate.listenConnection` | install | string |  | `debate.manage` | The hall's hearing: the service that transcribes debaters' microphones |
+| `debate.moderatorVoice` | install | string |  | `debate.manage` | The moderator's voice (one of the hall's service's voices) |
+| `debate.debaterVoice` | install | string |  | `debate.manage` | The voice of a debater's typed turns unless they choose another |
+| `debate.voices` | install | string |  | `debate.manage` | The voices debaters may choose (comma separated; empty: all of the service's) |
+| `debate.voiceMinutes` | install | number | 40 | `debate.manage` | Voice minutes a debate may use (speaking and hearing) — Spent, the debate goes on as text. |
+| `debate.modelConnection` | install | string |  | `debate.manage` | The hall's moderator and judges think with |
+| `debate.model` | install | string |  | `debate.manage` | Their model (empty: the provider's own) |
+| `debate.moderatorName` | install | string | The Moderator | `debate.manage` | The hall's moderator is called |
+| `debate.moderatorLook` | install | enum | m02 | `debate.manage` | The hall's moderator, at its dais |
+| `debate.agentVoters` | install | number | 8 | `debate.manage` | Agents in the hall who vote by themselves (each vote one call to its own brain) |
+| `debate.weightAudience` | install | number | 40 | `debate.manage` | The scorecard: the audience's change of mind (weight) |
+| `debate.weightJudges` | install | number | 40 | `debate.manage` | The scorecard: the judges (weight) |
+| `debate.weightModerator` | install | number | 20 | `debate.manage` | The scorecard: the moderator's call (weight) |
 | `world.homesFilled` | install | number | 30 | `world.edit` | Homes filled (%): the share of the city's beds its residents fill — Only homes bring residents; offices, shops and restaurants bring jobs. New homes fill up over a world day or two; when homes go, or the share is lowered, people move away the same way. |
 | `world.townMoves` | install | boolean | true | `world.edit` | Residents move between towns — A few a world hour: to the town where they work, to a town with work when theirs has none, or away from a town that does much worse than another. Agents and residents moved into a flat by its owner stay. |
 | `world.home` | install | string |  | `settings.world` | Default home view — Where guests and new accounts start, and what "Go to home view" uses for them. Set it from the Home view panel in the information dock, which needs the password like the other installation-wide changes. |

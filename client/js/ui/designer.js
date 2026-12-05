@@ -47,7 +47,7 @@ const LONGEST = 2400;   // px: more than any sign shows (bestPx)
 /** The picture as the server keeps it: a PNG, JPEG, WebP or GIF of at most `max` bytes and LONGEST px. Any other picture
  *  the browser can open (an SVG logo, AVIF, BMP, a large photo) is drawn and saved again as WebP (its transparency kept),
  *  smaller until it fits. A GIF that already fits stays as it is (it may move). */
-export async function fitPicture(file, max = 2 * 1024 * 1024) {
+export async function fitPicture(file, max = 2 * 1024 * 1024, { longest = LONGEST, kept = KEPT } = {}) {   // (art: its own longest side and types — ui/art-panel.js)
   const type = String(file.type || '').toLowerCase(), svg = type === 'image/svg+xml' || /\.svg$/i.test(file.name || '');
   let img = null, w = 0, h = 0;
   const url = URL.createObjectURL(file);
@@ -57,16 +57,16 @@ export async function fitPicture(file, max = 2 * 1024 * 1024) {
     if (svg) {   // drawn sharp at the largest size; an SVG without a size takes its viewBox's shape
       const vb = new DOMParser().parseFromString(await file.text(), 'image/svg+xml').documentElement.getAttribute('viewBox')?.trim().split(/[\s,]+/).map(Number);
       const a = vb?.length === 4 && vb[2] > 0 && vb[3] > 0 ? vb[2] / vb[3] : w > 0 && h > 0 ? w / h : 1;
-      [w, h] = a >= 1 ? [LONGEST, LONGEST / a] : [LONGEST * a, LONGEST];
+      [w, h] = a >= 1 ? [longest, longest / a] : [longest * a, longest];
     }
   } catch { img = null; } finally { URL.revokeObjectURL(url); }
   if (!img || !(w > 0 && h > 0)) {
-    if (KEPT.has(type) && file.size <= max) return file;
+    if (kept.has(type) && file.size <= max) return file;
     throw new Error('This picture can\'t be opened here. Save it as a PNG or JPEG and try again.');
   }
-  if (KEPT.has(type) && file.size <= max && Math.max(w, h) <= LONGEST) return file;
-  if (type === 'image/gif' && file.size <= max) return file;
-  let k = Math.min(1, LONGEST / Math.max(w, h));
+  if (kept.has(type) && file.size <= max && Math.max(w, h) <= longest) return file;
+  if (type === 'image/gif' && kept.has(type) && file.size <= max) return file;
+  let k = Math.min(1, longest / Math.max(w, h));
   for (let q = 0.92, n = 0; n < 8; n++) {
     const c = document.createElement('canvas');
     c.width = Math.max(1, Math.round(w * k)); c.height = Math.max(1, Math.round(h * k));

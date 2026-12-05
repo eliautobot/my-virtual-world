@@ -144,7 +144,7 @@ function armIn(P, id, s, dir) { return P ? P.arms.findIndex(A => A.id === id && 
  * { pts: [x, z, …] (m, 0.1), S: [arc length per point], vmax: [m/s per point], stops: [{ s, kind: 'signal'|'sign',
  * key, arm, turn, city? }], len } or null.
  */
-export function routePath(net, legs, { plans = new Map(), grid = null } = {}) {
+export function routePath(net, legs, { plans = new Map(), grid = null, kerbA = true, kerbB = true } = {}) {
   if (!legs?.length) return null;
   const g = graphOf(net, grid), P = [], vmax = [], stops = [];
   const laneOff = id => { const L = net.profiles[net.get(id).profile].lanes; return (L.at(-1)?.offset ?? 0) * UM; };
@@ -209,7 +209,8 @@ export function routePath(net, legs, { plans = new Map(), grid = null } = {}) {
   // at the kerb where it sets off and arrives (a city street's parking lane, a country road's shoulder): pulled over
   // there, pulling out to its lane and in again over PULL_IN m
   const kerb = id => { if (!id) return 0; const Pr = net.profiles[net.get(id).profile]; return Math.max(0, Pr.carriageHalf * UM - 1.1 - laneOff(id)); };
-  const first = legs.find(e => !e.link)?.id, last = [...legs].reverse().find(e => !e.link)?.id, kA = kerb(first), kB = kerb(last);
+  // (an end at a world module's gate is not pulled over: it turns in through the gate, or came out of it)
+  const first = legs.find(e => !e.link)?.id, last = [...legs].reverse().find(e => !e.link)?.id, kA = kerbA ? kerb(first) : 0, kB = kerbB ? kerb(last) : 0;
   const L0 = [0]; for (let k = 1; k < P.length; k++) L0.push(L0[k - 1] + Math.hypot(P[k][0] - P[k - 1][0], P[k][1] - P[k - 1][1]));
   const total = L0.at(-1), ease = d => { const u = Math.max(0, 1 - d / PULL_IN); return u * u * (3 - 2 * u); };
   if (kA || kB) {
@@ -225,6 +226,28 @@ export function routePath(net, legs, { plans = new Map(), grid = null } = {}) {
   for (let k = 0; k < P.length; k++) { pts.push(Math.round(P[k][0] * 10) / 10, Math.round(P[k][1] * 10) / 10); if (k) S.push(S[k - 1] + Math.hypot(P[k][0] - P[k - 1][0], P[k][1] - P[k - 1][1])); }
   for (const st of stops) st.s = S[Math.min(st.s, S.length - 1)];
   return { pts, S, vmax, stops, len: S.at(-1) };
+}
+
+/** How fast a car goes on a world module's own drive and in its car park (m/s). */
+export const LOT_SPEED = 4.5;
+/**
+ * A drive's path (routePath) with a leg of its own before and after it — out of a car park's bay to the gate where its
+ * road begins, and in from the gate where the road ends to a bay (shared/module-arrival.js bayDrive) — at LOT_SPEED.
+ * head / tail: [{ x, z }] or null; a point within 3 m of where the road's path starts or ends is left out (the lane's
+ * own). The same shape as routePath's.
+ */
+export function withLegs(path, head = null, tail = null) {
+  if (!path || (!head?.length && !tail?.length)) return path;
+  const P = [], V = [], src = path.pts, n = src.length / 2;
+  const add = (x, z, v) => { const l = P.at(-1); if (l && Math.hypot(x - l[0], z - l[1]) < 0.3) { V[V.length - 1] = Math.min(V.at(-1), v); return; } P.push([x, z]); V.push(v); };
+  const x0 = src[0], z0 = src[1], xe = src[2 * n - 2], ze = src[2 * n - 1];
+  if (head?.length) { const h = Math.hypot(head.at(-1).x - x0, head.at(-1).z - z0) < 3 ? head.slice(0, -1) : head; for (const p of h) add(p.x, p.z, LOT_SPEED); }
+  const shift = P.length ? (() => { let L = 0; for (let k = 1; k < P.length; k++) L += Math.hypot(P[k][0] - P[k - 1][0], P[k][1] - P[k - 1][1]); return L + Math.hypot(x0 - P.at(-1)[0], z0 - P.at(-1)[1]); })() : 0;
+  for (let k = 0; k < n; k++) add(src[2 * k], src[2 * k + 1], k === 0 && head?.length ? Math.min(path.vmax[0], LOT_SPEED + 2) : path.vmax[k]);
+  if (tail?.length) { const t = Math.hypot(tail[0].x - xe, tail[0].z - ze) < 3 ? tail.slice(1) : tail; V[V.length - 1] = Math.min(V.at(-1), LOT_SPEED + 2); for (const p of t) add(p.x, p.z, LOT_SPEED); }
+  const pts = [], S = [0];
+  for (let k = 0; k < P.length; k++) { pts.push(Math.round(P[k][0] * 10) / 10, Math.round(P[k][1] * 10) / 10); if (k) S.push(S[k - 1] + Math.hypot(P[k][0] - P[k - 1][0], P[k][1] - P[k - 1][1])); }
+  return { pts, S, vmax: V, stops: path.stops.map(st => ({ ...st, s: st.s + shift })), len: S.at(-1) };
 }
 
 /** The light a stop shows at time t: 0 red, 1 amber, 2 green, 3 left arrow. */

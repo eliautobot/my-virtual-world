@@ -23,7 +23,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const readJson = f => JSON.parse(fs.readFileSync(path.join(ROOT, f), 'utf8'));
 // MVW's pieces and the Amazon furniture library as they were before the goods (7,842 types, in this order), and MVW's
 // pieces added since (each after the pieces before it, in this order: shared/catalog.js)
-const PREFIX_SHA1 = 'e3141517c4c670719b830b25eb3674e0a5f098d2', PREFIX_N = 7842, ADDED = ['cubicle'];
+const PREFIX_SHA1 = 'e3141517c4c670719b830b25eb3674e0a5f098d2', PREFIX_N = 7842, ADDED = ['cubicle', 'art_frame', 'art_frame_grand', 'art_easel', 'gallery_bench', 'art_reception', 'show_board', 'debate_bench', 'debate_bench_r1', 'debate_bench_r2', 'debate_bench_r3', 'debate_bench_r4', 'debate_lectern', 'debate_dais', 'debate_screen', 'chandelier', 'debate_desk', 'debate_reception', 'debate_board', 'debate_cabinet', 'debate_chesterfield', 'debate_wingchair', 'debate_table', 'debate_lamp', 'debate_rug'];
 
 test('the goods are appended: earlier types, their order and ids unchanged', () => {
   const first = TYPE_LIST.findIndex(t => CATALOG[t].goods);

@@ -43,6 +43,22 @@ module's `verify()` works the score out on the server: ring passes, order, speed
 **A world module** is `{ id, kind, name, x, z, rot, y }` in `world.worldModules`, edited with the `wmod.add`, `wmod.set`
 and `wmod.del` ops.
 - **Rights and undo:** administrators only (lot rights refuse any op they don't name), and every edit can be undone.
+- **Its own building** (an airport's terminal, a dock's store, a hall's shell; `moduleOfBuilding`) is part of it. The
+  building tools hand it to the module: *Move* moves the module (`bld.place` on it is refused), its floors are its own
+  (`bld.floors` refused), and *Demolish* (`bld.del`) closes the whole module in one edit, as `wmod.del` does — one undo
+  brings both back, and the building never comes back on its own. The module's own access road isn't in its way when it
+  comes back.
+- **Coming and going** (`shared/module-arrival.js`): every kind with a building has an arrival plan, in its frame. It
+  sets out the gate where its access road meets it, the drive to its car park's aisle, the bays opening on to that aisle,
+  and the walk from the door out to the aisle (through a marked walkway where a row of bays lies between).
+  - Its building's access (`server/sim/nav.js accessFor`) goes out of the door, along that walk, and on to the footpath
+    beside its access road at the gate. It never runs straight over its grounds to whatever road is nearest, which
+    could be the one behind it, through its walls.
+  - A resident driving there comes in by the gate and along the drive. It parks in a free bay (`nav.pickBay`: no two
+    cars in one bay at a time), gets out there and walks up to the door. Leaving, its car waits in a bay.
+  - Anyone on its grounds (its benches, its fountain, beside their car) goes along its paths too, to the door or out
+    by the gate, never out to the gate and back.
+  - Renderers draw the walkways (`arrivalSpec(kind).walkways`). Tests: `tests/module-arrival.test.mjs`.
 - **Live updates:** every change goes to all browsers as a `{k:'wmods'}` patch.
 - **Where it may go:**
   - beyond the city, on dry and fairly flat land;

@@ -109,6 +109,7 @@ export function init(a) {
     if (networked()) app.net.send({ t: 'plook', app: look.app });   // saved with the account (I14.12)
   };
   P.warp = warp;
+  P.sitAt = sitAt;
   P.drivingInput = () => {
     const el = document.activeElement, blocked = app.custOpen || busy || ['INPUT','TEXTAREA','SELECT'].includes(el?.tagName) || el?.isContentEditable;
     if (blocked) return { throttle: 0, steer: 0, brake: 1, handbrake: false };
@@ -186,7 +187,8 @@ function networked() { return !!(auth.account && app.remote && app.remote.me && 
 /** The server refused a move (or an edit moved the player): take its position. */
 function correct(m, notice) {
   if (app.remote && app.remote.me) Object.assign(app.remote.me, { x: m.x, y: m.y, z: m.z, ctx: m.ctx });
-  if (notice) app.toast(m.text || 'You were moved to a free spot', m.home ? 'good' : 'bad', 4500);
+  if (notice && !(m.placed && !m.text)) app.toast(m.text || 'You were moved to a free spot', m.home || m.ok ? 'good' : 'bad', 4500);
+  if (m.placed && E.fade) { E.fade.classList.add('on'); setTimeout(() => E.fade.classList.remove('on'), 380); }   // (shown somewhere: a blink, not a jump)
   if (homeT) { clearTimeout(homeT); homeT = 0; setTimeout(() => { E.fade.classList.remove('on'); busy = false; }, 200); }
   if (!P.active) return;
   P.x = m.x; P.z = m.z; P.ctx = m.ctx; P.y = groundY(); P.vx = P.vz = 0; P.tween = null; P.air = false; P.vy = 0;
@@ -303,6 +305,7 @@ function inBlocked(B, f, x, z) {
   const door = f === 0 && B.door && Math.abs(l.x - B.door.x) < B.door.w / 2 - R && l.z > ib.z1 - 1.0 && l.z < B.d / 2 + 1.2;
   if (door) return false;
   if (l.x < ib.x0 + R || l.x > ib.x1 - R || l.z < ib.z0 + R || l.z > ib.z1 - R) return true;
+  if (f === 0 && B.debate && app.debate?.roped?.(P.ctx >> 6, l.x, l.z)) return true;   // (a Debate Hall's chamber in session: the house's — render/debate-room.js)
   const units = S.world.levels[B.lv[f]]?.units;   // a locked flat's doorway is shut to a player who isn't one of its people
   if (units) for (let u = 0; u < units.length; u++) { const d = units[u].door; if (d && Math.abs(l.x - d[0]) < 0.6 && Math.abs(l.z - d[1]) < 0.4 + R && !mayEnter(B, f, u, -1)) return true; }
   const gr = gridFor(B, f);
@@ -909,6 +912,19 @@ function decorNear(x, z) {
   }
   return out;
 }
+/** Sits the player down at seat k of piece e (an entry of the floor: { t, x, z, yaw, y }) from its way in — a seat it was
+ *  shown to (a Debate Hall's reception: render/debate-room.js); the server has already put it there. */
+function sitAt(e, k) {
+  const sl = CATALOG[e.t]?.slots?.[k]; if (!sl || !P.active) return false;
+  const c = Math.cos(e.yaw), s = Math.sin(e.yaw);
+  const sx = e.x + sl.x * c + sl.z * s, sz = e.z - sl.x * s + sl.z * c;
+  const al = sl.ax ?? sl.x, bl = sl.az ?? sl.z, ax = e.x + al * c + bl * s, az = e.z - al * s + bl * c;
+  if (E.fade) { E.fade.classList.add('on'); setTimeout(() => E.fade.classList.remove('on'), 380); }
+  P.x = ax; P.z = az; P.vx = P.vz = 0; P.tween = null; P.air = false; P.vy = 0; P.y = groundY(); P.state = 'walk'; P.slot = null;
+  useSlot({ k: 'slot', e, sl, sx, sz, ax, az });
+  NET.last = '';
+  return true;
+}
 function useSlot(t) {
   const sl = t.sl, now = nowS();
   P.slot = { x: P.x, z: P.z, ax: t.ax, az: t.az, outY: P.ctx < 0 ? P.y : null, use: sl.use || '' };   // (outY: where it stood up from, outdoors)
@@ -920,6 +936,7 @@ function useSlot(t) {
 }
 function standUp() {
   if (P.state !== 'use') return;
+  if (app.debate?.leaveSeat?.(P)) return;   // (a seat in a Debate Hall's house while it is on: back to its entrance hall — the server shows it there)
   const s = P.slot;
   P.state = 'walk'; P.slot = null;
   let x1 = P.x, z1 = P.z;

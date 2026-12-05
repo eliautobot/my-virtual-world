@@ -59,6 +59,8 @@ export const NATIVE_SUB = {
   Outdoor: { Seating: 'bench picnic_table', Trees: 'tree tree_pine bush', Garden: 'flowers fountain' },
   Marketing: { Billboards: 'billboard billboard_oh billboard_xl billboard_xl_oh', Signs: 'street_sign' },
   Signs: { Stands: 'sign_stand sign_stand_wide', Wall: 'sign_wall sign_wall_tall' },
+  Art: { Frames: 'art_frame art_frame_grand', Easels: 'art_easel', Seating: 'gallery_bench', Reception: 'art_reception show_board' },
+  Debate: { Seating: 'debate_bench debate_bench_r1 debate_bench_r2 debate_bench_r3 debate_bench_r4', Furniture: 'debate_lectern debate_dais debate_desk debate_reception debate_cabinet', Lounge: 'debate_chesterfield debate_wingchair debate_table debate_lamp debate_rug', Screens: 'debate_screen debate_board', Lighting: 'chandelier' },
   Club: { Stage: 'dj_stage go_go_podium speaker_stack light_tower', Dance: 'dance_ring dance_ring_s', Bars: 'club_bar party_table', VIP: 'vip_booth velvet_rope',
     Neon: 'laser_bar led_wall neon_palm neon_vip', Plants: 'royal_palm' },
   Studio: { Desks: 'broadcast_desk studio_dj guest_table', Gear: 'gear_rack studio_monitors record_crate', Walls: 'vinyl_wall acoustic_wall on_air_sign studio_clock' },

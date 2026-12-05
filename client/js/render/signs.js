@@ -196,7 +196,7 @@ function buildIndoor() {
   const I = app.inter; if (!I) return;
   indoorRef = [I.foc.entries, I.park.entries];
   for (const e of [...I.foc.entries, ...I.park.entries]) {
-    if (!isIndoorSign(e.t)) continue;
+    if (!isIndoorSign(e.t) || INDOOR_SIGNS[e.t].art) continue;   // (an art frame shows a work: render/art-frames.js)
     const B = bld(e.b); if (!B) continue;
     const D = INDOOR_SIGNS[e.t], sg = e.it.sg || {}, g = new THREE.Group();
     g.position.set(e.x, e.y, e.z); g.rotation.y = e.yaw; group.add(g);
@@ -280,7 +280,7 @@ function visit(s) {
 function onClick(e) {
   if (!signs.length) return false;
   if (app.hooks.hover.some(fn => { try { return fn({ x: e.clientX, y: e.clientY }); } catch { return false; } })) return false;   // a tool is in use
-  if (S.mode !== 'play' && (app.docks?.isOpen?.('l:outside') || app.docks?.isOpen?.('l:marketing'))) return false;   // decorating: the tools select it
+  const decorating = S.mode !== 'play' && (app.docks?.isOpen?.('l:outside') || app.docks?.isOpen?.('l:marketing'));
   if (S.mode === 'furnish') return false;   // furnishing: the sign is selected to edit it
   rc.ray.copy(app.cam.rayAt(e.clientX, e.clientY)); rc.far = 900; rc.camera = app.stage.camera;
   // (the stars over a billboard: its reviews)
@@ -291,6 +291,11 @@ function onClick(e) {
   const bh = app.blds?.pick?.(rc.ray, S.focus?.b, app.inter?.cutY);
   const s = signs.find(x => x.faces.includes(hit.object));
   if (!s || (s.kind !== 'roof' && bh && bh.d < hit.distance - 0.5)) return false;   // a building stands in front of it
+  // Decorating (the Outside spaces or Marketing section unfolded — kept so while its drawer is closed, as on a phone while
+  // placing): the tools select the street's billboards and signs, which are decorations. A building's own billboard, a
+  // station's panel and a sign inside are never theirs, so they open as ever (2026-12-03, the product owner: "if I touch
+  // on a billboard it selects the building on the live site" — the Marketing section left unfolded in his saved docks).
+  if (decorating && s.kind === 'asset') return false;
   openSign(s);
   return true;
 }

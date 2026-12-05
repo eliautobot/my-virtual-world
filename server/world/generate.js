@@ -9,7 +9,7 @@ import { WALL_T, WALK_BAND, SIDEWALK } from '../../shared/constants.js';
 import { footprint, rectsOverlap, toWorld, itemToLocal } from '../../shared/geom.js';
 import { buildGrid, flood, cellOf, nearestFree } from '../../shared/navgrid.js';
 import { levelEntries, doorPoints } from '../../shared/building.js';
-import { buildLevel, coreFor } from './layouts.js';
+import { buildLevel, coreFor, ART_LOBBY_V } from './layouts.js';
 import * as N from '../../shared/names.js';
 
 export const STYLES = ['glass', 'brick', 'concrete', 'modern', 'classic', 'stucco'];
@@ -200,6 +200,14 @@ export function makeBuilding(idx, s, rng, uniqueName) {
       if (s.module && s.radio) {   // MVW Radio's studio (a Radio Station world module: shared/world-modules.js terminalSpec): charcoal and glass, a red sign
         b.name = s.name || 'MVW Radio'; b.sign = s.sign || 'MVW RADIO'; b.module = s.module; b.radio = true; b.style = 'glass';
         b.colors = { wall: '#2b2f36', trim: '#16181c', glass: '#2c4a63', roof: '#3a3f46', accent: '#e23b3b' }; b.roofKind = 'hvac';
+      } else if (s.module && s.artcenter) {   // an Art Center's museum (shared/world-modules.js terminalSpec): white stone, a bronze accent
+        b.name = s.name || 'Art Center'; b.sign = s.sign || 'ART CENTER'; b.module = s.module; b.artcenter = true; b.style = 'museum';
+        b.colors = { wall: '#ece8df', trim: '#cdc6b8', glass: '#7d9fb2', roof: '#d8d3c9', accent: '#a5793a' }; b.roofKind = 'none';
+      } else if (s.module && s.debate) {   // a Debate Hall's chamber (shared/world-modules.js terminalSpec): one tall floor, its shell the module's own
+        b.name = s.name || 'Debate Hall'; b.sign = s.sign || 'DEBATE HALL'; b.module = s.module; b.debate = true; b.style = 'classic';
+        b.shell = 'custom'; b.hallH = s.hallH; b.top = s.top;
+        b.colors = { wall: '#8a4b3a', trim: '#d9cfbb', glass: '#3d4c66', roof: '#4a5058', accent: '#7a1f2b' }; b.roofKind = 'none';
+        b.door = { x: 0, w: 3.2 };
       } else b.name = uniqueName(N.TOWER_PREFIX, 'tower', 'Tower') + ' ' + rng.pick(N.TOWER_WORDS);
       break;
     case 'apartment': b.name = rng.pick(N.TOWER_PREFIX) + ' ' + rng.pick(N.APT_WORDS); break;
@@ -224,7 +232,7 @@ export function makeBuilding(idx, s, rng, uniqueName) {
     b.roofKind = b.type === 'park' ? 'none' : tall && b.style === 'glass' && rng.chance(0.4) ? 'helipad'
       : b.style === 'brick' && b.floors >= 5 && rng.chance(0.5) ? 'water_tower' : rng.chance(0.2) ? 'garden' : 'hvac';
   }
-  if (b.type !== 'park') b.door = { x: 0, w: b.type === 'apartment' && !b.mixed ? 1.8 : b.type === 'terminal' ? 6 : 2.4 };
+  if (b.type !== 'park' && !b.door) b.door = { x: 0, w: b.type === 'apartment' && !b.mixed ? 1.8 : b.type === 'terminal' ? 6 : 2.4 };
   b.core = coreFor(b);
   b.lv = [];
   return b;
@@ -320,6 +328,27 @@ const sortKeys = v => (Array.isArray(v) ? v.map(sortKeys)
   : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map(k => [k, sortKeys(v[k])])) : v);
 const layoutKey = L => JSON.stringify(sortKeys({ name: L.name ?? null, items: L.items || [], walls: L.walls || [], zones: L.zones || [], venue: L.venue ?? null, units: L.units ?? null }));
 /**
+ * Art Centers from before their lobby, or its latest layout (2026-12-03: shows are booked at the reception —
+ * server/world/layouts.js artLobby, ART_LOBBY_V): a museum's street floor not furnished by hand laid out again (its walls
+ * behind the lobby; its frames new — shows hung there hang again). Its halls above are as they were. Returns how many.
+ */
+export function artLobbies(world) {
+  let n = 0;
+  for (const b of world.buildings || []) {
+    if (!b || b.gone || !b.artcenter || !Array.isArray(b.lv) || !b.lv.length) continue;
+    const L0 = world.levels[b.lv[0]];
+    if (!L0 || L0.mode === 'custom' || (b.lobbyV || 0) >= ART_LOBBY_V) continue;
+    const v = validate(b, buildLevel(b, 0, new RNG(`${b.seed}:floor:0`), { theme: 'gallery' }), 0);
+    if (!v.items.some(it => it.t === 'art_reception')) continue;   // (a museum too small for a lobby)
+    v.theme = 'gallery'; v.name = L0.name || 'Grand Hall'; v.b = b.idx; v.ground = 1; v.auto = 1;
+    let id = 1; for (const it of v.items) it.id = id++;
+    v.nid = id;
+    world.levels[b.lv[0]] = v; b.lobbyV = ART_LOBBY_V;
+    n++;
+  }
+  return n;
+}
+/**
  * Floor modes for a world from before they were recorded (procedural floor layouts, 2026-10-04): a floor whose layout is
  * exactly what its building's seed generates at its size is 'auto' (a resize generates it again); any other was changed
  * by hand and is marked 'custom' (kept as it is). Runs once per world (world.levelModes); returns how many it marked.
@@ -350,6 +379,21 @@ export function generateLevels(world, b, rng) {
   const fr = k => new RNG(`${b.seed}:floor:${k}`);
   b.lv = [];
   if (b.type === 'park') { const r = fr(0); b.lv = [addLevel(world, b, validate(b, buildLevel(b, 0, r, { dance: r.chance(0.3) }), 0), true)]; return; }
+  if (b.debate) {   // a Debate Hall's chamber: its one floor (docs/features/debate.md)
+    const v = validate(b, buildLevel(b, 0, fr(0), { theme: 'debate' }), 0);
+    v.name = 'Debating Chamber';
+    b.lv[0] = addLevel(world, b, v, true);
+    return;
+  }
+  if (b.artcenter) {   // an Art Center's halls: every floor an Art Gallery of its own (docs/features/art.md)
+    for (let f = 0; f < b.floors; f++) {
+      const v = validate(b, buildLevel(b, f, fr(f), { theme: 'gallery' }), f);
+      v.theme = 'gallery'; v.name = f === 0 ? 'Grand Hall' : `Gallery ${f + 1}`;
+      b.lv[f] = addLevel(world, b, v, f === 0);
+    }
+    b.lobbyV = ART_LOBBY_V;   // (its lobby's layout: server/world/generate.js artLobbies)
+    return;
+  }
   b.lv[0] = addLevel(world, b, validate(b, buildLevel(b, 0, fr(0)), 0), true);
   if (b.floors <= 1) return;
   if (b.type === 'hq') {

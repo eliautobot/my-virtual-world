@@ -13,6 +13,8 @@ import { MODELS, PARKED } from './aircraft-models.js';
 import { controlTower } from './airport-structures.js';
 import { SURFACES, BENDS, FILLETS, LANDSIDE, STRUCTURES, STANDS, HELIPAD_R, RUNWAY, toWorldAt } from '/shared/airport-layout.js';
 import { modulesOf, aircraftStands } from '/shared/world-modules.js';
+import { arrivalSpec } from '/shared/module-arrival.js';
+import { setLampHeads } from './lamp-light.js';
 
 const FAR = 9000;   // m: airports farther than this are not drawn
 const SURF = { runway: '#3b3f45', taxiway: '#4a4e55', apron: '#8e9196', parking: '#55595f', road: '#45494f', grass: null };
@@ -153,6 +155,8 @@ function arcStrip(f, cs, cf, r, a0, a1, w, y0, y1) {
   const n = Math.max(4, Math.ceil(Math.abs(a1 - a0) * r / 1.5)), A = arcPts(cs, cf, r - w / 2, a0, a1, n), B = arcPts(cs, cf, r + w / 2, a0, a1, n);
   for (let k = 0; k < n; k++) f.quad([[A[k][0], y1, A[k][1]], [B[k][0], y1, B[k][1]], [B[k + 1][0], y1, B[k + 1][1]], [A[k + 1][0], y1, A[k + 1][1]]], [0, 1, 0]);
 }
+/** The car park's lamp posts (each with two heads, either side of it): [s, f]. */
+function carParkLamps() { const L = LANDSIDE, [e0, e1] = L.entry, out = []; for (let z = L.f0 + 9; z < L.f1 - 4; z += 22) if (!(z > e0 - 4 && z < e1 + 4)) out.push([L.rows[1][1] + 0.65, z]); return out; }
 /** The landside (2026-10-14, the product owner: the old canopy, its columns and kerb gone; "a new outside roof with columns and a new
  *  floor that look better, connect to the terminal and extend end to end of the building"; the car park tied into it):
  *  the forecourt along the terminal's whole front in pale stone, a tactile strip and a granite kerb; the drop-off lane;
@@ -192,16 +196,17 @@ function landside(f, G, P0, P1, M1) {
   for (const [a, b] of [[fa, e0 - 1.5], [e1 + 1.5, fb]]) { f.col('#3f6630'); f.box(L.parkEnd + 0.6, G, a, L.parkEnd + 1.7, G + 0.85, b); }
   let k = 0;
   for (let z = fa + 6; z < fb - 2; z += 13) if (z < e0 - 9 || z > e1 + 4) { const s = L.parkEnd + 5.5 + (k++ % 2) * 2.5; f.col('#6b4f36'); f.cyl(s, z, 0.16, G, G + 2.6, 6, 0.11); f.col(k % 2 ? '#3d6b2f' : '#4a7a36'); f.sph(s, G + 3.7, z, 1.7, 1.45, 1.7, 9, 6); }
+  // (the near row: none across the walkway from the car park to the doors — shared/module-arrival.js — its zebra instead)
+  const ways = arrivalSpec('airport').walkways, inWay = (s0, z) => ways.some(([a, b, c, d]) => s0 >= a - 0.01 && s0 < c && z > b + 0.01 && z < d - 0.01);
   for (const [s0, s1, dir] of L.rows) {
     const back = dir > 0 ? s0 : s1;
     for (const [a, b] of [[fa + 1, e0 - 1.4], [e1 + 1.4, fb - 1]]) {
       mark(back - 0.06, a, back + 0.06, b);
-      for (let z = a; z <= b + 0.01; z += 2.7) mark(s0, z - 0.06, s1, z + 0.06);
+      for (let z = a; z <= b + 0.01; z += 2.7) if (!inWay(s0, z)) mark(s0, z - 0.06, s1, z + 0.06);
     }
   }
-  for (let z = fa + 9; z < fb - 4; z += 22) {
-    if (z > e0 - 4 && z < e1 + 4) continue;
-    const s = L.rows[1][1] + 0.65;
+  for (const [a, b, c, d] of ways) for (let s = a + 0.3; s < c - 0.35; s += 0.9) mark(s, b + 0.3, s + 0.45, d - 0.3);
+  for (const [s, z] of carParkLamps()) {
     f.col('#8a9097'); f.cyl(s, z, 0.13, G, G + 8, 6); f.box(s - 1.7, G + 7.8, z - 0.12, s + 1.7, G + 8, z + 0.12);
     f.col('#fff3d6', 0, 2); for (const d of [-1.45, 1.45]) f.box(s + d - 0.35, G + 7.62, z - 0.2, s + d + 0.35, G + 7.8, z + 0.2);
   }
@@ -275,11 +280,12 @@ function building(f, B, y) {
 
 /** Lettering that glows (2026-10-14, the product owner: "the name of the airport on the front sign and the front of the roof"): text
  *  drawn once on a canvas, white on a clear ground, on a plane at most w × h m; the blue bands under it are the airport's. */
-export function lettering(text, w, h) {
-  const px = 128, c = document.createElement('canvas'), g = c.getContext('2d'), font = `700 ${Math.round(px * 0.74)}px system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif`;
+export function lettering(text, w, h, color = '#ffffff', { serif = false } = {}) {
+  // (serif: carved and gilded capitals — a hall's name over its door, on its gate piers)
+  const px = 128, c = document.createElement('canvas'), g = c.getContext('2d'), font = serif ? `600 ${Math.round(px * 0.74)}px Georgia, 'Times New Roman', 'DejaVu Serif', serif` : `700 ${Math.round(px * 0.74)}px system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif`;
   g.font = font; g.letterSpacing = '6px';
   c.width = Math.min(4096, Math.ceil(g.measureText(text).width + px * 0.4)); c.height = px;
-  g.font = font; g.letterSpacing = '6px'; g.fillStyle = '#ffffff'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, c.width / 2, px * 0.54);
+  g.font = font; g.letterSpacing = '6px'; g.fillStyle = color; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, c.width / 2, px * 0.54);
   const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
   const aspect = c.width / c.height, ww = Math.min(w, h * aspect);
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(ww, ww / aspect), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 }));
@@ -309,6 +315,8 @@ function build() {
     meshes.set(key, mesh); group.add(mesh);
   }
   for (const [key, mesh] of meshes) if (!keep.has(key)) { group.remove(mesh); mesh.geometry.dispose(); for (const c of mesh.children) { c.geometry.dispose(); c.material.map?.dispose(); c.material.dispose(); } meshes.delete(key); }
+  // (its car park's lamps: their light on the ground after dark — render/lamp-light.js)
+  setLampHeads('airport', list.flatMap(m => carParkLamps().flatMap(([s, z]) => [-1.45, 1.45].map(d => ({ ...toWorldAt(m, s + d, z), r: 12, k: 0.7 })))));
   stands = aircraftStands(W);
   placeAircraft();
 }

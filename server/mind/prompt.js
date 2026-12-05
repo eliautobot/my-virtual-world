@@ -11,7 +11,7 @@ const q = (s, n = 200) => `«${String(s ?? '').replace(/[\u0000-\u001f«»]/g, '
 export const quote = q;
 const vc = c => `${(c / 100).toFixed(c % 100 ? 2 : 0)} VC`;
 const list = (a, f, sep = '; ') => a.map(f).join(sep);
-const KIND_WORD = { cafe: 'café', restaurant: 'restaurant', park: 'park', shop: 'shop', gym: 'gym', arcade: 'arcade', lounge_bar: 'lounge (cocktails, live music)', club: 'night club (DJ, dancing)' };
+const KIND_WORD = { cafe: 'café', restaurant: 'restaurant', park: 'park', shop: 'shop', gym: 'gym', arcade: 'arcade', lounge_bar: 'lounge (cocktails, live music)', club: 'night club (DJ, dancing)', gallery: 'art gallery', debate: 'debate hall (a debate on now)' };
 const SCOPE_WORD = { work: 'work shifts', buy: 'buy things', pay: 'pay people', rent: 'rent a home', business: 'run a business' };
 
 export function systemText(c) {

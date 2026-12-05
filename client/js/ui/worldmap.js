@@ -18,7 +18,8 @@ import { makeGrid, blockRect, addressOf } from '/shared/city.js';
 import { footprint, toWorld } from '/shared/geom.js';
 import { RoadNetwork, samplePolyline, DEFAULT_ROAD_PROFILES } from '/shared/roads.js';
 import { Router, alongRoute } from '/shared/route.js';
-import { TYPE_ICON, TYPE_NAME } from './ui.js';
+import { TYPE_ICON, TYPE_NAME, kindName, kindIcon } from './ui.js';
+import { moduleKind } from '../core/building-kind.js';
 import { drawIcon, iconFor } from '../core/icons.js';
 import { WaypointLayer } from '../render/waypoint.js';
 import { islandPicture, onIslandPicture, islandStrips } from '../render/island-picture.js';
@@ -92,7 +93,7 @@ function places() {
   for (const B of S.world.buildings) {
     if (!B || B.gone) continue;
     if (B.module && airports.some(a => a.module === B.module)) { terminals.set(B.module, B); continue; }   // (its airport or dock stands for it: the terminal, the store)
-    out.push({ kind: B.type, name: B.name || TYPE_NAME[B.type] || 'Building', x: B.x, z: B.z, icon: TYPE_ICON[B.type] || '🏢', b: B.idx, door: doorOf(B) });
+    out.push({ kind: B.type, name: B.name || kindName(B), x: B.x, z: B.z, icon: kindIcon(B), b: B.idx, door: doorOf(B), ...(moduleKind(B) ? { label: moduleKind(B).name } : {}) });
   }
   for (const st of S.world.stations || []) out.push({ kind: 'metro', name: `${st.name} station`, x: st.x, z: st.z, icon: '🚇' });
   for (const a of airports) { const B = terminals.get(a.module); out.push(B ? { ...a, b: B.idx, door: doorOf(B) } : a); }
@@ -346,7 +347,7 @@ function pick(t, center) {
   M.sel = t; M.dirty = true;
   if (center) { M.cx = t.x; M.cz = t.z; M.s = Math.max(M.s, 0.8); }
   const m = me(), d = m ? Math.hypot(t.x - m.x, t.z - m.z) : null;
-  const kind = TYPE_NAME[t.kind] || { metro: 'Metro station', airport: 'Airport', dock: 'Fishing dock', terminal: 'Airport terminal', home: 'Your home', player: 'Player', spot: 'Location' }[t.kind] || '';
+  const kind = t.label || TYPE_NAME[t.kind] || { metro: 'Metro station', airport: 'Airport', dock: 'Fishing dock', terminal: 'Airport terminal', home: 'Your home', player: 'Player', spot: 'Location' }[t.kind] || '';
   const playing = app.player?.active, isWp = M.waypoint && Math.hypot(M.waypoint.x - (t.door || t).x, M.waypoint.z - (t.door || t).z) < 1;
   E.card.innerHTML = `<div class="wc-h"><span class="wc-i">${t.icon}</span><div><b>${esc(t.name)}</b><div class="dim">${esc(kind)}${t.sub ? ' · ' + esc(t.sub) : ''}${t.kind !== 'spot' ? ' · ' + esc(describe(t.x, t.z)) : ''}</div></div><button type="button" class="btn small icon wc-x" title="Close">✕</button></div>
     ${d !== null ? `<div class="wc-d">${fmtDist(d)} away · ${fmtTime(d / WALK)} on foot · ${fmtTime(d / DRIVE)} by car</div>` : ''}
@@ -368,7 +369,7 @@ function search() {
   const q = fold(E.q.value.trim());
   if (!q) { E.res.classList.add('hidden'); return; }
   const out = [];
-  for (const p of places()) if (fold(p.name).includes(q) || fold(TYPE_NAME[p.kind]).includes(q)) out.push(p);
+  for (const p of places()) if (fold(p.name).includes(q) || fold(p.label || TYPE_NAME[p.kind]).includes(q)) out.push(p);
   for (const r of roadLines()) if (fold(r.name).includes(q)) { const k = Math.floor(r.pts.length / 2); out.push({ kind: 'road', name: r.name, x: r.pts[k].x, z: r.pts[k].z, icon: '🛣️' }); }
   const g = grid(), names = new Set();
   g.X.forEach((x, i) => { const n = addressOf(g, x, g.Z[0]).split(' & ')[0]; if (fold(n).includes(q) && !names.has(n)) { names.add(n); out.push({ kind: 'road', name: n, x, z: (g.minZ + g.maxZ) / 2, icon: '🛣️' }); } void i; });
@@ -376,7 +377,7 @@ function search() {
   for (const r of app.remote?.byPid?.values?.() || []) if (!r.you && r.name && fold(r.name).includes(q) && r.extra) out.push({ kind: 'player', name: r.name, x: r.extra.x, z: r.extra.z, icon: '🧑' });
   if (M.home && 'home'.includes(q)) out.unshift({ kind: 'home', name: 'Home', x: M.home.x, z: M.home.z, icon: '🏡', sub: M.home.where });
   E.found = out.slice(0, 9);
-  E.res.innerHTML = E.found.length ? E.found.map((r, i) => `<button type="button" data-i="${i}"><span>${r.icon}</span>${esc(r.name)}<small>${esc(TYPE_NAME[r.kind] || (r.kind === 'road' ? 'Road' : r.kind === 'metro' ? 'Metro' : r.kind === 'airport' ? 'Airport' : r.kind === 'dock' ? 'Fishing dock' : r.kind === 'player' ? 'Player' : ''))}</small></button>`).join('') : '<div class="dim" style="padding:8px">Nothing found</div>';
+  E.res.innerHTML = E.found.length ? E.found.map((r, i) => `<button type="button" data-i="${i}"><span>${r.icon}</span>${esc(r.name)}<small>${esc(r.label || TYPE_NAME[r.kind] || (r.kind === 'road' ? 'Road' : r.kind === 'metro' ? 'Metro' : r.kind === 'airport' ? 'Airport' : r.kind === 'dock' ? 'Fishing dock' : r.kind === 'player' ? 'Player' : ''))}</small></button>`).join('') : '<div class="dim" style="padding:8px">Nothing found</div>';
   E.res.classList.remove('hidden');
 }
 

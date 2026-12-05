@@ -12,10 +12,11 @@ import { stationInside, stationY } from '../../shared/stations.js';
 import { nextSailing } from '../../shared/ferries.js';
 import { walkStart } from '../../shared/road-kit.js';
 import { driveTimetable, pathAt, carAt } from '../../shared/car-route.js';
+import { bayWalk } from '../../shared/module-arrival.js';
 
 export const U_WALK = USE_ID.walk, U_WAIT = USE_ID.wait, U_COMMUTE = USE_ID.commute;
 const DRIVE_AFTER = 300;   // s: beyond the city, residents drive rather than walk further than this
-const BOARD = 5, LINGER = 12, WAITING = 25, DOOR = 1.4;   // s getting in / out at the kerb; s its car stays after; s at least it waits at the kerb before (already there as its resident comes out); m from the car's middle to where it gets in
+const BOARD = 5, LINGER = 12, WAITING = 25, DOOR = 1.4, LOT_LINGER = 90;   // (LOT_LINGER: s a car stays in a car park's bay after its resident got out)   // s getting in / out at the kerb; s its car stays after; s at least it waits at the kerb before (already there as its resident comes out); m from the car's middle to where it gets in
 const hyp = (ax, az, bx, bz) => Math.hypot(ax - bx, az - bz);
 
 export class Plan {
@@ -288,10 +289,17 @@ export class Router {
    * With no route: hidden at the wheel straight there, the car drawn along the lanes (as before).
    */
   drive(P, A0, B0, r, o) {
-    const nav = this.nav, tShow = P.t;
-    if (A0.walk) for (const q of nav.spurPts(A0.x, A0.z, A0.node).slice(1)) P.move(q.x, q.y, q.z, o.speed, o.anim, o.use, { ctx: CTX_OUT, prop: o.prop });
+    const nav = this.nav, tShow = P.t, cars = this.onDrive && o.i !== undefined;
+    const walk = pts => { for (const q of pts) P.move(q.x, q.y ?? nav.groundY(q.x, q.z), q.z, o.speed, o.anim, o.use, { ctx: CTX_OUT, prop: o.prop }); };
+    // From a world module's building its car is in its car park (shared/module-arrival.js): a free bay, the walk out to
+    // it along the module's paths; at one, it drives in to a free bay and its resident walks up from there.
+    const bayA = cars && A0.lot ? nav.pickBay(A0.lot, P.t, P.t + A0.lot.walkAvg / Math.max(0.5, o.speed) + WAITING + 40, o.i) : -1;
+    const atDoor = (E, pts, end) => { const w = [...pts]; w[end ? w.length - 1 : 0] = { x: E.x, z: E.z }; return w; };   // (its walk from the access's own point)
+    if (bayA >= 0) walk(atDoor(A0, bayWalk(A0.lot, bayA).reverse(), false).slice(1));
+    else if (A0.walk) walk(nav.accessPts(A0).slice(1));
     else P.move(A0.bx, GROUND_Y, A0.bz, o.speed, o.anim, o.use, { ctx: CTX_OUT, prop: o.prop });
-    const R = this.onDrive && o.i !== undefined ? nav.carRoute(A0, B0) : null;
+    const there = P.t + r.time, bayB = cars && B0.lot ? nav.pickBay(B0.lot, there - 90, there + 90 + LOT_LINGER, o.i) : -1;
+    const R = cars ? nav.carRoute(A0, B0, { bayA, bayB }) : null;
     if (R) {
       const y = (x, z) => (nav.beyond(x, z) ? nav.groundY(x, z) : GROUND_Y);
       const door = p => ({ x: p.x - p.dz * DOOR, z: p.z + p.dx * DOOR });   // (beside it, on the kerb's side)
@@ -318,8 +326,9 @@ export class Router {
       P.seg(BOARD, cE.x, y(cE.x, cE.z), cE.z, P.yaw, A.idle, U_COMMUTE, 0, F_HIDDEN, CTX_OUT, { veh: VEH_CAR });   // parking, getting out
       const tOut = P.t;
       P.move(dE.x, y(dE.x, dE.z), dE.z, o.speed, o.anim, o.use, { ctx: CTX_OUT, prop: o.prop });
-      this.onDrive({ i: o.i, t0: Math.min(tShow, tIn - WAITING), tIn, tOut, t1: tOut + LINGER, pts: R.pts, ks: T.ks, ts: T.ts });
-      if (B0.walk) for (const q of nav.spurPts(B0.x, B0.z, B0.node, true).slice(1)) P.move(q.x, q.y, q.z, o.speed, o.anim, o.use, { ctx: CTX_OUT, prop: o.prop });
+      this.onDrive({ i: o.i, t0: Math.min(tShow, tIn - WAITING), tIn, tOut, t1: tOut + (bayB >= 0 ? LOT_LINGER : LINGER), pts: R.pts, ks: T.ks, ts: T.ts });
+      if (bayB >= 0) walk(atDoor(B0, bayWalk(B0.lot, bayB), true).slice(1));   // (from its bay, along the aisle and up the walk to the door)
+      else if (B0.walk) walk(nav.accessPts(B0, true).slice(1));
       else P.move(B0.x, GROUND_Y, B0.z, o.speed, o.anim, o.use, { ctx: CTX_OUT, prop: o.prop });
       return;
     }
@@ -327,7 +336,8 @@ export class Router {
     const pts = this.onDrive && o.i !== undefined ? nav.carPath(A0, B0) : null;
     if (pts) this.onDrive({ i: o.i, t0: P.t, t1: P.t + r.time, pts });
     P.seg(r.time, r.to.x, r.to.y, r.to.z, P.yaw, A.idle, U_COMMUTE, 0, F_HIDDEN, CTX_OUT, { veh: VEH_CAR });
-    if (B0.walk) for (const q of nav.spurPts(B0.x, B0.z, B0.node, true).slice(1)) P.move(q.x, q.y, q.z, o.speed, o.anim, o.use, { ctx: CTX_OUT, prop: o.prop });
+    if (B0.lot) walk([...B0.via].reverse().slice(1));   // (from its gate up its paths to the door)
+    else if (B0.walk) walk(nav.accessPts(B0, true).slice(1));
     else P.move(B0.x, GROUND_Y, B0.z, o.speed, o.anim, o.use, { ctx: CTX_OUT, prop: o.prop });
   }
   /** Street trip between two access records; takes the subway for long walks when it is clearly faster, and beyond

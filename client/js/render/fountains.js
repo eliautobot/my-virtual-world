@@ -85,7 +85,8 @@ function waterGeometry() {
   return g;
 }
 
-const GLSL_NOISE = /* glsl */`
+/** Value noise for water (fwH, fwN): shared with the Art Center's fountain (render/art-fountain.js). */
+export const GLSL_NOISE = /* glsl */`
 float fwH(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float fwN(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
   return mix(mix(fwH(i), fwH(i + vec2(1, 0)), f.x), mix(fwH(i + vec2(0, 1)), fwH(i + vec2(1, 1)), f.x), f.y); }`;

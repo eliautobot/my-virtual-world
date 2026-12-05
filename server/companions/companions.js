@@ -53,9 +53,9 @@ const BOND_PAST_MAX = 5;       // …the first time, at most this many of the ou
 const TURN_JUDGE_MS = 3500;    // ms: who answers a line said to the group (the decision service), at most this long
 const TURN_ANSWER_P = 0.5;    // …each one this likely to be meant answers (the one it is said to most of all always does)
 const PENDING_MS = 3 * 3600000;   // real ms: one busy (or off on an errand) when its leader travelled joins them once free, within this
-const VENUE_KINDS = Object.freeze({ cafe: 'cafe', restaurant: 'restaurant', shop: 'shop', gym: 'gym', park: 'park', arcade: 'arcade', lounge_bar: 'lounge_bar', club: 'club' });
+const VENUE_KINDS = Object.freeze({ cafe: 'cafe', restaurant: 'restaurant', shop: 'shop', gym: 'gym', park: 'park', arcade: 'arcade', lounge_bar: 'lounge_bar', club: 'club', gallery: 'gallery', debate: 'debate' });
 const KIND_WORDS = Object.freeze({ cafe: ['cafe', 'coffee', 'coffee shop'], restaurant: ['restaurant', 'diner', 'food', 'dinner', 'lunch'], shop: ['shop', 'store', 'shops', 'mall'], gym: ['gym'],
-  park: ['park'], arcade: ['arcade'], lounge_bar: ['bar', 'lounge', 'pub'], club: ['club', 'nightclub', 'night club'] });
+  park: ['park'], arcade: ['arcade'], lounge_bar: ['bar', 'lounge', 'pub'], club: ['club', 'nightclub', 'night club'], gallery: ['gallery', 'art gallery', 'exhibition', 'museum', 'art show'], debate: ['debate', 'debate hall', 'the debate', 'a debate'] });
 const clean = (s, n) => String(s ?? '').replace(/[\u0000-\u001f\u007f<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
 const WHY = Object.freeze({
   leader_left: 'you left the world', leader_gone: 'the one it was with is no longer around', nowhere: 'it could not get there',
@@ -345,6 +345,9 @@ export class Companions {
       if (Number.isInteger(s.b) && Number.isInteger(s.f)) {
         const B = sim.world.buildings[s.b];
         if (!B || B.gone || s.f < 0 || s.f >= B.floors) throw new CompanionError(404, 'nowhere', 'No such place');
+        // (a Debate Hall in session — a debate on, or its doors open: its chamber is the house's; sent there, a seat in its
+        // audience, not a place to stand about in)
+        if (s.f === 0 && B.debate && (sim.debateLeft?.(s.b) || 0) > 0) return { venue: { b: s.b, f: 0, x: B.x, z: B.z }, kind: 'debate', name: sim.brain.placeName(s.b, 0) };
         const ctx = s.b * 64 + s.f, at = sim.brain.standAt(ctx, B.x, B.z);
         if (!at) throw new CompanionError(409, 'nowhere', 'Nobody can stand there');
         return { spot: { x: at.x, z: at.z, ctx, place: sim.brain.placeName(s.b, s.f) } };

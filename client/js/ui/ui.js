@@ -6,6 +6,7 @@
 // revision after the owner's review (C113, C114): one pause and one cycling speed button, a pointer for select, the
 // counts in the info dock, and the floor control on the building itself, following the floor shown.
 import { S, bus, setFocus, select, selectBuilding, bld, viewGrid } from '../core/state.js';
+import { moduleKind } from '../core/building-kind.js';
 import { levelMode } from '/shared/edit.js';
 import { initFlats, openFlat, flatRecord } from './flats.js';
 import { getJSON, post } from '../core/net.js';
@@ -32,6 +33,9 @@ const flName = (B, f) => (B && B.type !== 'park' ? floorLabel(S.world.levels[B.l
 
 export const TYPE_ICON = { office: '🏢', hq: '🏢', apartment: '🏠', cafe: '☕', restaurant: '🍽️', shop: '🛍️', gym: '🏋️', park: '🌳' };
 export const TYPE_NAME = { office: 'Office tower', hq: 'Headquarters', apartment: 'Apartments', cafe: 'Café', restaurant: 'Restaurant', shop: 'Shop', gym: 'Gym', park: 'Park' };
+/** A building's kind in words and its icon: a world module's own as what it is (core/building-kind.js), else its type's. */
+export const kindName = B => moduleKind(B)?.name || TYPE_NAME[B?.type] || B?.type || 'Building';
+export const kindIcon = B => moduleKind(B)?.icon || TYPE_ICON[B?.type] || '🏢';
 const MINI_COL = { office: '#7593bd', hq: '#ff5a4e', apartment: '#c9a26b', cafe: '#d98a5f', restaurant: '#d9735f', shop: '#b58ad9', gym: '#5fc2a8', park: '#4f8a3c' };
 const NEEDS = [['hunger', '🍔', 'Food'], ['energy', '⚡', 'Energy'], ['social', '💬', 'Social'], ['fun', '🎈', 'Fun'], ['hygiene', '🧼', 'Hygiene']];
 const WALL_LABEL = { cut: 'Cutaway', up: 'Full', down: 'Low' };
@@ -260,7 +264,7 @@ function buildIndex() {
   for (const p of S.people) if (p) out.push({ k: 'p', i: p.i, name: p.n, vip: !!p.v, em: p.e || '🙂', sub: p.v ? (p.r || 'AI agent') : (p.jt || 'Resident'), s: `${p.n} ${p.r || ''} ${p.jt || ''} ${p.v ? 'ai agent' : ''}`.toLowerCase() });
   S.world.buildings.forEach((B, b) => {
     if (!B || B.gone) return;
-    out.push({ k: 'b', b, name: B.name, em: TYPE_ICON[B.type] || '🏢', sub: `${TYPE_NAME[B.type] || B.type}${B.floors > 1 ? ` · ${B.floors} floors` : ''}${B.shopName && B.shopName !== B.name ? ' · ' + B.shopName : ''}`, s: `${B.name} ${B.sign || ''} ${B.shopName || ''} ${B.type} ${TYPE_NAME[B.type] || ''}`.toLowerCase() });
+    out.push({ k: 'b', b, name: B.name, em: kindIcon(B), sub: `${kindName(B)}${B.floors > 1 ? ` · ${B.floors} floors` : ''}${B.shopName && B.shopName !== B.name ? ' · ' + B.shopName : ''}`, s: `${B.name} ${B.sign || ''} ${B.shopName || ''} ${B.type} ${TYPE_NAME[B.type] || ''}`.toLowerCase() });
   });
   for (const st of S.world.stations) out.push({ k: 's', st, name: `${st.name} Station`, em: '🚇', sub: 'Subway entrance', s: `${st.name} station subway metro`.toLowerCase() });
   return out;
@@ -679,12 +683,12 @@ function showBuilding(b) {
   const park = B.type === 'park';
   setKind(B.type || 'building');
   E.inspBody.innerHTML = `
-  <div class="title"><div class="big">${TYPE_ICON[B.type] || '🏢'}</div><div style="min-width:0;flex:1"><div class="name"><span data-noicon>${esc(B.name)}</span><span class="kind">${esc(TYPE_NAME[B.type] || 'Building')}</span></div>
+  <div class="title"><div class="big">${kindIcon(B)}</div><div style="min-width:0;flex:1"><div class="name"><span data-noicon>${esc(B.name)}</span><span class="kind">${esc(kindName(B))}</span></div>
     <div class="role">${park ? 'Open to everyone' : `${B.floors} floor${B.floors > 1 ? 's' : ''} · ${esc(B.style)}`}</div>
     <div class="role">${esc(addressAt(S.grid, B.x, B.z, app.terrain?.roadNet))}${ownedBy(B) ? ' · <span class="own">yours</span>' : ''}</div>
     ${B.mixed && B.shopName ? `<div class="role">Street level: ${esc(B.shopName)}</div>` : ''}</div>${favBtn(B)}</div>
   <div class="act"><div class="ic">👥</div><div><div class="lb occ">Counting people…</div><div class="pl occ2"></div></div></div>
-  <div class="row bld-btns">${park ? '<button class="btn primary look">🔍 Visit</button>' : '<button class="btn primary look">🔍 Look inside</button>'}${mayOn(B, 'furnish') ? '<button class="btn furn">🛋️ Furnish</button>' : ''}${mayOn(B, 'build') ? '<button class="btn edit">🏗️ Edit</button><button class="btn place" title="Handles on the building: move, resize, turn, floors">✥ Move</button>' : ''}</div>
+  <div class="row bld-btns">${park ? '<button class="btn primary look">🔍 Visit</button>' : '<button class="btn primary look">🔍 Look inside</button>'}${B.artcenter ? '<button class="btn shows" title="What is on in its halls, and booking one for your show">🗓 Exhibitions</button>' : ''}${B.debate ? `<button class="btn debates" title="Debates on now and coming up, and booking one">${app.debate?.liveAt?.(b) ? '🔴 Debate live' : '🎙️ Debates'}</button>` : ''}${mayOn(B, 'furnish') ? '<button class="btn furn">🛋️ Furnish</button>' : ''}${mayOn(B, 'build') ? '<button class="btn edit">🏗️ Edit</button><button class="btn place" title="Handles on the building: move, resize, turn, floors">✥ Move</button>' : ''}</div>
   <div class="sel-place">${flatsRow(B, b)}${park ? '' : `<div class="hint sel-fhint"><span>Floors — click one to look inside${B.lv.some(lv => levelMode(S.world.levels[lv]) !== 'auto') ? ' · ✎ changed by hand · ○ empty' : ''}</span>${mayOn(B, 'furnish') ? '<button type="button" class="btn small fs-open" title="A floor\'s name, theme, flats and layout; add a floor or take one out">⚙ Floor settings</button>' : ''}</div><div class="floors">${Array.from({ length: B.floors }, (_, f) => `<button class="btn" data-f="${f}" data-fm="${levelMode(S.world.levels[B.lv[f]])}" title="${esc(`Floor ${f + 1}${flName(B, f) ? ` · ${flName(B, f)}` : ''}`)}">${f + 1}<small></small></button>`).join('')}</div>`}</div>
   <div class="sel-slot"></div>`;
   E.inspBody.className = 'body scroll sel-place-card';
@@ -696,6 +700,8 @@ function showBuilding(b) {
   if (S.selF !== null && !park && B.floors > 1) { q('.look').textContent = `🔍 Floor ${S.selF + 1}`; q('.look').title = `Look inside floor ${S.selF + 1}`; }   // (short: the buttons stay on one line)
   q('.look').onclick = () => lookInside(b, S.selB === b ? S.selF : null);
   if (q('.furn')) q('.furn').onclick = () => { if (!park) lookInside(b); setMode('furnish'); };
+  if (q('.shows')) q('.shows').onclick = () => app.art?.openShows?.(b, S.selB === b && S.selF !== null ? S.selF : 0);   // (an Art Center: docs/features/art.md)
+  if (q('.debates')) q('.debates').onclick = () => { const live = app.debate?.liveAt?.(b); if (live) import('./debate-live.js').then(m => m.openLive(app, live.id)); else app.debate?.open?.(b); };   // (a Debate Hall: docs/features/debate.md)
   if (q('.edit')) q('.edit').onclick = () => setMode('build');
   if (q('.place')) q('.place').onclick = () => app.place?.edit(b);
   if (E.bd.floors) E.bd.floors.onclick = e => { const btn = e.target.closest('.btn'); if (btn) lookInside(b, +btn.dataset.f); };
@@ -1089,7 +1095,7 @@ function setHover(i, b) {
     if (B) {
       const nm = hoverF !== null ? flName(B, hoverF) : '';
       const fl = hoverF !== null && B.floors > 1 ? `<div class="sub">Floor ${hoverF + 1}${nm ? ` · <b>${esc(nm)}</b>` : ''} — ${S.selB === b && S.selF === hoverF ? 'click to go in' : 'click to pick it, double-click to go in'}</div>` : '';
-      const html = `<b>${esc(B.name)}</b><div class="sub">${esc(TYPE_NAME[B.type] || B.type)}${B.floors > 1 ? ` · ${B.floors} floors` : ''}</div>${fl}`;
+      const html = `<b>${esc(B.name)}</b><div class="sub">${esc(kindName(B))}${B.floors > 1 ? ` · ${B.floors} floors` : ''}</div>${fl}`;
       if (E.tip._h !== html) { E.tip.innerHTML = html; E.tip._h = html; }
       E.tip.classList.remove('hidden');
       E.tip.style.transform = `translate(${ptr.x + 14}px, ${ptr.y + 16}px)`;

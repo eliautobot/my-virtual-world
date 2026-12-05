@@ -44,6 +44,8 @@ export function init(a) {
   E.kinds.onclick = e => { const b = e.target.closest('[data-kind]'); if (b) start(b.dataset.kind); };
   q('.wm-l').onclick = () => turn(-1); q('.wm-r').onclick = () => turn(1); q('.wm-x').onclick = () => stop('');
   E.list.onclick = onList;
+  // a module's own building (its terminal, store or hall) moves with the module: the building tools hand it over here
+  app.worldModules = { move(id) { const m = modulesOf(S.world).find(x => x.id === id); if (!m) return; app.docks?.show?.('l:wmods'); start(m.kind, m); } };
   ghost = new THREE.Group(); ghost.name = 'wmod-ghost'; a.stage.scene.add(ghost);
   app.hooks.click.unshift(onClick); app.hooks.key.unshift(onKey); app.hooks.hover.unshift(() => !!T.kind);
   a.stage.renderer.domElement.addEventListener('pointermove', e => { ptr.x = e.clientX; ptr.y = e.clientY; ptr.moved = true; });
@@ -57,13 +59,15 @@ function list() {
   E.head.classList.toggle('hidden', !L.length);
   E.radio.classList.toggle('hidden', !can());
   E.list.innerHTML = L.map(m => `<div class="ditem" data-m="${esc(m.id)}">${WORLD_KINDS[m.kind]?.icon || '🌍'} ${esc(m.name)}
-    <span class="row"><button type="button" class="btn sm" data-go="1">👁 Go to</button>${m.kind === 'radio' && can() ? ' <button type="button" class="btn sm" data-rs="1" title="Its stations, their songs and the music library">📻 Stations</button>' : ''}${can() ? ' <button type="button" class="btn sm" data-move="1">✥ Move</button> <button type="button" class="btn sm" data-road="1" title="Lay its access road again: square out of its entrance, round to the nearest road">🛣 Road</button> <button type="button" class="btn sm" data-rename="1">✏️ Rename</button> <button type="button" class="btn sm danger" data-del="1">Remove</button>' : ''}</span></div>`).join('');
+    <span class="row"><button type="button" class="btn sm" data-go="1">👁 Go to</button>${m.kind === 'radio' && can() ? ' <button type="button" class="btn sm" data-rs="1" title="Its stations, their songs and the music library">📻 Stations</button>' : ''}${m.kind === 'artcenter' && can() ? ' <button type="button" class="btn sm" data-ac="1" title="Who books its halls for a show, for how long, how far ahead">⚙ Bookings</button>' : ''}${m.kind === 'debate' && can() ? ' <button type="button" class="btn sm" data-dh="1" title="The hall\'s voice, its moderator and judges, its booking rules, the scorecard">⚙ Hall settings</button>' : ''}${can() ? ' <button type="button" class="btn sm" data-move="1">✥ Move</button> <button type="button" class="btn sm" data-road="1" title="Lay its access road again: square out of its entrance, round to the nearest road">🛣 Road</button> <button type="button" class="btn sm" data-rename="1">✏️ Rename</button> <button type="button" class="btn sm danger" data-del="1">Remove</button>' : ''}</span></div>`).join('');
 }
 async function onList(e) {
   const b = e.target.closest('button'), row = e.target.closest('[data-m]'); if (!b || !row) return;
   const m = modulesOf(S.world).find(x => x.id === row.dataset.m); if (!m) return;
   if (b.dataset.go) { app.cam?.flyTo?.(m.x, m.y, m.z, 900); return; }
   if (b.dataset.rs) { app.radioStations?.open(); return; }
+  if (b.dataset.ac) { import('./art-center-admin.js').then(x => x.openCenterBookings(app)); return; }
+  if (b.dataset.dh) { import('./debate-admin.js').then(x => x.openDebateAdmin(app)); return; }
   if (b.dataset.move) { start(m.kind, m); return; }
   try {
     if (b.dataset.road) {

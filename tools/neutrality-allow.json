@@ -269,6 +269,30 @@
       "rule": "private-host",
       "match": "host.docker.internal",
       "reason": "Docker's documented name for the machine a container runs on, which compose.yaml maps (extra_hosts), in the guides to reaching OpenClaw, Hermes and local models from the Docker install."
+    },
+    {
+      "files": [
+        "tests/art-agent-http.test.mjs"
+      ],
+      "rule": "ip-address",
+      "match": "169.254.169",
+      "reason": "Example private, link-local (cloud metadata) and local-network addresses the test checks an agent's picture may not be fetched from (server/art/fetch.js urlWhy, server/providers/models.js privateAddress); generic ranges and names, not an address of any installation."
+    },
+    {
+      "files": [
+        "tests/art-agent-http.test.mjs"
+      ],
+      "rule": "ip-address",
+      "match": "10.1.2",
+      "reason": "Example private, link-local (cloud metadata) and local-network addresses the test checks an agent's picture may not be fetched from (server/art/fetch.js urlWhy, server/providers/models.js privateAddress); generic ranges and names, not an address of any installation."
+    },
+    {
+      "files": [
+        "tests/art-agent-http.test.mjs"
+      ],
+      "rule": "private-host",
+      "match": "printer.local",
+      "reason": "Example private, link-local (cloud metadata) and local-network addresses the test checks an agent's picture may not be fetched from (server/art/fetch.js urlWhy, server/providers/models.js privateAddress); generic ranges and names, not an address of any installation."
     }
   ]
 }

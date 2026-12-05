@@ -17,7 +17,7 @@ test('the current database goes back to schema 2 with nothing lost, takes an old
   const dir = tempDir('mvw-schema-');
   try {
     let s = openDb(dir);
-    assert.equal(SCHEMA_VERSION, 62);
+    assert.equal(SCHEMA_VERSION, 66);
     assert.ok(MIGRATION_INFO.slice(1).every(m => m.additive), 'every migration after the first only adds things');
     const now = Date.now();
     s.db.prepare(`INSERT INTO accounts (world_id, login, display_name, display_key, role, password_hash, password_changed, created, updated)
@@ -69,6 +69,15 @@ test('the current database goes back to schema 2 with nothing lost, takes an old
     s.db.prepare('INSERT INTO spoken_ears (world_id, agent_id, line_id, said) VALUES (?, 1, 1, 1)').run(s.worldId);
     s.db.prepare("UPDATE music_tracks SET album = 'Soundtrack 1', album_artist = 'MVW Originals', track_no = 1, year = 2026 WHERE id = 't1'").run();
     s.db.prepare("INSERT INTO music_albums (world_id, key, name, artist, cover, cover_status, updated) VALUES (?, 'mvw originals\u0001soundtrack 1', 'Soundtrack 1', 'MVW Originals', 'c.jpg', 'approved', ?)").run(s.worldId, now);
+    s.db.prepare("INSERT INTO art_works (id, world_id, owner_kind, owner_id, account, title, file, mime, w, h, bytes, sha, created, updated) VALUES ('0123456789abcdef', ?, 'account', '1', 1, 'Sunset', '0123456789abcdef.png', 'image/png', 320, 240, 1000, 'x', ?, ?)").run(s.worldId, now, now);
+    s.db.prepare("INSERT INTO art_hangs (world_id, lv, item, work, by_kind, by_id, at) VALUES (?, 3, 9, '0123456789abcdef', 'account', '1', ?)").run(s.worldId, now);
+    s.db.prepare("INSERT INTO art_shows (id, world_id, lv, b, title, host_kind, host_id, starts, ends, created, updated) VALUES ('fedcba9876543210', ?, 3, 1, 'First Light', 'account', '1', ?, ?, ?, ?)").run(s.worldId, now, now + 3600e3, now, now);
+    s.db.prepare("UPDATE art_works SET frame_json = '{\"style\":\"oak\",\"color\":\"#2b4c7e\"}', show_votes = 1 WHERE id = '0123456789abcdef'").run();
+    s.db.prepare("INSERT INTO art_feedback (world_id, work, by_kind, by_id, vote, comment, created, updated) VALUES (?, '0123456789abcdef', 'account', '2', 1, 'Lovely light', ?, ?)").run(s.worldId, now, now);
+    assert.deepEqual(downgradeSchema(s.db, 65), { ok: true, from: 66, to: 65, changed: true }, 'what releases before the Debate Hall need');
+    assert.deepEqual(downgradeSchema(s.db, 64), { ok: true, from: 65, to: 64, changed: true }, 'what releases before shows by the wall need');
+    assert.deepEqual(downgradeSchema(s.db, 63), { ok: true, from: 64, to: 63, changed: true }, 'what releases before art\'s feedback need');
+    assert.deepEqual(downgradeSchema(s.db, 62), { ok: true, from: 63, to: 62, changed: true }, 'what releases before art need');
     assert.deepEqual(downgradeSchema(s.db, 61), { ok: true, from: 62, to: 61, changed: true }, 'what releases before albums need');
     assert.deepEqual(downgradeSchema(s.db, 60), { ok: true, from: 61, to: 60, changed: true }, 'what releases before agents\' conversations in person need');
     assert.deepEqual(downgradeSchema(s.db, 59), { ok: true, from: 60, to: 59, changed: true }, 'what releases before places\' reviews need');
@@ -130,8 +139,11 @@ test('the current database goes back to schema 2 with nothing lost, takes an old
       VALUES ((SELECT value FROM meta WHERE key = 'world_id'), 'h1', 1, 'c', ?, ?, ?, NULL, 'old release')`).run(now, now, now);
     assert.equal(raw.prepare('SELECT needs_twofa FROM sessions').get().needs_twofa, 0, 'the added column has a default');
     raw.close();
-    s = openDb(dir);   // the newer release again: migrates 2 -> 62 over the tables that already exist
-    assert.equal(s.db.prepare('PRAGMA user_version').get().user_version, 62);
+    s = openDb(dir);   // the newer release again: migrates 2 -> 66 over the tables that already exist
+    assert.equal(s.db.prepare('PRAGMA user_version').get().user_version, 66);
+    assert.equal(s.db.prepare('SELECT comment FROM art_feedback').get().comment, 'Lovely light', 'a note to an artist survived');
+    assert.equal(s.db.prepare('SELECT title FROM art_works').get().title, 'Sunset', 'a work survived');
+    assert.equal(s.db.prepare('SELECT title FROM art_shows').get().title, 'First Light', 'a show survived');
     assert.equal(s.db.prepare("SELECT album FROM music_tracks WHERE id = 't1'").get().album, 'Soundtrack 1', 'a song\'s album survived');
     assert.equal(s.db.prepare('SELECT text FROM spoken_lines').get().text, 'Nice to meet you', 'a line said in person survived');
     assert.equal(s.db.prepare('SELECT text FROM place_reviews').get().text, 'Great coffee', 'a place\'s review survived');
@@ -181,8 +193,8 @@ test('a migration that changed existing data blocks the downgrade', () => {
     const r = downgradeSchema(s.db, 2, info);
     assert.equal(r.ok, false);
     assert.match(r.why, /migration 3 changed existing data/);
-    assert.equal(s.db.prepare('PRAGMA user_version').get().user_version, 62, 'nothing changed');
-    assert.deepEqual(downgradeSchema(s.db, 62), { ok: true, from: 62, to: 62, changed: false });
+    assert.equal(s.db.prepare('PRAGMA user_version').get().user_version, 66, 'nothing changed');
+    assert.deepEqual(downgradeSchema(s.db, 66), { ok: true, from: 66, to: 66, changed: false });
     s.db.exec('PRAGMA user_version = 99');
     assert.match(downgradeSchema(s.db, 2).why, /newer than this tool knows/);
     s.db.exec('PRAGMA user_version = 42');

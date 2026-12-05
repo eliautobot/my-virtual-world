@@ -948,6 +948,11 @@ export function createApi(d) {
     radio_tune: { cap: 'players.move', handle: (conn, m) => d.radioTune?.(conn, m) },
     see: { cap: 'world.view', handle: (conn, m) => d.seeReply?.(conn, m) },   // (an agent's eyes: the page's answer, server/senses/eye.js)
     fox: { cap: 'play.use', handle: (conn, m) => d.foxPlay?.(conn, m) },   // (playing with a fox: server/world/fox.js)
+    // the Debate Hall's rooms (server/debate/hall.js): a debate's live state, the floor's microphone, the house's reactions
+    dbjoin: { cap: 'world.view', handle: (conn, m) => d.debate?.()?.enter(conn, m.id) },
+    dbleave: { cap: 'world.view', handle: (conn, m) => d.debate?.()?.exit(conn, String(m.id || '')) },
+    dbmic: { cap: 'debate.take', handle: (conn, m) => d.debate?.()?.mic(conn, m) },
+    dbreact: { cap: 'players.chat', handle: (conn, m) => d.debate?.()?.react(conn, m) },
   });
   for (const [t, m] of Object.entries(ws)) if (!CAPS[m.cap]) throw new Error(`WebSocket message ${t}: unknown capability "${m.cap}"`);
   return { router, ws, me, health };

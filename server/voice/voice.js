@@ -533,6 +533,71 @@ export class Voice {
     if (this.voiceLists.size > 200) this.voiceLists.delete(this.voiceLists.keys().next().value);
     return value;
   }
+  // ------------------------------------------------------------------------------------------- a module's own service
+  // A world module with a voice of its own (the Debate Hall: server/debate/voice.js; its administrators choose one of the
+  // installation's voice services for it): it speaks and listens for the module itself — its moderator, typed turns,
+  // a debater's microphone — through the same bounds as everyone's (calls at once, the cache, the day's spend: metered as
+  // the installation's, its source the module's).
+  /** A connection id, if it is the installation's voice service and does this now; else null. */
+  moduleService(id, what) {
+    const c = id ? this.connections.get(Number(id)) : null;
+    return c && c.kind === 'voice' && c.scope === 'installation' && this.works(c, what) ? c : null;
+  }
+  /** Speaks text in a voice of service c: { audio, mime, seconds, voice, cached }. Throws a VoiceError (its day's limit,
+   *  the service failing). */
+  async moduleSpeak(c, { text, voice = '', model = '', speed = 1, source = 'module' } = {}) {
+    this.check(c, 'speak');
+    const say = String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, MAX_CHARS);
+    if (!say) throw new VoiceError(400, 'nothing', 'Nothing to say');
+    if (this.gate(null)) throw new VoiceError(429, 'voice_daily', this.why('voice_daily'));
+    const sp = Math.max(0.5, Math.min(2, Number(speed) || 1));
+    const key = crypto.createHash('sha256').update(JSON.stringify(['m', c.id, c.updated, voice, model, sp, say])).digest('base64url');
+    const hit = this.cache.get(key);
+    if (hit) { this.cache.delete(key); this.cache.set(key, hit); this.roll(); this.day.cached++; return { ...hit, cached: true }; }
+    const making = this.making.get(key);
+    if (making) return { ...(await making), cached: true };
+    const p = (async () => {
+      const r = await this.call(c, 'speak', { text: say, voice: voice || c.config.voice || undefined, model: model || undefined, speed: sp, timeoutMs: 120000 }, 120000);
+      const audio = Buffer.from(String(r.audio || ''), 'base64'), kind = sniff(audio);
+      if (!kind) throw new VoiceError(502, 'provider_error', 'The voice service sent something that isn\'t audio');
+      const secs = Number.isFinite(r.seconds) && r.seconds > 0 ? r.seconds : (audioSeconds(audio, kind.format) ?? say.length / CHARS_PER_SECOND);
+      const price = Number(c.config.speakPricePerMChars) > 0 ? Number(c.config.speakPricePerMChars) : (VOICE_PROVIDERS[c.config.provider || 'openai']?.speakPrice || 0);
+      this.meter(source, null, c, secs, Math.round(say.length * price));
+      const out = { audio, mime: kind.mime, seconds: Math.round(secs * 100) / 100, voice: r.voice || voice || c.config.voice || '' };
+      this.remember(key, out);
+      return out;
+    })();
+    this.making.set(key, p);
+    try { return { ...(await p), cached: false }; } finally { this.making.delete(key); }
+  }
+  /** Hears a recording with service c: { text, seconds }. */
+  async moduleTranscribe(c, { audio, language = null, source = 'module' } = {}) {
+    this.check(c, 'listen');
+    if (!Buffer.isBuffer(audio) || audio.length < 64) throw new VoiceError(400, 'nothing', 'Nothing to hear');
+    if (audio.length > MAX_AUDIO_BYTES) throw new VoiceError(413, 'too_large', 'A recording may be at most 25 MB');
+    const kind = sniff(audio);
+    if (!kind) throw new VoiceError(415, 'unsupported', 'That recording\'s format isn\'t one a voice service takes');
+    if (this.gate(null)) throw new VoiceError(429, 'voice_daily', this.why('voice_daily').replace('reads it', 'listens'));
+    const read = audioSeconds(audio, kind.format);
+    const est = read === null ? audio.length / (MAX_BYTES_PER_SECOND[kind.format] || MAX_BYTES_PER_SECOND.compressed) * 4 : Math.max(read, audio.length / (MAX_BYTES_PER_SECOND[kind.format] || MAX_BYTES_PER_SECOND.compressed));
+    if (est > MAX_AUDIO_SECONDS + 1) throw new VoiceError(413, 'too_long', 'A recording may be at most 5 minutes');
+    const lang = language && LANG.test(String(language)) ? String(language) : undefined;
+    const r = await this.call(c, 'transcribe', { audio: audio.toString('base64'), language: lang, model: c.config.listenModel || undefined, timeoutMs: 60000 }, 60000);
+    const secs = Number.isFinite(r.seconds) && r.seconds > 0 ? r.seconds : est;
+    const price = Number(c.config.listenPricePerMinute) > 0 ? Number(c.config.listenPricePerMinute) : (VOICE_PROVIDERS[c.config.provider || 'openai']?.listenPrice || 0);
+    this.meter(source, null, c, secs, Number.isFinite(r.costUsd) && r.costUsd >= 0 ? Math.round(r.costUsd * 1e6) : Math.round(secs / 60 * price * 1e6));
+    return { text: String(r.text || '').trim(), seconds: Math.round(secs * 100) / 100 };
+  }
+  /** Service c's voices (kept a few minutes). */
+  async moduleVoices(c) {
+    this.check(c, 'speak');
+    const k = `m:${c.id}:${c.updated}`, hit = this.voiceLists.get(k);
+    if (hit && this.now() - hit.at < VOICES_TTL) return hit.value;
+    const r = await this.call(c, 'voices', {}, 20000);
+    const value = { connection: c.id, voices: Array.isArray(r.voices) ? r.voices : [] };
+    this.voiceLists.set(k, { at: this.now(), value });
+    return value;
+  }
   service(c) {
     const def = VOICE_PROVIDERS[c.config.provider || 'openai'] || {};
     return { id: c.id, label: c.label, scope: c.scope, mine: c.scope === 'account', provider: c.config.provider || 'openai', service: def.label || '', speak: voiceDoes(c.config, 'speak'), listen: voiceDoes(c.config, 'listen'),
@@ -566,7 +631,7 @@ export class Voice {
       enabled: cfg.enabled,
       listen: this.describe(this.listener(P)),
       speak: this.describe(speaks),
-      ...(agent ? { agent: { id: agent.id, name: agent.name, manage, ...(manage ? { voice: this.agentVoice(this.agents.get(agent.id) || agent) } : {}) } } : {}),
+      ...(agent ? { agent: { id: agent.id, name: agent.name, manage, gender: this.genderOf(agent), ...(manage ? { voice: this.agentVoice(this.agents.get(agent.id) || agent) } : {}) } } : {}),
       prefs: this.prefs(me),
       services,
       // (the platform's service for each by its id: a service that can do both may be the one for only one of them)

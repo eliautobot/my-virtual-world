@@ -3,7 +3,7 @@
 // Every decision produces one motion plan (travel + activity) that starts where the previous plan ends.
 import { RNG, hashStr } from '../../shared/rng.js';
 import { A, PROP, SEATED } from '../../shared/anims.js';
-import { USES, USE_ID } from '../../shared/catalog.js';
+import { USES, USE_ID, EVENT_USES } from '../../shared/catalog.js';
 import { machineGame } from '../../shared/arcade/catalog.js';
 import { GROUND_Y, floorAt, ctxOf, ctxB, ctxF, hourAt, dayAt, worldMin, worldSeconds, mod, clamp, RUN_SPEED, JOG_SPEED } from '../../shared/constants.js';
 import { F_FACE, F_HIDDEN, CTX_OUT, CTX_UNDER } from '../../shared/proto.js';
@@ -24,7 +24,7 @@ import { doorPoints } from '../../shared/building.js';
 const U = USE_ID;
 const NEEDS = ['hunger', 'energy', 'social', 'fun', 'hygiene'];
 const DECAY = { hunger: 0.066, energy: 0.052, social: 0.045, fun: 0.05, hygiene: 0.034 };
-const OPEN = { cafe: [6.5, 21], restaurant: [11, 23.5], shop: [9, 21], gym: [6, 22], park: [6, 22.5], ...NIGHTLIFE_OPEN };
+const OPEN = { cafe: [6.5, 21], restaurant: [11, 23.5], shop: [9, 21], gym: [6, 22], park: [6, 22.5], gallery: [9.5, 20.5], ...NIGHTLIFE_OPEN };   // (a gallery: docs/features/art.md)
 export const isOpen = (kind, h) => { const o = OPEN[kind]; return !o || (h >= o[0] && h < o[1]); };
 const inHours = (h, a, b) => (a <= b ? h >= a && h < b : h >= a || h < b);
 const hyp = (ax, az, bx, bz) => Math.hypot(ax - bx, az - bz);
@@ -54,7 +54,7 @@ const LOUNGE_USES = LOUNGE_OPTS.map(o => o[0]);
 /** m: a kept agent this close to its Home Base's door walks back in (a few seconds: across the street); further — a walk
  *  round the blocks takes real minutes — it steps in at the door at once. */
 const KEEP_WALK_M = 40;
-const KEPT_VENUE = Object.freeze({ cafe: 'cafe', shop: 'shop', gym: 'gym', bar: 'restaurant', arcade: 'arcade', lounge_bar: 'lounge_bar', club: 'club' });
+const KEPT_VENUE = Object.freeze({ cafe: 'cafe', shop: 'shop', gym: 'gym', bar: 'restaurant', arcade: 'arcade', lounge_bar: 'lounge_bar', club: 'club', gallery: 'gallery' });
 
 // What a message (or a talk in the city) interrupted, it goes back to afterwards (Brain.bookmark / resumeActivity; 2026-10-12:
 // "the bug itself is that it causes a redo of the decision, dismissing what it had already planned"). Not work (the
@@ -262,6 +262,26 @@ export class Brain {
         if (a?.plan) { done.add(r[0]); this.interruptSoon(a); }
       }
     });
+    return done.size;
+  }
+  /** An event there is over (a debate ended: docs/features/debate.md): whoever is at, or bound for, a slot of one of its
+   *  uses on floor f of building b goes elsewhere — its order for it ends — and decides again. */
+  eventOver(b, f, uses) {
+    const B = this.W.buildings[b], L = B && !B.gone ? this.W.levels[B.lv[f]] : null; if (!L) return 0;
+    const now = this.sim.now(), done = new Set(), want = new Set(uses);
+    for (const it of L.items || []) {
+      const e = this.index.entry(b, f, it.id); if (!e) continue;
+      e.slots.forEach((s, k) => {
+        if (!want.has(s.use)) return;
+        for (const r of [...(this.res.get(this.key(b, f, it.id, k)) || [])]) {
+          const a = r[2] > now && !done.has(r[0]) ? this.sim.agents[r[0]] : null;
+          if (!a?.plan) continue;
+          done.add(r[0]);
+          const o = a.order; if (o && (o.kind === 'debate' || (o.kind === 'use' && want.has(o.use)))) this.endOrder(a);
+          this.interruptSoon(a);
+        }
+      });
+    }
     return done.size;
   }
   /** A player sat down or started playing at (x, z) on floor ctx: whoever was to be in that slot soon goes elsewhere. */
@@ -519,6 +539,13 @@ export class Brain {
   slotInfo(st) { return { b: st.b, f: st.f, id: st.id, k: st.k, ctx: st.ctx, arrive: st.arrive }; }
   /** Pick a free slot with one of `uses` on (b, f) and use it for dur world minutes ([min, max] or number). */
   useAt(a, P, b, f, uses, dur, o = {}) {
+    // (a use an event gives — a debate's benches, its lecterns — only while it gives it, to whom it gives it: eventUse)
+    const want = typeof uses === 'string' ? [uses] : [...uses];
+    if (want.some(u => EVENT_USES.has(u))) {
+      const ok = want.filter(u => !EVENT_USES.has(u) || this.eventUse(a, b, f, u));
+      if (!ok.length) return null;
+      uses = ok.length === 1 ? ok[0] : ok;
+    }
     const win = this.stayWindow(P, b, f, dur);
     let list = this.freeSlots(b, f, uses, a.i, win), st = null, hs = null;
     const B = this.W.buildings[b], snap = planMark(P);
@@ -773,7 +800,7 @@ export class Brain {
       }
       case 'use': return !o.decor && !!venue && inKeep(k, venue.b, venue.f);
       case 'meal': case 'floor': return !!venue && inKeep(k, venue.b, venue.f);
-      case 'park': case 'cafe': case 'gym': case 'shop': case 'restaurant': case 'arcade': case 'lounge_bar': case 'club':
+      case 'park': case 'cafe': case 'gym': case 'shop': case 'restaurant': case 'arcade': case 'lounge_bar': case 'club': case 'gallery':
         return venue ? inKeep(k, venue.b, venue.f) : (this.index.venues[kind] || []).some(v => inKeep(k, v.b, v.f));
       default: return true;
     }
@@ -1267,7 +1294,7 @@ export class Brain {
     if (econ && !econ.canSpend(a, kind, !!o.essential)) return null;
     let best = null, bs = Infinity;
     for (const v of list) {
-      if (o.exclude === v.b) continue;
+      if (o.exclude === v.b || (o.accept && !o.accept(v))) continue;
       const d = hyp(v.x, v.z, P.x, P.z);
       if (o.maxDist && d > o.maxDist && best) continue;
       const s = d * (0.5 + a.rng.next()) * (econ ? econ.venueFactor(v.b, v.f) : 1);
@@ -1415,6 +1442,8 @@ export class Brain {
     const lowFun = 1 - n.fun, lowSoc = 1 - n.social;
     const opts = [];
     const has = k => (this.index.venues[k] || []).length > 0;   // (nights out: only where the city has one)
+    // a debate on now in a Debate Hall (docs/features/debate.md): an event the city comes to watch, whatever the hour
+    if (has('debate') && this.index.venues.debate.some(v => this.debateLeft(v.b) > 0)) opts.push(['debate', 0.6 + lowFun * 0.9 + lowSoc * 0.9 + (weekend ? 0.4 : 0) + (1 - p.tr.act) * 0.3]);
     if (late) {
       if (p.tr.night && isOpen('restaurant', h)) opts.push(['bar', 1.2]);
       opts.push(['home', p.home ? 6 : 0], ['wander', p.home ? 0.3 : 2]);
@@ -1433,6 +1462,7 @@ export class Brain {
       if (this.loungeFor(a)) opts.push(['lounge', 1.6]);
       if (isOpen('arcade', h) && h < 22.75 && has('arcade')) opts.push(['arcade', 0.2 + lowFun * 0.9 + (weekend ? 0.5 : 0) + p.tr.act * 0.15]);
       if (isOpen('lounge_bar', h) && h >= 16.5 && h < 23 && has('lounge_bar')) opts.push(['lounge_bar', 0.35 + lowSoc * 1.3 + (h >= 18.5 ? 0.6 : 0) + (weekend ? 0.3 : 0)]);
+      if (isOpen('gallery', h) && has('gallery') && this.index.venues.gallery.some(v => this.sim.artHung?.(v.b, v.f)?.size)) opts.push(['gallery', 0.25 + lowFun * 0.7 + (weekend ? 0.45 : 0) + (1 - p.tr.act) * 0.25]);   // (free: a quiet look round the works)
       if (isOpen('club', h) && h < 23 && has('club')) opts.push(['club', 0.3 + lowFun * 0.9 + lowSoc * 0.6 + (weekend ? 1 : 0) + p.tr.night * 1.2]);
       opts.push(['chat', lowSoc * 2.5]);
       if (this.invitation(a)) opts.push(['visit', 3 + lowSoc * 3]);   // invited to someone's flat (server/world/edit.js flat.invite)
@@ -1496,6 +1526,8 @@ export class Brain {
       case 'lounge': return this.loungeVisit(a, P);
       case 'arcade': return this.arcadeVisit(a, P, h, venue);
       case 'lounge_bar': return this.loungeBarVisit(a, P, h, venue);
+      case 'gallery': return this.galleryVisit(a, P, h, venue);
+      case 'debate': return this.debateVisit(a, P, venue);
       case 'club': return this.clubVisit(a, P, h, venue);
       case 'chat': return this.chat(a, P);
       default: return false;
@@ -1621,6 +1653,37 @@ export class Brain {
     if (a.rng.chance(0.4)) this.useAt(a, P, v.b, v.f, ['relax', 'chat', 'eat'], [15, 35], { kind: 'lounge_bar', use: 'bar', ...this.drinkAt(a, P.t, 'lounge_bar', 'b') });
     return true;
   }
+  /** A gallery (docs/features/art.md): a slow walk round the works — a few frames, a while at each (the frames with a work
+   *  in them first: an empty wall isn't looked at), perhaps a sit on a bench to take one in. Free. */
+  galleryVisit(a, P, h, venue = null) {
+    // (a gallery with nothing on its walls is no place to go: only those showing works — server/art/art.js)
+    const shows = (b, f) => (this.sim.artHung?.(b, f)?.size || 0) > 0;
+    const v = venue || this.pickVenue(a, P, 'gallery', { accept: x => shows(x.b, x.f) }); if (!v || !shows(v.b, v.f)) return false;
+    // it stands before a frame showing a work, never an empty one or one on the building's own wall (2026-12-03, the
+    // product owner: "they should come see the art itself ... especially if they are staring at a blank wall"), a
+    // different one each time; when every such frame has someone at it, that's all there is to see for now
+    const hung = this.sim.artHung(v.b, v.f), seen = new Set();
+    const pick = list => { const on = list.filter(e => hung.has(e[0]) && !seen.has(e[0])); const e = on.length ? this.pickNear(a, on, P.x, P.z, this.W.buildings[v.b]) : null; if (e) seen.add(e[0]); return e; };
+    const first = this.useAt(a, P, v.b, v.f, 'art', [4, 9], { kind: 'gallery', pick });
+    if (!first) return false;
+    for (let q = a.rng.int(1, 4); q > 0; q--) if (!this.useAt(a, P, v.b, v.f, 'art', [3, 8], { kind: 'gallery', pick })) break;
+    if (a.rng.chance(0.35)) this.useAt(a, P, v.b, v.f, 'bench', [5, 12], { kind: 'gallery' });
+    return true;
+  }
+  /** Whether a body may take a slot of an event's use (shared/catalog.js EVENT_USES) at building b, floor f now: whoever
+   *  runs the event says (sim.eventUse: the Debate Hall); nobody runs one — nobody may. */
+  eventUse(a, b, f, use) { try { return !!this.sim.eventUse?.(a.p, b, f, use); } catch { return false; } }
+  /** Real seconds left of the debate on now in Debate Hall b (0: none) — the hall's own word (server/debate/hall.js). */
+  debateLeft(b) { try { return Math.max(0, Number(this.sim.debateLeft?.(b)) || 0); } catch { return 0; } }
+  /** A debate (docs/features/debate.md): a seat on the benches of a hall where one is on, there until it ends (the
+   *  world's minutes of the real time it has left, at the clock's rate) — or at least a while, when it has little left. */
+  debateVisit(a, P, venue = null) {
+    const on = v => this.debateLeft(v.b) > 0;
+    const v = venue || this.pickVenue(a, P, 'debate', { accept: on }); if (!v || !on(v)) return false;
+    const left = this.debateLeft(v.b) * Math.max(0, this.clock.rate) * this.clock.dayScale / 60;   // (world minutes)
+    const most = clamp(left, 10, 8 * 60);
+    return !!this.useAt(a, P, v.b, v.f, 'debate', [Math.min(20, most), most], { kind: 'debate', place: this.placeName(v.b, v.f) });
+  }
   /** A club: the cover at the door, a drink at the bar, the dance floor; a VIP booth for those who can afford a table. */
   clubVisit(a, P, h, venue = null) {
     const v = venue || this.pickVenue(a, P, 'club'); if (!v) return false;
@@ -1668,7 +1731,7 @@ export class Brain {
   jogTrail(a, P, A0) {
     const W = this.nav.walk();
     if (!W || A0.node < 0) return false;
-    for (const q of this.nav.spurPts(P.x, P.z, A0.node).slice(1)) P.move(q.x, q.y, q.z, a.p.speed, A.walk, U.walk, { ctx: CTX_OUT });
+    for (const q of (A0.via ? this.nav.accessPts(A0) : this.nav.spurPts(P.x, P.z, A0.node)).slice(1)) P.move(q.x, q.y, q.z, a.p.speed, A.walk, U.walk, { ctx: CTX_OUT });   // (a world module's: along its paths)
     const speed = JOG_SPEED * a.rng.float(0.9, 1.12), hs = P.t;
     for (const n of W.trail(A0.node, a.rng.float(300, 1100), a.rng).slice(1)) P.move(W.X[n], W.Y[n], W.Z[n], speed, A.jog, U.jog, { ctx: CTX_OUT });
     const he = P.t;
@@ -1870,6 +1933,7 @@ export class Brain {
         if (o.decor) return this.decorEntry(o.decor)?.slots.some(s => s.use === o.use && this.decorAct(s)) ? null : 'nowhere';
         const v = venue, e = v ? this.index.entry(v.b, v.f, o.piece) : null;
         if (!e || !e.slots.some(s => s.use === o.use)) return 'nowhere';
+        if (EVENT_USES.has(o.use) && !this.eventUse(a, v.b, v.f, o.use)) return 'not_now';   // (a lectern: its debater's, while it is on)
         const vk = this.W.levels[this.W.buildings[v.b]?.lv?.[v.f]]?.venue;
         return vk && econ && !econ.canSpend(a, vk) ? 'no_money' : null;
       }
@@ -1880,7 +1944,8 @@ export class Brain {
       }
       // a floor by its name ("the IT floor": its owner named it — server/agent-world.js places): it is there
       case 'floor': { const B = venue ? this.W.buildings[venue.b] : null; return B && !B.gone && venue.f >= 0 && venue.f < B.floors ? null : 'nowhere'; }
-      case 'park': case 'cafe': case 'gym': case 'shop': case 'restaurant': case 'arcade': case 'lounge_bar': case 'club': {
+      case 'debate': return (venue ? this.debateLeft(venue.b) > 0 : (this.index.venues.debate || []).some(v => this.debateLeft(v.b) > 0)) ? null : 'not_now';
+      case 'park': case 'cafe': case 'gym': case 'shop': case 'restaurant': case 'arcade': case 'lounge_bar': case 'club': case 'gallery': {
         if (econ && !econ.canSpend(a, kind, kind === 'restaurant')) return 'no_money';
         if (venue) return null;
         return (this.index.venues[kind] || []).length ? null : 'nowhere';
@@ -2107,6 +2172,8 @@ export class Brain {
         case 'shop': ok = this.shopVisit(a, P); break;
         case 'arcade': ok = this.arcadeVisit(a, P, h); break;
         case 'lounge_bar': ok = this.loungeBarVisit(a, P, h); break;
+        case 'gallery': ok = this.galleryVisit(a, P, h); break;
+        case 'debate': ok = this.debateVisit(a, P); break;
         case 'club': ok = this.clubVisit(a, P, h); break;
         case 'jog': ok = this.jog(a, P); break;
         case 'dance': {

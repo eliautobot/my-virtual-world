@@ -20,7 +20,7 @@ import { QB } from './qb.js';
 import { GU } from './scene.js';
 import { buildRoomMap, clearRoomMap } from './room-light.js';
 import { standIns } from './warm.js';
-import { STY, FACADE, facadeCols, isStore } from './buildings.js';
+import { STY, facadeCols, facadeOpening, isStore } from './buildings.js';
 
 export const WALL_H = { up: 3.25, cut: 1.2, down: 0.12, fp: 3.25 };   // fp: first person in Play mode (with a ceiling)
 const WALL_COL = { office: '#e6e4df', hq: '#eceae6', apartment: '#efe8dc', cafe: '#eadfcf', restaurant: '#ecdcc8', shop: '#ebe7e0', gym: '#dfe3e6' };
@@ -62,7 +62,7 @@ const TABLE_KEEP = Object.freeze({ bar_counter: -0.15 });
 function dims(e) {
   const d = CATALOG[e.t]; if (!d) return null;
   const rect = e.it ? itemRect(e.it, d.rect) : d.rect, S = INDOOR_SIGNS[e.t];
-  if (S && e.it) { const F = signFace(e.it), top = F.y + F.h / 2 + 0.09; return { rect, y0: S.family === 'wall' ? F.y - F.h / 2 - 0.06 : 0, y1: top }; }
+  if (S && e.it) { const F = signFace(e.it), top = F.y + F.h / 2 + 0.09; return { rect, y0: S.mount === 'wall' ? F.y - F.h / 2 - 0.06 : 0, y1: top }; }
   return { rect, y0: d.lift || 0, y1: Math.max((d.lift || 0) + 0.15, d.h || 1) };   // (an Amazon picture: on its wall, not below it)
 }
 export class Interiors {
@@ -353,7 +353,10 @@ export class Interiors {
     if (!B || B.gone || B.type === 'park') return (this.cutY = 1e6);
     const lvIdx = B.lv[f], L = this.world.levels[lvIdx];
     if (!L) return (this.cutY = 1e6);
-    const H = WALL_H[mode] ?? WALL_H.cut, y0 = floorAt(B, f);
+    // a hall with a shell of its own (a Debate Hall's: render/debate-hall.js draws its walls, windows and roof, inside and
+    // out, cut by the same uCutY): no walls or ceiling of ours; in Play mode nothing cut (its roof seen from inside), in the
+    // full view its walls whole (its roof off, to look in), cut down like any other in the cutaway
+    const custom = B.shell === 'custom', H = WALL_H[mode] ?? WALL_H.cut, y0 = floorAt(B, f);
     this.roomMs = buildRoomMap(B, f, L, y0);   // (its light: render/room-light.js, render/light.js)
     const fq = new QB({ aPat: 1, aFC: 3, aL: 2 });
     this.zones(fq, B, L, y0 + 0.006);
@@ -361,8 +364,8 @@ export class Interiors {
     fb.push(B.x, y0, B.z, bRot(B));
     const ib = interiorBounds(B);
     fb.col('#8d8a84'); fb.box(ib.x0, -0.25, ib.z0, ib.x1, 0.002, ib.z1, 'b');
-    this.perimeter(fb, B, f, H);
-    if (mode === 'fp') { fb.col('#eceae4'); fb.box(ib.x0, H, ib.z0, ib.x1, H + 0.12, ib.z1, 't'); }   // the ceiling over the eyes
+    if (!custom) this.perimeter(fb, B, f, H);
+    if (mode === 'fp' && !custom) { fb.col('#eceae4'); fb.box(ib.x0, H, ib.z0, ib.x1, H + 0.12, ib.z1, 't'); }   // the ceiling over the eyes
     this.partitions(fb, L, H);
     const items = [];
     for (const it of L.items) {
@@ -376,14 +379,13 @@ export class Interiors {
     const G = fb.build();
     this.addMeshes(this.foc, [[fq.build(), this.floorMat, false], [G.geo, this.shellMat, true], [G.glass, this.shellGlass, false]]);
     this.dressRun(this.foc);
-    return (this.cutY = y0 + H);
+    return (this.cutY = !custom ? y0 + H : mode === 'fp' ? 1e6 : mode === 'up' ? y0 + (B.hallH || H) + 0.05 : y0 + H);
   }
   perimeter(f, B, fl, H) {
     const hw = B.w / 2, hd = B.d / 2, t = WALL_T, sty = STY[B.style] ?? 3, fp = footprint(B);
     const frontK = ((Math.round((B.rot || 0) / 90) % 4) + 4) % 4;
     const WF = [[fp.x0, fp.z1], [fp.x1, fp.z1], [fp.x1, fp.z0], [fp.x0, fp.z0]];
     const LF = [[[-hw, hd], [hw, hd]], [[hw, hd], [hw, -hd]], [[hw, -hd], [-hw, -hd]], [[-hw, -hd], [-hw, hd]]];
-    const [, ww, sill, head] = FACADE[sty];
     const wallCol = WALL_COL[B.type] || '#e8e6e1';
     for (let j = 0; j < 4; j++) {
       const k = (j + frontK) % 4, wa = WF[k], [la, lc] = LF[j];
@@ -402,7 +404,8 @@ export class Interiors {
       } else {
         const { n, cw, off } = facadeCols(sty, len);
         for (let i = 0; i < n; i++) {
-          const c = off + (i + 0.5) * cw, a = c - ww / 2, b = c + ww / 2;
+          const w = facadeOpening(sty, fl, i, n); if (!w) continue;   // (a museum's blank stone: render/buildings.js facadeOpening)
+          const [ww, sill, head] = w, c = off + (i + 0.5) * cw, a = c - ww / 2, b = c + ww / 2;
           if (door && a < door[1] && b > door[0]) continue;
           open.push([a, b, sill, head, true]);
         }

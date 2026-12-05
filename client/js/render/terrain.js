@@ -267,7 +267,11 @@ export class Terrain {
       if (p.y < floor) { p.y = floor; camera.updateMatrixWorld(); }
       return;
     }
-    const h = this.surfaceAt(p.x, p.z) + 2.5 * (1 - fp);
+    // a pose held on purpose (camera.js pinTo: a PC's or an arcade machine's screen, a catch held up, a close shot) is put
+    // where it is wanted, often at a person's eye height on a ground floor or the shore: there it is only kept out of the
+    // ground (0.35 m). Lifted the orbit's 2.5 m and not turned, its subject fell out of the bottom of the picture.
+    const held = cc?.pin ? Math.min(1, Math.max(0, cc.pinK || 0)) : 0;
+    const h = this.surfaceAt(p.x, p.z) + (2.5 - 2.15 * held) * (1 - fp);
     if (p.y < h) { p.y = h; camera.updateMatrixWorld(); }
   }
 

@@ -12,6 +12,7 @@ import { makeFurnMat } from './mats.js';
 import { lettering } from './airport.js';
 import { modulesOf } from '/shared/world-modules.js';
 import { toWorldAt } from '/shared/airport-layout.js';
+import { arrivalSpec } from '/shared/module-arrival.js';
 import { RADIO_STUDIO, RADIO_TOWER, RADIO_DISHES, RADIO_DOOR, RADIO_PARKING, RADIO_LIGHTS, RADIO_ROAD_END, RADIO_DRIVE, RADIO_SURFACES } from '/shared/radio-layout.js';
 
 const SURF = { paving: '#c9c4b8', asphalt: '#4a4f55', gravel: '#9aa0a6', grass: null };   // (grass: the ground's own)
@@ -100,9 +101,13 @@ function grounds(m) {
   // the car park's bays: a line between each two, the near row nose to the walk, the far row nose to the road, none
   // across the drive; a line along each row's back
   f.col(line);
+  // (the near row: none across the walkway from the aisle to the door — shared/module-arrival.js — its zebra instead)
+  const ways = arrivalSpec('radio').walkways, inWay = (s0, fz) => ways.some(([a, b, c, d]) => s0 >= a - 0.01 && s0 < c && fz > b + 0.01 && fz < d - 0.01);
+  for (const [a, b, c, d] of ways) for (let s = a + 0.3; s < c - 0.35; s += 0.9) f.box(s, P1, b + 0.3, s + 0.45, M1, d - 0.3, 'b');
   for (const [s0, s1] of park.rows) {
     for (let fz = park.f0; fz <= park.f1 + 0.01; fz += park.bay) {
       if (s0 >= park.aisle[1] && fz > RADIO_DRIVE.f0 - 0.01 && fz < RADIO_DRIVE.f1 + 0.01) continue;
+      if (inWay(s0, fz)) continue;
       f.box(s0 + 0.3, P1, fz - 0.06, s1 - 0.3, M1, fz + 0.06, 'b');
     }
     const back = s0 >= park.aisle[1] ? s1 - 0.3 : s0 + 0.3;

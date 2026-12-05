@@ -20,6 +20,7 @@ import { hullAt, waterMarks } from './water-marks.js';
 import { boatQuat, BOATS } from '/shared/boat-model.js';
 import { heights, waterUnder } from './sea-probe.js';
 import { setCalm, CALM_N } from './water.js';
+import { setLampHeads } from './lamp-light.js';
 
 const FAR = 3500;   // m: docks farther than this are not drawn
 const SURF = { walk: '#b9b4aa', asphalt: '#4b4e53', pavers: '#bfae94', gravel: '#a39882' };
@@ -413,6 +414,8 @@ function build() {
     meshes.set(key, mesh); group.add(mesh);
   }
   for (const [key, mesh] of meshes) if (!keep.has(key)) unbuild(key, mesh);
+  // (the lamps on its land: their light on the ground after dark — render/lamp-light.js; a lamp's head on its arm, +s)
+  setLampHeads('docks', list.flatMap(m => DOCKS[m.kind].plan.lamps.map(([s, fz]) => ({ ...toWorldAt(m, s + 0.62, fz), r: 10, k: 0.75 }))));
 }
 function unbuild(key, mesh) { group.remove(mesh); mesh.geometry.dispose(); for (const c of mesh.children) { c.geometry.dispose(); c.material.map?.dispose(); c.material.dispose(); } meshes.delete(key); }
 /** Every dock built again on the next frame (the ground changed under them). */

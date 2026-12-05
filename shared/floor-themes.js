@@ -6,7 +6,10 @@
 // ↺ Reset to auto gives the building's own floor back. The layout can be kept with 💾 Save layout (shared/edit.js). A
 // theme with a venue makes the floor that kind of place for the city: a café, a restaurant, a shop or a gym is a business
 // residents come to (server/economy/businesses.js); an arcade, a lounge or a club is a night out for the whole city, with
-// its own staff and menu (shared/nightlife.js). Floors with flats keep their flats; parks and the airport have none.
+// its own staff and menu (shared/nightlife.js). A floor of flats laid out as another theme loses its flats — the people
+// living there find homes elsewhere, as when the Office Configurator plans it (2026-12-03, the product owner: a floor made
+// Residential couldn't be given another theme); a flat sold or let for Virtual Coin keeps its floor (the economy's guard).
+// Parks and the airport have no themes.
 
 import { flatsWhy } from './flat-plan.js';
 
@@ -20,6 +23,9 @@ export const FLOOR_THEMES = Object.freeze([
   { id: 'gym', name: 'Gym', icon: '🏋️', venue: 'gym', blurb: 'Treadmills, weights, mats and lockers: a gym residents come to.' },
   { id: 'office', name: 'Open Office', icon: '💼', venue: null, blurb: 'Desk clusters, meeting rooms, offices and a kitchen.' },
   { id: 'conference', name: 'Conference', icon: '📊', venue: null, blurb: 'A boardroom and meeting rooms with screens and whiteboards, a reception and a coffee point.' },
+  // (2026-12-03, the product owner: "the art gallery ... a floor theme ... for private events users and agents can add to
+  // their buildings"): its art frames hang the owner's and their agents' works (docs/features/art.md); the city visits
+  { id: 'gallery', name: 'Art Gallery', icon: '🖼️', venue: 'gallery', blurb: 'White hanging walls in bays, art frames on every wall for your works and your agents\' (or a show of theirs), gallery benches, sculpture, easels by the way in. A gallery the city comes to see.' },
   // (2026-11-30, the product owner: "a new floor theme 'Residential' so that it makes the floor into flats/apartments"):
   // flats off a corridor, as an apartment building's floors, in any building — homes residents and agents move into
   { id: 'residential', name: 'Residential', icon: '🛏️', venue: null, flats: true, blurb: 'Flats off a corridor: studios, one- and two-bedroom flats with their own kitchen and bathroom. Homes residents and your agents can move into.' },
@@ -27,8 +33,9 @@ export const FLOOR_THEMES = Object.freeze([
 export const THEME_IDS = FLOOR_THEMES.map(t => t.id);
 export const themeOf = id => FLOOR_THEMES.find(t => t.id === id) || null;
 
-/** Why floor f of building B can't take theme `theme` (any theme: null), or null. L: its layout. A floor with flats keeps
- *  its flats (its people live there); Residential makes a floor flats: not the street floor (it has the way in). */
+/** Why floor f of building B can't take theme `theme` (any theme: null), or null. L: its layout. Residential makes a
+ *  floor flats: not the street floor (it has the way in), not a floor of flats already. Another theme on a floor of flats
+ *  takes them away (server/world/edit.js levelOp: their people move out). */
 export function themeWhy(B, f, L = null, theme = null) {
   if (!B || B.gone) return 'No such building';
   if (B.type === 'park') return 'Parks have no floor themes';
@@ -40,7 +47,6 @@ export function themeWhy(B, f, L = null, theme = null) {
     if (no) return no;
     return null;
   }
-  if ((B.type === 'apartment' && f > 0) || L?.units?.length) return 'Floors with flats keep their flats';
   return null;
 }
 /** Whether floor layout L is flats (an apartment building's floors, a Residential floor anywhere): homes. */

@@ -43,9 +43,10 @@ async function voiceOptions(sel, connection, cur, fallback, first = null) {
   let list = [];
   try { list = (await getJSON(`/api/voice/voices?connection=${connection}`)).voices || []; } catch (e) { sel.innerHTML = `<option value="">Its usual voice (${esc(e.message)})</option>`; sel.disabled = false; return; }
   if (cur && !list.some(v => v.id === cur)) list.unshift({ id: cur, label: cur });
-  if (first !== null) { sel.innerHTML = groupedVoices(list, cur, first); sel.disabled = false; return; }
+  if (first !== null) { sel.innerHTML = groupedVoices(list, cur, first); sel.disabled = false; return list; }
   sel.innerHTML = `<option value="">Its usual voice${fallback ? ` (${esc(fallback)})` : ''}</option>${list.map(v => `<option value="${esc(v.id)}"${v.id === cur ? ' selected' : ''}>${esc(v.label || v.id)}${v.lang ? ` · ${esc(v.lang)}` : ''}${v.gender ? ` · ${esc(v.gender)}` : ''}</option>`).join('')}`;
   sel.disabled = false;
+  return list;
 }
 /** A service's voices as <option>s under their language (when the service says), after a first option of its own. */
 function groupedVoices(list, cur, first) {
@@ -291,6 +292,7 @@ export async function agentVoiceSection(C, el) {
         <option value="owner"${v.audience === 'owner' ? ' selected' : ''}>Only me (and those I share ${esc(C.name)} with to manage)</option></select></label>
     </div>
     <p class="hint">In the city its voice comes from where it stands: louder near, from its side, echoing indoors, muffled through a floor. Its speech bubble shows either way.</p>
+    <p class="hint sv-warn bad" hidden></p>
     <div class="row"><button type="button" class="btn small sv-try">▶ Hear ${esc(C.name)}</button><span class="hint sv-out" aria-live="polite"></span></div>`;
   const q = s => el.querySelector(s);
   const save = async (patch, msg) => {
@@ -303,7 +305,11 @@ export async function agentVoiceSection(C, el) {
     const s = q('.sv-vsel'), chosen = (v.voices || {})[svcId] && !(v.auto || {})[svcId] ? v.voices[svcId] : (v.connection === svcId ? v.voice : '');
     const picked = now.chosen ? '' : now.voice || '';
     voiceOptions(s, svcId, chosen || '', null, `<option value=""${chosen ? '' : ' selected'}>${esc(picked ? `Picked for it: ${picked}` : 'Picked for it')}</option>`)
-      .then(() => {
+      .then(list => {
+        // a voice that doesn't suit its character (2026-12-04, the product owner: a man's voice from a woman's body): said
+        // so — the one picked for it is always of its character's
+        const g = o.agent.gender, vg = (list || []).find(x => x.id === (now.voice || ''))?.gender, w = q('.sv-warn');
+        if (w && g && vg && g !== vg) { w.hidden = false; w.textContent = `⚠ ${C.name}'s character is a ${g === 'male' ? 'man' : 'woman'}, and this is a ${vg === 'male' ? 'man' : 'woman'}'s voice — choose one that suits it, or let one be picked for it.`; }
         // the voice by its name a person reads (Heart — American English, female), in the list and in the line above it
         const lv = picked && [...s.options].find(x => x.value === picked); if (lv && s.options[0]) s.options[0].textContent = `Picked for it: ${lv.textContent}`;
         const cv = [...s.options].find(x => x.value && x.value === (now.voice || '')), b = el.querySelector('p.hint b');

@@ -2,6 +2,7 @@
 // Interior layout generators. All coordinates are building-local (origin = footprint centre, +z = front/entrance).
 // Placement uses exact rectangle tests (items, reserved clearances, walls) so furniture can sit flush to walls.
 import { CATALOG } from '../../shared/catalog.js';
+import { DEB_HALL, DEB_BAY, DEB_BAYS, DEB_FOYER } from '../../shared/debate-layout.js';
 import { aboDefault } from '../../shared/abo-replace.js';
 import { CAFE_STYLES } from '../../shared/floor-themes.js';
 import { WALL_T } from '../../shared/constants.js';
@@ -13,6 +14,7 @@ import { RNG } from '../../shared/rng.js';
 import { packUnits, fitRow, flatFrame, middleCore, planFlats } from '../../shared/flat-plan.js';
 import { planOffice, OFFICE_LAYOUTS } from '../../shared/office-plan.js';
 import { kitchenLayout, PASS_BAND, kitchenNeeds, placeMenu } from '../../shared/kitchen-module.js';
+import { INDOOR_SIGNS } from '../../shared/signs.js';
 
 const P = Math.PI, H = Math.PI / 2;
 const IW = 0.06;               // interior wall half thickness
@@ -2319,14 +2321,213 @@ export function conferenceFloor(L, o = {}) {
   });
   for (const [x, z] of [[ix0 + 0.4, iz1 - 0.4], [ix1 - 0.4, iz1 - 0.4]]) L.tryAdd('plant', [[x, z]]);
 }
+/**
+ * A gallery (Floor Themes, docs/features/art.md): white hanging walls stand in bays from the back towards the front, an
+ * art frame on each of their faces every couple of metres (now and then a grand one), all of a floor's walls the same
+ * length — never on the building's own walls, where its windows are (a small floor gets two short display walls across it
+ * instead),
+ * a backless bench in each bay facing its walls (no sculpture: the art is the works), an easel either side of the way in and a
+ * reception desk by the street floor's entrance (a post for an attendant: server/agent-posts/). The frames are empty: the
+ * floor's owner and their agents hang works in them (server/art/art.js); the floor is a gallery the city visits.
+ */
+export function galleryFloor(L, o = {}) {
+  const base = L.rng.int(1, 2 ** 30), D = (...k) => dice(base, ...k);
+  const { ix0, ix1, iz0, iz1 } = L, ground = !!o.ground, W = ix1 - ix0, Dp = iz1 - iz0, dr = L.b.door;
+  // (an Art Center's street floor: its lobby at the front — the reception where its shows are booked — the hall behind)
+  const lobby = ground && (o.lobby ?? !!L.b.artcenter) && Dp >= 22 && W >= 24 && !!dr;
+  L.name = o.name || 'Gallery'; L.venue = 'gallery';
+  L.zone(ix0, iz0, ix1, iz1, D('finish').pick(['pale_oak', 'concrete', 'terrazzo', 'wood', 'marble']));
+  placeCore(L);
+  if (ground) reserveEntrance(L, 3.8);
+  const core = L.b.core, cx = core ? core.x : (ix0 + ix1) / 2;
+  if (lobby) artLobby(L, D);
+  else if (ground) L.with(D('reception'), () => L.tryAdd('reception', [[dr.x + 4.2, iz1 - 2.1, P], [dr.x - 4.2, iz1 - 2.1, P], [ix1 - 2.0, iz1 - 2.1, P], [ix0 + 2.0, iz1 - 2.1, P]]));
+  const style = D('style').pick(['gallery', 'gallery', 'oak', 'gilded', 'float']), bench = D('bench').pick(['#2f3033', '#5b4636', '#3e4a5a', '#7b2f2f', '#d8d2c6']);
+  // a frame on a wall face (axis/line/inward as against()), its middle at t, its opening fw × fh: kept off everything placed
+  // so far (walls, the lift, the ways kept clear, other frames) with room in front to stand back and look
+  const SIZES = [[1.0, 0.75], [0.75, 1.0], [0.85, 0.85], [1.2, 0.8], [0.8, 1.1], [0.9, 0.7]];
+  const hang = (type, axis, line, inward, t, fw, fh) => {
+    const def = CATALOG[type], off = inward * (0.002 - def.rect[1]), T = INDOOR_SIGNS[type];
+    const it = axis === 'z' ? { t: type, x: r3(t), z: r3(line + off), r: inward > 0 ? 0 : P } : { t: type, x: r3(line + off), z: r3(t), r: inward > 0 ? H : -H };
+    if (style !== 'gallery') it.v = style;
+    if (fw !== T.face.w || fh !== T.face.h) { it.fw = r3(fw); it.fh = r3(fh); }
+    const bb = itemAABB(it, def.rect), look = itemAABB(it, [def.rect[0], def.rect[3], def.rect[2], 1.05]);
+    if (!L.inside(bb) || !L.inside(look) || !L.isFree(bb, 0.02) || !L.isFree(look, 0)) return null;
+    L.items.push(it); L.mark(bb, K_RESERVE);
+    return it;
+  };
+  const pick = (k, ...kk) => { const r = D('size', k, ...kk); return SIZES[r.int(0, SIZES.length - 1)]; };
+  // the hanging walls: across the floor, a central aisle kept from the way in to the lift
+  const front = iz1 - (lobby ? ART_LOBBY_D : ground ? 4.8 : 3.0), back = iz0 + 2.4, bays = [];
+  if (W >= 11 && front - back >= 3.4) {
+    const n = Math.max(1, Math.round(W / 5.6) - 1), xs = [];
+    for (let i = 1; i <= n; i++) { const x = ix0 + (W * i) / (n + 1); if (Math.abs(x - cx) >= 1.9 && Math.abs(x - dr.x) >= 1.9) xs.push(x); }
+    // every hanging wall the same length (2026-12-03, the product owner: "why are some of the walls longer than others?"):
+    // each as long as it can be, clear of the lift and its doors; one the lift cuts well short is left out, and the rest
+    // start where the shortest of them does
+    const room = xs.map(x => { let z0 = back; while (z0 < front - 3 && !L.isFree({ x0: x - IW, z0, x1: x + IW, z1: front }, 0.1)) z0 += 0.2; return { x, z0 }; }).filter(q => front - q.z0 >= 3);
+    const longest = Math.max(0, ...room.map(q => front - q.z0)), kept = room.filter(q => front - q.z0 >= longest * 0.8), z0 = Math.max(back, ...kept.map(q => q.z0));
+    for (const [k, { x }] of kept.entries()) {
+      L.wall(x, z0, x, front, 0);
+      bays.push({ x, z0, z1: front });
+      const len = front - z0, m = Math.max(1, Math.floor((len - 0.4) / 2.2));
+      for (const side of [-1, 1]) for (let j = 0; j < m; j++) {
+        const z = z0 + (len * (j + 0.5)) / m, grand = m >= 3 && j === Math.floor(m / 2) && D('grand', k, side).chance(0.55);
+        const [fw, fh] = grand ? [Math.min(1.9, len / m * 1.6), 1.15] : pick(k, side, j);
+        hang(grand ? 'art_frame_grand' : 'art_frame', 'x', x + side * IW, side, z, Math.min(fw, len / m - 0.45), fh);
+      }
+    }
+  }
+  // a floor with no room for bays: short display walls across it, either side of the way from the entrance to the lift
+  // (never the building's own walls: their windows — 2026-12-03, the product owner: "we shouldnt put art on the outer walls
+  // of a building since there are windows")
+  const cross = [];
+  if (!bays.length) {
+    const zc = front - back >= 3.4 ? (back + front) / 2 : (iz0 + iz1) / 2, gap0 = Math.min(cx, dr.x) - 1.6, gap1 = Math.max(cx, dr.x) + 1.6;
+    const spans = [[ix0 + 1.4, gap0, -1], [gap1, ix1 - 1.4, 1]].filter(([xa, xb]) => xb - xa >= 2.2 && L.isFree({ x0: xa, z0: zc - IW, x1: xb, z1: zc + IW }, 0.1));
+    const same = Math.min(...spans.map(([xa, xb]) => xb - xa));   // (both the same length, each against its own side's end)
+    for (const [xa0, xb0, side] of spans) {
+      const xa = side < 0 ? xb0 - same : xa0, xb = side < 0 ? xb0 : xa0 + same;
+      L.wall(xa, zc, xb, zc, 0);
+      cross.push({ x: (xa + xb) / 2, z: zc });
+      const len = xb - xa, m = Math.max(1, Math.floor((len - 0.4) / 2.2));
+      for (const face of [-1, 1]) for (let j = 0; j < m; j++) { const [fw, fh] = pick('cross', side, face, j); hang('art_frame', 'z', zc + face * IW, face, xa + (len * (j + 0.5)) / m, Math.min(fw, len / m - 0.45), fh); }
+    }
+  }
+  // a bench in each bay, facing its walls (on a floor too small for bays, one before each display wall, facing it)
+  for (const c of cross) L.tryAdd('gallery_bench', [[c.x, c.z + 1.6, 0], [c.x, c.z - 1.6, 0], [c.x, c.z + 2.1, 0], [c.x, c.z - 2.1, 0]], { c: bench }, 0.3);
+  const xsB = bays.length ? [ix0, ...bays.map(b => b.x), ix1] : [];
+  for (let i = 0; i + 1 < xsB.length; i++) {
+    const a = xsB[i], b = xsB[i + 1]; if (b - a < 3.6) continue;
+    const zb = bays.length ? (Math.max(back, Math.min(...bays.map(q => q.z0))) + front) / 2 : (iz0 + iz1) / 2;
+    L.tryAdd('gallery_bench', [[(a + b) / 2, zb, H], [(a + b) / 2, zb + 1.2, H], [(a + b) / 2, zb - 1.2, H]], { c: bench }, 0.3);
+  }
+  // an easel either side of the way in (a featured work), the reception and plants on the street floor
+  if (ground) {
+    for (const side of [-1, 1]) {
+      for (const [dx, dz] of [[2.6, 2.4], [3.1, 3.2], [2.2, 4.4]]) {
+        const it = { t: 'art_easel', x: r3(dr.x + side * dx), z: r3(iz1 - dz), r: 0, ...(D('easel').chance(0.5) ? { v: 'museum' } : {}) };
+        const bb = itemAABB(it, CATALOG.art_easel.rect), look = itemAABB(it, [-0.5, 0.26, 0.5, 1.4]);
+        if (L.inside(bb) && L.inside(look) && L.isFree(bb, 0.1) && L.isFree(look, 0)) { L.items.push(it); L.mark(bb, K_ITEM); L.mark(look, K_RESERVE); break; }
+      }
+    }
+    for (const x of [ix0 + 0.45, ix1 - 0.45]) L.tryAdd('plant_tall', [[x, iz1 - 0.45]]);
+  } else for (const [x, z] of [[ix0 + 0.45, iz1 - 0.45], [ix1 - 0.45, iz1 - 0.45]]) L.tryAdd('plant_tall', [[x, z]]);
+  return null;
+}
+/** How deep an Art Center's lobby is, from its front wall (galleryFloor: its hanging walls start behind it). */
+export const ART_LOBBY_D = 12.2;
+/** Its layout's version: an Art Center laid out under an older one gets the new lobby when the server starts
+ *  (server/world/generate.js artLobbies), unless its street floor was furnished by hand. */
+export const ART_LOBBY_V = 3;
+/**
+ * An Art Center's lobby (2026-12-03, the product owner: "a way nicer reception lobby and reception desk ... art shows
+ * ... through the reception desk"): a marble floor; the long curved reception desk facing the way in, where its shows are
+ * seen and booked (render/art-lobby.js); behind it the screen of what is on in its halls; tall plants either side of it;
+ * a lounge corner either side of the walk in (a sofa, club chairs across a stone table on a rug, a lamp); plants by the
+ * front windows; an island of warm oak under the reception, a lantern hung over each lounge (nothing hung before the screen).
+ * The easels by the way in are the gallery's (galleryFloor).
+ */
+function artLobby(L, D) {
+  const { ix0, ix1, iz1 } = L, dr = L.b.door, z0 = iz1 - ART_LOBBY_D;
+  L.zone(ix0, z0 - 0.4, ix1, iz1, D('lobby-finish').pick(['marble', 'terrazzo']));
+  L.zone(dr.x - 6.6, iz1 - 11.7, dr.x + 6.6, iz1 - 4.3, 'smoked_oak');   // (an island of warm oak under the reception and its screen)
+  L.addFixed('art_reception', dr.x, iz1 - 7.2, 0);
+  L.reserve(dr.x - 3.2, iz1 - 6.4, dr.x + 3.2, iz1 - 4.4);   // (room before it to come up to the desk)
+  L.addFixed('show_board', dr.x, iz1 - 10.3, 0);
+  for (const side of [-1, 1]) L.tryAdd('plant_tall', [[dr.x + side * 3.4, iz1 - 10.2], [dr.x + side * 3.6, iz1 - 9.6]]);
+  const VEL = ['#24405a', '#2f4a3a', '#5a2a2e', '#3a3550'], LEA = ['#8a5a34', '#6b4a33', '#a0673e'];
+  for (const side of [-1, 1]) for (const gx of [dr.x + side * 11.5, dr.x + side * 19.5]) {
+    if (gx - 2.4 < ix0 + 0.5 || gx + 2.4 > ix1 - 0.5) continue;
+    const gz = iz1 - 8.6, put = (t, dx, dz, r = 0, c = null) => L.add(t, gx + dx, gz + dz, r, c ? { c } : null);
+    const vel = D('lobby-vel', side, gx).pick(VEL), lea = D('lobby-lea', side, gx).pick(LEA);
+    put('organic_rug', 0, 1.6, 0, '#d9cbb2');
+    if (!put('sofa_lounge', 0, 0.52, 0, vel)) continue;
+    put('stone_table', 0, 1.55);
+    put('club_chair', -1.35, 2.4, 2.36, lea); put('club_chair', 1.35, 2.4, -2.36, lea);
+    put('side_lamp_table', 1.62, 0.32, 0); put('floor_lantern', -1.62, 0.3);
+    put('paper_pendant', 0, 1.55);   // (a lantern hung over its table)
+  }
+  for (const x of [ix0 + 0.5, ix1 - 0.5]) for (const z of [iz1 - 0.5, z0 + 0.5]) L.tryAdd('plant_tall', [[x, z]]);
+}
+/**
+ * A Debate Hall's chamber (docs/features/debate.md; the product owner, 2026-12-04: "large, and high capacity ... classy,
+ * think harvard and british universities"; then "the inside of the debate hall needs a way better reception area thats
+ * both more grandiose and more welcoming add the show board ... directly behind the reception desk"): an oak floor, a
+ * crimson carpet down the floor of the house between the benches; at its far end the moderator's dais under the hall's
+ * screen; the two lecterns facing each other across the floor, turned a little to the house; tiers of benches down both
+ * long sides facing the floor (each tier a step higher, a cross aisle half way, each row a walk before it to come to its
+ * seats); brass chandeliers down the middle. By the door its entrance hall: a floor of chequered marble, a crimson runner
+ * from the door to the reception — a long curved counter of carved oak facing whoever comes in, the hall's board of what
+ * is on right behind it (a monumental carved screen) — the way round it either side into the chamber; leather lounges
+ * either side under the gallery with brass lamps and palms, trophy cabinets along the walls, a chandelier over the runner.
+ * Returns the seats it has.
+ */
+export const DEB_TIERS = 5;
+function debateChamber(L) {
+  const { ix0, ix1, iz0, iz1 } = L, dr = L.b.door, cx = dr ? dr.x : 0;
+  L.name = 'Debating Chamber'; L.venue = 'debate';
+  const foyer = iz1 - DEB_FOYER, floor0 = iz0 + 3.6;
+  L.zone(ix0, iz0, ix1, iz1, 'wood_dark');
+  L.zone(cx - 4.9, floor0, cx + 4.9, foyer - 1.4, 'crimson');
+  L.zone(ix0, foyer, ix1, iz1, 'chequer');
+  L.zone(cx - 1.6, iz1 - 7.0, cx + 1.6, iz1, 'crimson');   // (the runner from the door to the reception)
+  // the reception, facing the door; its board of what is on right behind it
+  L.addFixed('debate_board', cx, foyer + 0.75, 0);
+  L.addFixed('debate_reception', cx, iz1 - 8.3, 0);
+  L.reserve(cx - 1.8, iz1 - 7.1, cx + 1.8, iz1);   // (the walk in, up to the desk)
+  for (const side of [-1, 1]) L.reserve(cx + side * 4.6 - 0.9, foyer - 1.2, cx + side * 4.6 + 0.9, iz1 - 5.6);   // (the way round it, into the chamber)
+  L.addFixed('debate_dais', cx, iz0 + 2.6, 0);
+  L.against('debate_screen', 'z', iz0, +1, cx);
+  const turn = 0.44;   // (each lectern turned this much from its opponent towards the house)
+  L.addFixed('debate_lectern', cx - 2.8, iz0 + 10.4, H - turn);
+  L.addFixed('debate_lectern', cx + 2.8, iz0 + 10.4, -(H - turn));
+  L.reserve(cx - 4.2, iz0 + 4.4, cx + 4.2, iz0 + 12);   // (the floor of the house round the lecterns)
+  // the benches: tier k at 6.0 + 1.7 k m either side of the floor, facing it, from beside the dais to the entrance hall
+  let seats = 0;
+  const zA = iz0 + 5.0, n = 8, aisle = 1.4, pitch = 3.64, span = n * pitch + aisle, z0 = zA + Math.max(0, (foyer - 1.2 - zA - span) / 2);
+  for (const side of [-1, 1]) for (let k = 0; k < DEB_TIERS; k++) {
+    const x = cx + side * (6.0 + k * 1.7), t = k ? `debate_bench_r${k}` : 'debate_bench';   // (a walk 0.86 m wide before each row)
+    if (x - 0.5 < ix0 || x + 0.5 > ix1) continue;
+    for (let i = 0; i < n; i++) {
+      const z = z0 + pitch / 2 + i * pitch + (i >= n / 2 ? aisle : 0);
+      if (L.add(t, x, z, side < 0 ? H : -H, { c: '#2f5a43' }, 0.01)) seats += 5;
+    }
+  }
+  // brass chandeliers down the middle, each under a roof truss (their chains to its collar: shared/debate-layout.js bays);
+  // one over the runner in the entrance hall
+  const mid = (DEB_HALL.s0 + DEB_HALL.s1) / 2;
+  for (let i = 3; i <= DEB_BAYS - 1; i += 2) { const z = DEB_HALL.s0 + 2 + i * DEB_BAY - mid; if (z > iz0 + 6 && z < foyer - 2) L.add('chandelier', cx, z, 0); }
+  L.add('chandelier', cx, iz1 - 4.6, 0);
+  // the lounges either side of the way in: a chesterfield facing two club chairs over a table on a rug, lamps, palms
+  for (const side of [-1, 1]) {
+    const gx = cx + side * 10.2, gz = iz1 - 5.4;
+    if (gx - 2.6 < ix0 || gx + 2.6 > ix1) continue;
+    L.add('debate_rug', gx, gz, H);
+    L.add('debate_chesterfield', gx + side * 1.75, gz, -side * H);
+    L.add('debate_table', gx, gz, H);
+    L.add('debate_wingchair', gx - side * 1.55, gz - 0.95, side * H); L.add('debate_wingchair', gx - side * 1.55, gz + 0.95, side * H);
+    L.tryAdd('debate_lamp', [[gx + side * 1.85, gz - 1.6]]); L.tryAdd('debate_lamp', [[gx + side * 1.85, gz + 1.6]]);
+    // trophy cabinets along its wall, palms in its corners
+    const wx = side < 0 ? ix0 + 0.42 : ix1 - 0.42;
+    for (const z of [iz1 - 1.6, iz1 - 9.8]) L.tryAdd('debate_cabinet', [[wx, z, side < 0 ? H : -H]]);
+    for (const z of [iz1 - 0.5, foyer + 0.5]) L.tryAdd('plant_tall', [[side < 0 ? ix0 + 0.5 : ix1 - 0.5, z]]);
+    L.tryAdd('plant_tall', [[cx + side * 2.6, iz1 - 0.6]]);
+    L.tryAdd('debate_cabinet', [[cx + side * 5.4, iz1 - 0.42, P]]);
+  }
+  L.seats = seats;
+  return null;
+}
 /** Floor f laid out as a theme (shared/floor-themes.js); ground: the street floor (the entrance kept clear). */
 export function themeFloor(L, theme, o = {}) {
   const ground = !!o.ground;
-  if (ground && !['arcade', 'club', 'conference', 'cafe', 'restaurant', 'shop', 'gym', 'lounge'].includes(theme)) reserveEntrance(L, 3.2);
+  if (ground && !['arcade', 'club', 'conference', 'cafe', 'restaurant', 'shop', 'gym', 'lounge', 'gallery'].includes(theme)) reserveEntrance(L, 3.2);
   switch (theme) {
     case 'arcade': return arcadeFloor(L, { ground });
     case 'club': return clubThemeFloor(L, { ground });
     case 'conference': return conferenceFloor(L, { ground });
+    case 'gallery': return galleryFloor(L, { ground });
+    case 'debate': return debateChamber(L);
     case 'lounge': return loungeThemeFloor(L, { ground });
     case 'cafe': return cafeThemeFloor(L, { ground, style: o.style });
     case 'restaurant': return restaurantFloor(L, { ground });

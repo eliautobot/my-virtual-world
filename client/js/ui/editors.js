@@ -8,8 +8,8 @@ import { S, bus, bld, levelOf, selectBuilding } from '../core/state.js';
 import { post } from '../core/net.js';
 import { h, esc } from '../core/util.js';
 import { CATALOG, CATEGORIES } from '/shared/catalog.js';
-import { INDOOR_SIGNS, signFace, signSize, signGeoKey, stylesOf, signStyle, signLit, SIGN_ACCENT, SIGN_LIGHTS } from '/shared/signs.js';
-import { EDIT_TYPES, BUILD_TYPES, BUILD_STYLES, ROOF_KINDS, checkItem, normalizeSpec, checkBuilding, interiorBounds, levelMode, floorsName, floorUse, USE_NAME } from '/shared/edit.js';
+import { INDOOR_SIGNS, signFace, signSize, signGeoKey, stylesOf, signStyle, signLit, SIGN_ACCENT, SIGN_LIGHTS, indoorSignFaces } from '/shared/signs.js';
+import { EDIT_TYPES, BUILD_TYPES, BUILD_STYLES, ROOF_KINDS, checkItem, artOnOuterWall, normalizeSpec, checkBuilding, interiorBounds, levelMode, floorsName, floorUse, USE_NAME } from '/shared/edit.js';
 import { DEFAULT_ENVELOPES, ENVELOPE_FALLBACK } from '/shared/lots.js';
 import { auth } from '../core/auth.js';
 import { mayOn, whyNot, rightsOn } from '../core/rights.js';
@@ -32,9 +32,10 @@ import { aboDefault } from '/shared/abo-replace.js';
 import { initLibrary, saveLayout, openLibrary } from './floor-library.js';
 import { initFloorThemes } from './floor-themes.js';
 import { themeOf } from '/shared/floor-themes.js';
+import { moduleOfBuilding } from '/shared/world-modules.js';
 
 export const ICON = {
-  sign_stand: '🪧', sign_stand_wide: '🪧', sign_wall: '🖼️', sign_wall_tall: '🖼️',
+  sign_stand: '🪧', sign_stand_wide: '🪧', sign_wall: '🪧', sign_wall_tall: '🪧', art_frame: '🖼️', art_frame_grand: '🖼️', art_easel: '🎨', gallery_bench: '🪑',
   desk: '🖥️', cubicle: '🖥️', desk_l: '🖥️', desk_exec: '💼', standing_desk: '🧍', meeting_table: '🤝', whiteboard: '📋', tv_wall: '📺', printer: '🖨️',
   bookshelf: '📚', filing: '🗄️', phone_booth: '☎️', server_rack: '💾', reception: '🛎️', sofa: '🛋️', sofa_l: '🛋️', armchair: '💺',
   beanbag: '🟤', coffee_table: '☕', rug: '🟫', tv_stand: '📺', kitchen: '🍳', counter: '🥣', fridge: '🧊', coffee_machine: '☕',
@@ -55,7 +56,7 @@ export const ICON = {
   floor_neon: '✨', neon_arcade: '✨', neon_gameon: '✨', neon_prizes: '✨', neon_snacks: '✨', neon_joystick: '✨', neon_invader: '👾', pixel_mural: '👾', pixel_mural_maze: '👾', plant: '🌿', plant_tall: '🌱', floor_lamp: '💡', bench: '🪑',
   picnic_table: '🧺', tree: '🌳', tree_pine: '🌲', bush: '🌿', flowers: '🌷', fountain: '⛲',
 };
-const CAT_ICON = { Goods: '🧺', Office: '💼', Lounge: '🛋️', 'Café': '☕', Kitchen: '🍳', Retail: '🛍️', Gym: '🏋️', Home: '🏠', Fun: '🎲', Arcade: '🕹️', Club: '🎧', Decor: '🌿', Signs: '🪧', Outdoor: '🌳' };
+const CAT_ICON = { Goods: '🧺', Office: '💼', Lounge: '🛋️', 'Café': '☕', Kitchen: '🍳', Retail: '🛍️', Gym: '🏋️', Home: '🏠', Fun: '🎲', Arcade: '🕹️', Club: '🎧', Decor: '🌿', Art: '🖼️', Signs: '🪧', Outdoor: '🌳' };
 const TINTS = ['#f1f0ec', '#d8d2c4', '#b08560', '#6e4a31', '#3b3f45', '#6d7b8f', '#1f2a44', '#3d6fb6', '#2a9d8f', '#4f8a3c', '#e9c46a', '#e76f51', '#c0392b', '#8e44ad', '#e84393'];
 const TYPE_CAT = { office: 'Office', hq: 'Office', apartment: 'Home', cafe: 'Kitchen', restaurant: 'Kitchen', shop: 'Retail', gym: 'Gym', park: 'Outdoor' };
 const STYLE_NAME = { glass: 'Glass', brick: 'Brick', concrete: 'Concrete', modern: 'Modern', classic: 'Classic', stucco: 'Stucco' };
@@ -305,6 +306,7 @@ function buildFurnish(root) {
     const a = b.dataset.a;
     if (a === 'rot') { if (selThing()) rotateThing(STEP45); else rotateSel(HALF); } else if (a === 'del') { if (selThing()) deleteThing(); else deleteSel(); }
     else if (a === 'sign') { const e2 = selEntry(); if (e2) import('./sign-design.js').then(m => m.editIndoorSign(app, { b: e2.b, f: e2.f, id: e2.id })); }
+    else if (a === 'art') { const e2 = selEntry(); if (e2) app.art?.open?.(e2.b, e2.f, e2.id); }
     else if (a === 'look') lookSel(b.dataset.v || null);
     else if (a === 'dfill' || a === 'dempty' || a === 'droll') dressOp(a);
     else if (a === 'nrot') { F.rot = normA(F.rot + STEP45); F.dirty = true; } else if (a === 'step') { F.step += +b.dataset.v; F.dirty = true; }
@@ -422,7 +424,7 @@ function renderSel() {
     const host = !!e && !!surfacesOf(e.it).length, own = Array.isArray(e?.it?.on), dr = host && dressable(e), n = host ? onList(e).length : 0;   // (a piece things go on: how many it holds, its own or by the rules)
     const how = !host ? '' : own ? (n ? ' (by hand)' : ' (emptied)') : dr ? ' (generated)' : '';
     const dress = dr || own ? `<button class="btn small" data-a="dfill"${own ? '' : ' disabled'} title="Let the rules fill it again (its own things go)">🧺 Fill</button><button class="btn small" data-a="dempty"${n ? '' : ' disabled'} title="Take everything off it">Empty</button>${dr ? '<button class="btn small" data-a="droll" title="Other things by the rules">🎲 Reroll</button>' : ''}` : '';
-    if (d) html = `<b>${ICON[e.t] || ''} ${esc(d.name)}</b>${host ? `<span class="dim" title="Pick a thing in Goods and point at its top or a shelf">${n ? `🧺 ${n} thing${n > 1 ? 's' : ''} on it${how}` : `🧺 things go on it${how}`}</span>${dress}` : ''}${INDOOR_SIGNS[e.t] ? `<span class="dim">${(F0 => sizeText(F0.w, F0.h))(signFace(e.it))}</span><button class="btn small primary" data-a="sign" title="Its size, style, design, ads">🪧 Sign settings</button>` : ''}${aboDefault(e.t) ? `<span class="dim">Look:</span><span class="chips"><span class="chip${e.it.m ? '' : ' on'}" data-a="look" data-v="" title="MVW's own">MVW</span><span class="chip${e.it.m ? ' on' : ''}" data-a="look" data-v="${aboDefault(e.t)}" title="Its Amazon counterpart">Amazon</span></span>` : ''}<button class="btn small" data-a="rot" title="Rotate (R)">⟳ Rotate</button><button class="btn small danger" data-a="del" title="Remove (Del)">🗑 Remove</button>${!d.tint ? '' : !INDOOR_SIGNS[e.t] ? swatches('tint', e.c) : signLit(e.t, e.it.v) ? `<span class="dim">Light:</span>${swatches('tint', e.c, SIGN_LIGHTS)}` : ''}`;
+    if (d) html = `<b>${ICON[e.t] || ''} ${esc(d.name)}</b>${host ? `<span class="dim" title="Pick a thing in Goods and point at its top or a shelf">${n ? `🧺 ${n} thing${n > 1 ? 's' : ''} on it${how}` : `🧺 things go on it${how}`}</span>${dress}` : ''}${INDOOR_SIGNS[e.t] ? `<span class="dim">${(F0 => sizeText(F0.w, F0.h))(signFace(e.it))}</span>${INDOOR_SIGNS[e.t].art ? `${artOnOuterWall(bld(e.b), e.it) ? '<span class="bad" title="The building\'s own walls have its windows">⚠️ On an outer wall: no art hangs here — move it to an inside wall</span>' : '<button class="btn small primary" data-a="art" title="Hang one of your works (or your agents\') in it">🖼️ Hang art</button>'}<button class="btn small" data-a="sign" title="Its size and style">🖼 Frame</button>` : '<button class="btn small primary" data-a="sign" title="Its size, style, design, ads">🪧 Sign settings</button>'}` : ''}${aboDefault(e.t) ? `<span class="dim">Look:</span><span class="chips"><span class="chip${e.it.m ? '' : ' on'}" data-a="look" data-v="" title="MVW's own">MVW</span><span class="chip${e.it.m ? ' on' : ''}" data-a="look" data-v="${aboDefault(e.t)}" title="Its Amazon counterpart">Amazon</span></span>` : ''}<button class="btn small" data-a="rot" title="Rotate (R)">⟳ Rotate</button><button class="btn small danger" data-a="del" title="Remove (Del)">🗑 Remove</button>${!d.tint ? '' : !INDOOR_SIGNS[e.t] ? swatches('tint', e.c) : signLit(e.t, e.it.v) ? `<span class="dim">Light:</span>${swatches('tint', e.c, SIGN_LIGHTS)}` : ''}`;
   }
   if (E.fsel._h !== html) { E.fsel.innerHTML = html; E.fsel._h = html; }
   renderOnBar(html);
@@ -759,12 +761,12 @@ function handleSet() {
   return handles;
 }
 /** The handles a sign offers: a standing sign's board keeps its bottom, so none below it. */
-const spotsOf = t => (INDOOR_SIGNS[t].family === 'stand' ? SPOTS.filter(([, y]) => y >= 0) : SPOTS);
+const spotsOf = t => (INDOOR_SIGNS[t].mount === 'stand' ? SPOTS.filter(([, y]) => y >= 0) : SPOTS);
 /** The face of sign entry e at size { w, h } (or its own), in the world: its centre, right, normal and half sizes. */
 function signFrame(e, size = null) {
   const it = size ? { ...e.it, fw: size.w, fh: size.h } : e.it, F = signFace(it), c = Math.cos(e.yaw), sn = Math.sin(e.yaw);
   const right = new THREE.Vector3(c, 0, -sn), normal = new THREE.Vector3(sn, 0, c);
-  const center = new THREE.Vector3(e.x, e.y + F.y, e.z).addScaledVector(normal, (INDOOR_SIGNS[e.t].two ? 0.028 : 0.034) + 0.012);
+  const center = new THREE.Vector3(e.x, e.y + F.y, e.z).addScaledVector(normal, (indoorSignFaces(it)[0]?.z ?? 0.034) + 0.012);   // (an art frame's opening sits where its family has it)
   return { T: INDOOR_SIGNS[e.t], F, right, normal, center, hw: F.w / 2, hh: F.h / 2 };
 }
 function placeHandles() {
@@ -801,7 +803,7 @@ function moveResize(first = false) {
     const [sx, sy] = R.spot, step = v => Math.round(v / SIZE_STEP) * SIZE_STEP;
     let w = R.w0, h = R.h0;
     if (sx) w = Math.abs(_hit.clone().sub(Fr.center).dot(Fr.right)) * 2;   // the sides move apart evenly
-    if (sy) h = T.family === 'stand' ? _hit.y - (e.y + Fr.F.y - Fr.F.h / 2) : Math.abs(_hit.y - Fr.center.y) * 2;
+    if (sy) h = T.mount === 'stand' ? _hit.y - (e.y + Fr.F.y - Fr.F.h / 2) : Math.abs(_hit.y - Fr.center.y) * 2;
     if (sx && sy && R.keep) { const k = Math.max(w / R.w0, h / R.h0); w = R.w0 * k; h = R.h0 * k; }   // Shift: in its shape
     const z = signSize(e.t, step(w), step(h), R.tg.B.type === 'park');   // (a park's signs, under the sky, may be taller)
     R.w = z.w; R.h = z.h;
@@ -809,12 +811,12 @@ function moveResize(first = false) {
   const it = { ...e.it, fw: R.w, fh: R.h }, why = checkItem(R.tg.B, R.tg.f, levelOf(R.tg.b, R.tg.f), it, e.id);
   R.ok = !why; R.reason = why || '';
   ghost.setType(signGeoKey(it)); ghost.show(R.tg, it, R.ok);
-  app.signs?.preview?.(e.lv, e.id, { w: R.w, h: R.h });
+  app.signs?.preview?.(e.lv, e.id, { w: R.w, h: R.h }); app.art?.preview?.(e.lv, e.id, { w: R.w, h: R.h });
   setStatus();
 }
 async function endResize(keep) {
   const R = F.resize; F.resize = null;
-  ghost.hide(); inter.setHidden(R.e, false); app.signs?.preview?.(R.e.lv, R.e.id, null);
+  ghost.hide(); inter.setHidden(R.e, false); app.signs?.preview?.(R.e.lv, R.e.id, null); app.art?.preview?.(R.e.lv, R.e.id, null);
   reselect();
   if (!keep || (Math.abs(R.w - R.w0) < 1e-3 && Math.abs(R.h - R.h0) < 1e-3)) return;
   if (!R.ok) { app.toast(R.reason || 'It does not fit at that size', 'bad', 2200); return; }
@@ -985,6 +987,7 @@ function renderEdit() {
   if (!B) { E.tedit.innerHTML = '<div class="be-empty"><span>🏙️</span><p>Click a building or park in the world to edit it — or switch to <b>New building</b> to add one.</p></div>'; return; }
   if (!mayOn(B, 'build')) { E.tedit.innerHTML = `<div class="hint">${esc(whyNot(B, 'build'))}. You can change buildings on your own lots.</div>`; return; }
   const park = B.type === 'park', cap = floorsCap(B.type), TI = app.TYPE_ICON || {}, TN = app.TYPE_NAME || {};
+  const mod = moduleOfBuilding(S.world, B);   // a world module's own building: its floors are its own; it moves and goes with the module
   const sub = [TN[B.type] || B.type, park ? '' : `${B.floors} floor${B.floors > 1 ? 's' : ''}`, park ? '' : STYLE_NAME[B.style] || ''].filter(Boolean).join(' · ');
   // Laid out in sections (2026-10-06: "too messy"): who it is, its billboards (right under the name, 2026-10-23: no
   // scrolling to find them), its size and place, how it looks, and what to do with it — labels above their fields,
@@ -996,10 +999,10 @@ function renderEdit() {
     ${park ? '' : `<label class="be-f"><span>Sign over the entrance</span><input class="input bsign" maxlength="28" placeholder="No sign" value="${esc(B.sign || '')}" spellcheck="false"></label>`}</section>
   ${park ? '' : `<section class="be-sec"><h5>Rooftop billboards</h5>
     <button type="button" class="btn wide" data-a="roofsigns" title="Your own billboards on the roof (never paid ads)">🪧 ${B.roofSigns?.length ? `${B.roofSigns.length} on the roof · edit them` : 'Put one up'}</button></section>`}
-  <section class="be-sec"><h5>${park ? 'Place' : 'Size and place'}</h5>
-    ${park ? '' : `<div class="be-row"><span class="be-lbl">Floors</span><div class="be-step"><button type="button" class="btn small" data-a="fl-" title="Remove the top floor" aria-label="Remove the top floor">−</button><input type="number" class="input bfl" min="1" max="${cap}" value="${B.floors}" aria-label="Floors"><button type="button" class="btn small" data-a="fl+" title="Add a floor" aria-label="Add a floor">+</button></div><small class="dim">up to ${cap}</small></div>`}
-    <button type="button" class="btn wide" data-a="place" title="Handles on the building: move, resize, turn${park ? '' : ', floors'}">✥ Move, resize or turn</button></section>
-  ${park ? '' : floorsSection(B, cap)}
+  <section class="be-sec"><h5>${park || mod ? 'Place' : 'Size and place'}</h5>
+    ${park || mod ? '' : `<div class="be-row"><span class="be-lbl">Floors</span><div class="be-step"><button type="button" class="btn small" data-a="fl-" title="Remove the top floor" aria-label="Remove the top floor">−</button><input type="number" class="input bfl" min="1" max="${cap}" value="${B.floors}" aria-label="Floors"><button type="button" class="btn small" data-a="fl+" title="Add a floor" aria-label="Add a floor">+</button></div><small class="dim">up to ${cap}</small></div>`}
+    ${mod ? `<button type="button" class="btn wide" data-a="place" title="It is part of ${esc(mod.name)}: the whole module moves">✥ Move or turn ${esc(mod.name)}</button>` : `<button type="button" class="btn wide" data-a="place" title="Handles on the building: move, resize, turn${park ? '' : ', floors'}">✥ Move, resize or turn</button>`}</section>
+  ${park || mod ? '' : floorsSection(B, cap)}
   ${park ? '' : `<section class="be-sec"><h5>Look</h5>
     <div class="be-f"><span>Style</span><div class="be-chips">${BUILD_STYLES.map(s => `<span class="chip${B.style === s ? ' on' : ''}" data-a="style" data-v="${s}">${STYLE_NAME[s]}</span>`).join('')}</div></div>
     <div class="be-f"><span>Roof</span><div class="be-chips">${ROOF_KINDS.map(s => `<span class="chip${(B.roofKind || 'hvac') === s ? ' on' : ''}" data-a="roof" data-v="${s}">${ROOF_NAME[s]}</span>`).join('')}</div></div>
@@ -1044,10 +1047,11 @@ async function onEditClick(e) {
   else if (a === 'furn') { app.lookInside(b); app.setMode('furnish'); }
   else if (a === 'del') {
     const now = performance.now();
-    if (now - BS.delArm > 3500) { BS.delArm = now; t.textContent = '⚠️ Click again to demolish'; setTimeout(() => { if (t.isConnected) t.textContent = '🗑 Demolish'; }, 3500); return; }
+    const mod = moduleOfBuilding(S.world, B);
+    if (now - BS.delArm > 3500) { BS.delArm = now; t.textContent = mod ? `⚠️ Click again: all of ${mod.name} goes` : '⚠️ Click again to demolish'; setTimeout(() => { if (t.isConnected) t.textContent = '🗑 Demolish'; }, 3500); return; }
     BS.delArm = 0;
     const name = B.name, r = await edit([{ op: 'bld.del', b }]);
-    if (r) { app.toast(`${name} was demolished — its people will find new places`, '', 3200); selectBuilding(-1); }
+    if (r) { app.toast(mod ? `${name} was demolished, and its grounds with it — undo with ↶` : `${name} was demolished — its people will find new places`, '', 3200); selectBuilding(-1); }
   }
 }
 async function onEditChange(e) {

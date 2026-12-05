@@ -15,8 +15,8 @@ import { vc } from '../../economy/ledger.js';
 /** The order kind that carries out each free-time kind (server/sim/agents.js doOrder: a venue's visit). A meal is the
  *  order 'meal' (one meal at that café or restaurant). Not here: what needs someone else (a chat, a flat it was invited
  *  to) or is no place (a walk round the block). */
-const ORDER_OF = Object.freeze({ cafe: 'cafe', shop: 'shop', gym: 'gym', park: 'park', arcade: 'arcade', lounge_bar: 'lounge_bar', club: 'club', home: 'home', jog: 'jog' });
-const STAY = Object.freeze({ cafe: 40, shop: 30, gym: 45, park: 45, arcade: 60, lounge_bar: 60, club: 90, home: 60, jog: 30, meal: 45 });
+const ORDER_OF = Object.freeze({ cafe: 'cafe', shop: 'shop', gym: 'gym', park: 'park', arcade: 'arcade', lounge_bar: 'lounge_bar', club: 'club', gallery: 'gallery', debate: 'debate', home: 'home', jog: 'jog' });
+const STAY = Object.freeze({ cafe: 40, shop: 30, gym: 45, park: 45, arcade: 60, lounge_bar: 60, club: 90, gallery: 40, debate: 60, home: 60, jog: 30, meal: 45 });
 
 /** The economy as Free Will's options ask it (server/index.mjs econView's part): from the residents' economy. */
 function econFor(H) {

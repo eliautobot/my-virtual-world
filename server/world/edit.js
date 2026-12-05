@@ -30,10 +30,10 @@ import { joinCityEdge } from '../../shared/city-roads.js';
 import { terrainWhy } from '../../shared/terrain-rules.js';
 import { normalizeEdit, EDIT_KINDS } from '../../shared/terrain-edits.js';
 import { normalizeDecor, checkDecor, DECOR_LIMITS } from '../../shared/decor.js';
-import { isAdAsset, isIndoorSign, INDOOR_SIGNS, signFace, signSize, signStyle, normalizeSignSettings, normalizeRoofSigns, SIGN_ACCENT } from '../../shared/signs.js';
+import { isAdAsset, isIndoorSign, isArtFrame, INDOOR_SIGNS, signFace, signSize, signStyle, normalizeSignSettings, normalizeRoofSigns, SIGN_ACCENT } from '../../shared/signs.js';
 import { normalizeStation, checkStation } from '../../shared/stations.js';
 import { INTERIOR_KINDS, modsOf, modAt, normalizeModule, checkModule, layModule, withoutModule, shiftModule } from '../../shared/interior-kinds.js';
-import { normalizeWorldModule, checkWorldModule, levelFor, WORLD_KINDS, roadEndOf, LAYOUT_V, terminalSpec, accessRoadsOf, hasBuilding, clampLevel, dockWhy, moduleDecor } from '../../shared/world-modules.js';
+import { normalizeWorldModule, checkWorldModule, levelFor, WORLD_KINDS, roadEndOf, LAYOUT_V, terminalSpec, accessRoadsOf, hasBuilding, clampLevel, dockWhy, moduleDecor, moduleOfBuilding } from '../../shared/world-modules.js';
 import { profileAt, DRAW_LIFT } from '../../shared/island-roads.js';
 import { normalizeWall, checkWall, checkLayout, editWalls, doorway } from '../../shared/walls.js';
 import { coastClasses, protectedWhy, COAST_CLASSES, SECTORS, ISLE_SECTORS, isleClasses } from '../../shared/coasts.js';
@@ -322,8 +322,12 @@ export class Editor {
       this.note(st, `Laid out ${name} anew · ${B.name}`, where);
     } else if (o.op === 'lvl.theme') {
       this.dropOffice(B, floors, st);   // (another kind of floor, or the open office as it comes: not the Configurator's plan)
+      // a floor of flats made another kind of place: no longer a floor of flats (its plan goes), its people move out
+      const before = L.units?.length && theme.id !== 'residential' ? structuredClone(L) : null;
+      if (before) this.dropFlatPlans(B, floors, st);
       const roll = this.rng.int(1, 1e9), style = theme.id === 'cafe' && CAFE_STYLE_IDS.includes(o.style) ? o.style : null;   // (a café's style chosen, else one by the dice)
       this.setLevel(L, { ...freshLevel(B, floors[0], roll, theme.id, style), ...keep });
+      if (before) for (const fl of floors) this.followFlats(B, fl, before, L, st);   // (each floor's flats' people find homes elsewhere)
       this.note(st, `Made ${name} ${/^[aeiou]/i.test(theme.name) ? 'an' : 'a'} ${theme.name} · ${B.name}`, where);
     } else if (o.op === 'lvl.apply') {
       const items = fit.layout.items.map((it, k) => { const n = { ...it, id: k + 1 }; if (Array.isArray(n.on)) n.on = keepOn(n, n.on).on; return n; });   // (the things on its pieces that still fit)
@@ -600,6 +604,15 @@ export class Editor {
     return { lv, layout: p.layout, hall: p.hall, count: p.count };
   }
   /** Floors `floors` of B are no longer laid out by the Office Configurator (B.officeCfg). */
+  /** Floors no longer of flats: their flat configuration and plan go (the Apartment Unit Configurator's). */
+  dropFlatPlans(B, floors, st) {
+    if (!floors.some(f => B.flatCfg?.[f] || B.flatPlans?.[f])) return;
+    this.touch(st, `fc:${B.idx}`); this.touch(st, `fp:${B.idx}`);
+    const cfg = { ...(B.flatCfg || {}) }, plans = { ...(B.flatPlans || {}) };
+    for (const f of floors) { delete cfg[f]; delete plans[f]; }
+    B.flatCfg = cfg; B.flatPlans = plans;
+    st.blds.add(B.idx);
+  }
   dropOffice(B, floors, st) {
     if (!floors.some(f => B.officeCfg?.[f])) return;
     this.touch(st, `oc:${B.idx}`);
@@ -630,11 +643,7 @@ export class Editor {
     const before = structuredClone(W.levels[B.lv[f]]);
     this.touch(st, `oc:${B.idx}`);
     B.officeCfg = { ...(B.officeCfg || {}), [f]: structuredClone(c) };
-    if (B.flatCfg?.[f] || B.flatPlans?.[f]) {   // (no longer a floor of flats)
-      this.touch(st, `fc:${B.idx}`); this.touch(st, `fp:${B.idx}`);
-      if (B.flatCfg?.[f]) { const { [f]: _c, ...rc } = B.flatCfg; B.flatCfg = rc; }
-      if (B.flatPlans?.[f]) { const { [f]: _p, ...rp } = B.flatPlans; B.flatPlans = rp; }
-    }
+    this.dropFlatPlans(B, [f], st);   // (no longer a floor of flats)
     st.blds.add(B.idx);
     const lv = this.editable(B, f, undefined, st, { byHand: false }), L = W.levels[lv];
     this.touch(st, `lv:${lv}`);
@@ -687,7 +696,7 @@ export class Editor {
       if (isIndoorSign(t)) {   // a sign: its face's size, its style and its settings (the owner's design, or ads)
         sizeSign(it, src, B.type === 'park');
         const v = signStyle(t, src.v); if (v) it.v = v;
-        if (src.sg) { const sg = normalizeSignSettings(src.sg); if (sg instanceof Error) throw sg; it.sg = sg; }
+        if (src.sg && !isArtFrame(t)) { const sg = normalizeSignSettings(src.sg); if (sg instanceof Error) throw sg; it.sg = sg; }   // (an art frame shows art: server/art/art.js)
       }
       const why = checkItem(B, f, L, it);
       if (why) throw new Error(why);
@@ -745,6 +754,7 @@ export class Editor {
       if (o.v !== undefined) { const v = signStyle(it.t, o.v); if (v) it.v = v; else delete it.v; }
       if (o.c !== undefined) { if (!HEX.test(o.c)) throw new Error('Choose a colour'); it.c = o.c.toLowerCase(); }
       if (o.sg !== undefined) {
+        if (isArtFrame(it.t)) throw new Error('An art frame shows a work of art: hang one in it (🖼️ Art)');
         const sg = normalizeSignSettings(o.sg, { keep: it.sg });
         if (sg instanceof Error) throw sg;
         it.sg = sg;
@@ -831,11 +841,11 @@ export class Editor {
     const was = { name: B.name, sign: B.sign, style: B.style, roofKind: B.roofKind, colors: JSON.stringify(B.colors) };
     if (o.name !== undefined) { const n = clean(o.name).slice(0, 40); if (n) B.name = n; }
     if (o.sign !== undefined) { const s = clean(o.sign).slice(0, 28); if (s) B.sign = s; else delete B.sign; }
-    const port = this.airportOf(B);
+    const port = this.airportOf(B), named = port || this.namedModuleOf(B);
     if (port && (B.name !== was.name || B.sign !== was.sign)) {   // an airport's terminal: one name on its sign, canopy and entrance
       const n = (B.name !== was.name ? B.name : B.sign) || port.name;
-      this.nameAirport(port, n, st);
-    }
+      this.nameModule(port, n, st);
+    } else if (named && B.name !== was.name) this.nameModule(named, B.name, st);   // a hall, a station, a gallery: one name with its module
     if (o.style && BUILD_STYLES.includes(o.style) && B.type !== 'park') B.style = o.style;
     if (o.roofKind && ROOF_KINDS.includes(o.roofKind)) B.roofKind = o.roofKind;
     if (o.colors && typeof o.colors === 'object') {
@@ -907,6 +917,7 @@ export class Editor {
   bldFloors(o, st) {
     const B = this.bld(o.b);
     if (B.type === 'park') throw new Error('Parks have no floors');
+    if (B.module) throw new Error(`${B.name} keeps its own floors`);
     const cap = B.type === 'office' || B.type === 'apartment' || B.type === 'hq' ? MAX_FLOORS : 4;
     const n = B.floors, m = Math.max(1, Math.min(cap, o.floors | 0));
     if (m === n) return { b: B.idx, floors: n };
@@ -1116,6 +1127,11 @@ export class Editor {
   }
   bldDel(o, st) {
     const B = this.bld(o.b);
+    // a world module's own building is the module (2026-12-04, the product owner: a Debate Hall demolished stayed, drawn
+    // from its module, and its building came back at the next start): demolishing it closes the whole module, in one edit
+    const m = moduleOfBuilding(this.world, B);
+    if (m) { this.closeModule(m, st, `Demolished ${m.name}`); return { b: B.idx, module: m.id }; }
+    if (B.module) throw new Error(`${B.name} belongs to a world module that is gone`);
     this.touch(st, `bx:${B.idx}`);
     st.fp.set(B.idx, this.fingerprint(B.idx));
     this.removeBuilding(B, st);
@@ -1199,7 +1215,9 @@ export class Editor {
    * inside steps to its lobby.
    */
   bldPlace(o, st) {
-    const B = this.bld(o.b), spec = this.placeSpec(o);
+    const B = this.bld(o.b), mod = moduleOfBuilding(this.world, B);
+    if (B.module) throw new Error(`${B.name} moves with ${mod ? mod.name : 'its module'}: move it from World modules (✥ Move)`);
+    const spec = this.placeSpec(o);
     const same = spec.x === B.x && spec.z === B.z && spec.w === B.w && spec.d === B.d && (spec.rot % 360) === ((B.rot || 0) % 360);
     if (same) return { b: B.idx };
     const out = {}, why = this.placeWhy(B, spec, out, { interior: false });
@@ -1727,13 +1745,22 @@ export class Editor {
     const m = (this.world.worldModules || []).find(x => x.id === B.module);
     return m && m.terminal === B.idx && !WORLD_KINDS[m.kind]?.dock ? m : null;
   }
-  /** One name for an airport (2026-10-14, the product owner: the terminal's name, its sign, the canopy and the entrance
-   *  sign must be the same field): the terminal's name and sign and the module's name, in the same edit (one undo). */
-  nameAirport(m, name, st) {
+  /** The module whose own building B is and whose name it carries — an airport's terminal, a radio station, an art
+   *  center, a debate hall — or null (a dock's store has a name of its own: its dock's and its store's). */
+  namedModuleOf(B) {
+    if (!B || B.gone || !B.module) return null;
+    const m = (this.world.worldModules || []).find(x => x.id === B.module);
+    return m && m.terminal === B.idx && hasBuilding(m) && !WORLD_KINDS[m.kind]?.dock ? m : null;
+  }
+  /** One name for a module and its own building (2026-10-14, the product owner, for an airport: the terminal's name, its
+   *  sign, the canopy and the entrance sign must be the same field; 2026-12-04: a Debate Hall renamed still went by its old
+   *  name in its debates, on the map and to anyone sent there by name — the same for every module with a building): the
+   *  building's name (an airport's terminal's sign too) and the module's name, in the same edit (one undo). */
+  nameModule(m, name, st) {
     const n = String(name || '').replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 28);
     if (!n) return;
     const B = this.world.buildings[m.terminal];
-    if (B) { this.touch(st, `bp:${B.idx}`); B.name = B.sign = n; st.blds.add(B.idx); }
+    if (B && !B.gone && B.module === m.id) { this.touch(st, `bp:${B.idx}`); B.name = n; if (this.airportOf(B)) B.sign = n; st.blds.add(B.idx); }
     if (m.name !== n) { this.touch(st, `wm:${m.id}`); this.setWorldModule(m.id, { ...m, name: n }, st); }
   }
   /** Modules made before their buildings were real ones get them (once, at start; not an edit anyone undoes). */
@@ -1753,6 +1780,9 @@ export class Editor {
           const hand = s && s !== m.name && s !== auto ? s : null, n = hand || String(m.name || '').slice(0, 28);
           if (hand) { W.worldModules = W.worldModules.map(x => (x.id === m.id ? { ...x, name: hand } : x)); modsRenamed = true; }
           if (n && (B.name !== n || B.sign !== n)) { B.name = B.sign = n; renamed.push(B); }
+        } else if (this.namedModuleOf(B)) {   // (renamed before one name was every module's: the name drawn on it names it)
+          const n = terminalSpec(m)?.name;
+          if (n && B.name !== n) { B.name = n; renamed.push(B); }
         }
         continue;
       }
@@ -1901,24 +1931,37 @@ export class Editor {
       next.y = this.levelWithout(next, cur.id); next.v = LAYOUT_V;
     }
     if (moved && hasBuilding(cur)) next.terminal = this.moveTerminal(cur, next, st);   // its building moves with it, all it holds
-    else if (next.name !== cur.name && this.airportOf(this.world.buildings[cur.terminal])) {   // the terminal takes the airport's new name
-      const B = this.world.buildings[cur.terminal]; this.touch(st, `bp:${B.idx}`); B.name = B.sign = next.name; st.blds.add(B.idx);
-    }
+    if (next.name !== cur.name) this.renameBuildingOf(cur, next, st);
     this.touch(st, `wm:${cur.id}`);
     this.setWorldModule(cur.id, next, st);
     if (moved) { this.removeModuleDecor(cur, st); this.addModuleDecor(next, st); }   // (its benches and trees go with it)
     this.note(st, moved ? `Moved ${next.name}` : `Renamed ${cur.name} to ${next.name}`, moved ? { x: next.x, z: next.z } : null);
     return { id: cur.id };
   }
+  /** A module renamed: its own building takes the new name — the same name (an airport's terminal's sign too); a dock's
+   *  store its dock's new name while it still carries the old one (one its owner renamed by hand keeps its own). */
+  renameBuildingOf(cur, next, st) {
+    const B = Number.isInteger(next.terminal) ? this.world.buildings[next.terminal] : null;
+    if (!B || B.gone || B.module !== cur.id) return;
+    if (!WORLD_KINDS[cur.kind]?.dock) { if (B.name !== next.name) this.nameModule(next, next.name, st); return; }
+    const was = terminalSpec(cur)?.name, want = terminalSpec(next)?.name;
+    if (!want || B.name !== was || B.name === want) return;
+    this.touch(st, `bp:${B.idx}`); B.name = want; st.blds.add(B.idx);
+  }
   wmodDel(o, st) {
     const cur = (this.world.worldModules || []).find(x => x.id === String(o.id || ''));
     if (!cur) throw new Error('No such world module');
-    this.touch(st, `wm:${cur.id}`);
-    this.removeTerminal(cur, st);
-    this.removeModuleDecor(cur, st);
-    this.setWorldModule(cur.id, null, st);
-    this.note(st, `Closed ${cur.name}`);
+    this.closeModule(cur, st, `Closed ${cur.name}`);
     return { id: cur.id };
+  }
+  /** A module goes: its own building, its benches and trees, and the module (its grounds drawn from it). */
+  closeModule(m, st, text) {
+    if (!this.actor?.admin) throw new Error('Only administrators close world modules');
+    this.touch(st, `wm:${m.id}`);
+    this.removeTerminal(m, st);
+    this.removeModuleDecor(m, st);
+    this.setWorldModule(m.id, null, st);
+    this.note(st, text);
   }
   /** World modules keep their order by id. */
   setWorldModule(id, want, st) {
@@ -2130,7 +2173,12 @@ export class Editor {
     for (const k of keys) {
       if (!k.startsWith('bx:') || states[k] !== 1) continue;
       const B = W.buildings[+k.slice(3)];
-      if (B && B.gone && !B.module) { const why = B.base !== undefined ? (this.ground() ? checkIslandBuilding(W, B, this.ground().env, B.idx) : null) : checkBuilding(W, B, B.idx); if (why) return { ok: false, error: `${B.name} cannot come back: ${lowerFirst(why)}` }; }
+      if (B && B.gone && B.module) {   // a module's own building comes back only with its module (never a shell without its grounds)
+        const id = B.module, wk = `wm:${id}`, m = wk in states ? states[wk] : (W.worldModules || []).find(x => x.id === id);
+        if (!m || m.terminal !== B.idx) return { ok: false, error: `${B.name} comes back only with its module: undo the module's closing instead` };
+        continue;
+      }
+      if (B && B.gone) { const why = B.base !== undefined ? (this.ground() ? checkIslandBuilding(W, B, this.ground().env, B.idx) : null) : checkBuilding(W, B, B.idx); if (why) return { ok: false, error: `${B.name} cannot come back: ${lowerFirst(why)}` }; }
     }
     for (const k of keys) {
       if (!k.startsWith('bg:') || !states[k]) continue;   // a building going back to where it stood must still fit there

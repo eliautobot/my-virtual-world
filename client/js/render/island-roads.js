@@ -19,6 +19,7 @@ import { RoadSignals } from './road-signals.js';
 import { FB, treeRound, treeColumn } from './furniture.js';
 import { makeFurnMat } from './mats.js';
 import { GU } from './scene.js';
+import { extraLampHeads, onLampHeadsChanged, offLampHeadsChanged } from './lamp-light.js';
 
 const STEP = 2.4384, LIFT = DRAW_LIFT, DROP = 0.45;
 /** How far the drawn road stands above the graded ground vehicles (and the physics) run on beyond the city: its lift
@@ -65,11 +66,13 @@ export class IslandRoadsLayer {
   /** The island lamps' light at night (2026-10-14, the product owner: their pools faded under the sidewalk close up, and lit
    *  less than the city's): the city's own way — a light map every lit surface reads (render/mats.js lampLight: road,
    *  sidewalk, lots, walls) — GU.uLightMap2: one channel over the lamps' area, ≤ 4096 texels a side (1.5 m a texel
-   *  while it fits), each lamp the city's pool (render/city.js bakeLightMap: 11 m, 0.8 at its head). */
-  bakeLamps(heads) {
+   *  while it fits), each lamp the city's pool (render/city.js bakeLightMap: 11 m, 0.8 at its head) — with the world
+   *  modules' own lamp posts (render/lamp-light.js: each its own pool, r and k), baked again when theirs change. */
+  bakeLamps() {
     if (GU.uLightMap2.value) { GU.uLightMap2.value.dispose(); GU.uLightMap2.value = null; GU.uLightRect2.value.set(-1e7, -1e7, 1, 1); }
+    const heads = [...(this.roadHeads || []), ...extraLampHeads()];
     if (!heads.length) return;
-    const R = 11, pad = R + 2;
+    const R = Math.max(11, ...heads.map(h => h.r || 0)), pad = R + 2;
     let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
     for (const h of heads) { x0 = Math.min(x0, h.x); z0 = Math.min(z0, h.z); x1 = Math.max(x1, h.x); z1 = Math.max(z1, h.z); }
     x0 -= pad; z0 -= pad; x1 += pad; z1 += pad;
@@ -78,8 +81,8 @@ export class IslandRoadsLayer {
     const c = cv.getContext('2d', { willReadFrequently: true });
     c.fillStyle = '#000'; c.fillRect(0, 0, W, H); c.globalCompositeOperation = 'lighter';
     for (const h of heads) {
-      const px = (h.x - x0) * s, pz = (h.z - z0) * s, rr = R * s, gr = c.createRadialGradient(px, pz, 0, px, pz, rr);
-      gr.addColorStop(0, 'rgba(255,255,255,0.8)'); gr.addColorStop(0.4, 'rgba(255,255,255,0.36)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+      const k = h.k || 0.8, px = (h.x - x0) * s, pz = (h.z - z0) * s, rr = (h.r || R) * s, gr = c.createRadialGradient(px, pz, 0, px, pz, rr);
+      gr.addColorStop(0, `rgba(255,255,255,${k})`); gr.addColorStop(0.4, `rgba(255,255,255,${(k * 0.45).toFixed(3)})`); gr.addColorStop(1, 'rgba(255,255,255,0)');
       c.fillStyle = gr; c.fillRect(px - rr, pz - rr, 2 * rr, 2 * rr);
     }
     const rgba = c.getImageData(0, 0, W, H).data, red = new Uint8Array(W * H);
@@ -88,7 +91,7 @@ export class IslandRoadsLayer {
     tex.colorSpace = THREE.NoColorSpace; tex.minFilter = THREE.LinearFilter; tex.magFilter = THREE.LinearFilter; tex.generateMipmaps = false; tex.unpackAlignment = 1; tex.needsUpdate = true;
     GU.uLightMap2.value = tex; GU.uLightRect2.value.set(x0, z0, W / s, H / s);
   }
-  dispose() { this.signals?.dispose(); for (const m of [this.surface, this.markings, this.bridges, ...(this.extras || [])]) if (m) { m.geometry.dispose(); m.material.dispose?.(); } }
+  dispose() { if (this.rebake) offLampHeadsChanged(this.rebake); this.signals?.dispose(); for (const m of [this.surface, this.markings, this.bridges, ...(this.extras || [])]) if (m) { m.geometry.dispose(); m.material.dispose?.(); } }
   /**
    * Street furniture (the design review 2026-10-03: the drawn roads should look and work like the city's): roads with
    * sidewalks get the city's street lamps every 30 m on alternate sides, their light pooling on the road at night, and
@@ -150,7 +153,9 @@ export class IslandRoadsLayer {
       f.col('#ffe2a6', 0, 2); f.box(-0.16, 6.58, 1.45, 0.16, 6.6, 2.0);
       inst(f.build().geo, lamps);
     }
-    this.bakeLamps(lamps.map(q => { const fx = Math.sin(q.yaw), fz = Math.cos(q.yaw); return { x: q.x + fx * 1.75, z: q.z + fz * 1.75 }; }));   // (none: the map cleared)
+    this.roadHeads = lamps.map(q => { const fx = Math.sin(q.yaw), fz = Math.cos(q.yaw); return { x: q.x + fx * 1.75, z: q.z + fz * 1.75 }; });
+    this.rebake = () => this.bakeLamps(); onLampHeadsChanged(this.rebake);
+    this.bakeLamps();   // (none: the map cleared)
     if (trees.length) {
       // street trees in their pits, as in the city: round-headed and columnar, their leaves each a shade of their own
       for (const [k, build] of [[0, f => treeRound(f, 6.8, 1, 3)], [1, f => treeColumn(f, 8, 0.95, 5)]]) {

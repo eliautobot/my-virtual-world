@@ -41,7 +41,8 @@ Source-available under the PolyForm Noncommercial License 1.0.0; see [LICENSING.
 [floor settings, flats and offices](features/floor-settings.md) ·
 [nights out](features/nightlife.md) · [music](features/music.md) · [fishing](features/fishing.md) ·
 [furniture library, goods and dressing](features/furniture-and-goods.md) ·
-[companions](features/companions.md) · [who is at work](features/work-presence.md) · [agent awareness](features/awareness.md) · [the radio host's job](features/radio.md) · [the crowd and the Crowd Studio](features/crowd.md)
+[companions](features/companions.md) · [who is at work](features/work-presence.md) · [agent awareness](features/awareness.md) · [the radio host's job](features/radio.md) · [the crowd and the Crowd Studio](features/crowd.md) ·
+[art and the Art Center](features/art.md) · [the Debate Hall](features/debate.md)
 
 ## For developers
 

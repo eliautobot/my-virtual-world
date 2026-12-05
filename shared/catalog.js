@@ -459,6 +459,67 @@ export const CATALOG = {
   // on three sides, its chair in the open side
   cubicle: { name: 'Cubicle', cat: 'Office', h: 1.4, rect: [-0.88, -0.45, 0.88, 0.95], tint: true,
     slots: [S(0, 0.58, P, 'sit_type', 'work', { az: 1.28 })] },
+  // ---------------- Art (docs/features/art.md: frames a work hangs in, sized and styled like signs — shared/signs.js family
+  // 'art' on a wall, 'easel' standing; what each shows is the art's own, server/art/art.js). A visitor stands back to look.
+  // (a frame's back is flush on its wall: its rect starts 3 cm behind its origin, where the moulding's back is)
+  art_frame: { name: 'Art frame', cat: 'Art', h: 2.0, rect: [-0.55, -0.03, 0.55, 0.09], wall: true, block: false,
+    slots: [S(0, 1.35, P, 'idle', 'art', { dur: [3, 8] })] },
+  art_frame_grand: { name: 'Art frame (grand)', cat: 'Art', h: 2.4, rect: [-1.02, -0.03, 1.02, 0.09], wall: true, block: false,
+    slots: [S(-0.45, 1.7, P, 'idle', 'art', { dur: [4, 10] }), S(0.45, 1.7, P, 'idle', 'art', { dur: [4, 10] })] },
+  art_easel: { name: 'Easel', cat: 'Art', h: 1.9, rect: [-0.42, -0.4, 0.42, 0.26],
+    slots: [S(0, 1.15, P, 'idle', 'art', { dur: [2, 6] })] },
+  // a gallery's backless bench: sat on from both sides, facing the walls of a bay
+  gallery_bench: { name: 'Gallery Bench', cat: 'Art', h: 0.46, rect: [-0.9, -0.24, 0.9, 0.24], tint: true,
+    slots: [S(-0.45, 0.02, 0, 'sit_relax', 'bench', { az: 0.75, y: -0.03 }), S(0.45, 0.02, 0, 'sit_relax', 'bench', { az: 0.75, y: -0.03 }),
+      S(-0.45, -0.02, P, 'sit_relax', 'bench', { az: -0.75, y: -0.03 }), S(0.45, -0.02, P, 'sit_relax', 'bench', { az: -0.75, y: -0.03 })] },
+  // the Art Center's reception (2026-12-03, the product owner: "art shows ... should be through the reception desk ... a
+  // way nicer reception lobby and reception desk"): a long curved desk of white stone on a line of light, a walnut top, two
+  // seats behind it; its shows are seen and booked there (render/art-lobby.js opens the reception's window)
+  art_reception: { name: 'Art Reception Desk', cat: 'Art', h: 1.15, rect: [-2.8, -0.62, 2.8, 0.78],
+    slots: [S(-1.15, -1.05, 0, 'sit_type', 'staff', { az: -1.35, y: 0 }), S(1.15, -1.05, 0, 'sit_type', 'staff', { az: -1.35, y: 0 }),
+      S(-1.3, 1.3, P, 'talk', 'reception', { az: 1.05, dur: [1, 3] }), S(1.3, 1.3, P, 'talk', 'reception', { az: 1.05, dur: [1, 3] })] },
+  // the screen behind it: what is on in its halls now, and next (render/art-lobby.js draws the shows on it)
+  show_board: { name: 'Exhibitions Screen', cat: 'Art', h: 3.5, rect: [-2.55, -0.32, 2.55, 0.32], slots: [] },
+  // ---------------- the Debate Hall (docs/features/debate.md; server/world/layouts.js debateChamber): its benches in tiers
+  // (each tier's bench on its own riser, 12 cm higher a tier, a walk in front of each row to come to its seats), the two lecterns the debaters speak at, the
+  // moderator's dais, the screen over it, its chandeliers, the porter's desk by the door (where its debates are seen and
+  // booked: render/debate-screen.js)
+  debate_bench: { name: 'Hall Bench', cat: 'Debate', h: 1.02, rect: [-1.8, -0.42, 1.8, 0.42], tint: true,
+    slots: [-1.44, -0.72, 0, 0.72, 1.44].map(x => S(x, 0.04, 0, 'sit_relax', 'debate', { az: 0.84, y: -0.03 })) },
+  debate_bench_r1: { name: 'Hall Bench (tier 1)', cat: 'Debate', h: 1.14, rect: [-1.8, -0.42, 1.8, 0.42], tint: true,
+    slots: [-1.44, -0.72, 0, 0.72, 1.44].map(x => S(x, 0.04, 0, 'sit_relax', 'debate', { az: 0.84, y: 0.09 })) },
+  debate_bench_r2: { name: 'Hall Bench (tier 2)', cat: 'Debate', h: 1.26, rect: [-1.8, -0.42, 1.8, 0.42], tint: true,
+    slots: [-1.44, -0.72, 0, 0.72, 1.44].map(x => S(x, 0.04, 0, 'sit_relax', 'debate', { az: 0.84, y: 0.21 })) },
+  debate_bench_r3: { name: 'Hall Bench (tier 3)', cat: 'Debate', h: 1.38, rect: [-1.8, -0.42, 1.8, 0.42], tint: true,
+    slots: [-1.44, -0.72, 0, 0.72, 1.44].map(x => S(x, 0.04, 0, 'sit_relax', 'debate', { az: 0.84, y: 0.33 })) },
+  debate_bench_r4: { name: 'Hall Bench (tier 4)', cat: 'Debate', h: 1.5, rect: [-1.8, -0.42, 1.8, 0.42], tint: true,
+    slots: [-1.44, -0.72, 0, 0.72, 1.44].map(x => S(x, 0.04, 0, 'sit_relax', 'debate', { az: 0.84, y: 0.45 })) },
+  debate_lectern: { name: 'Debate Lectern', cat: 'Debate', h: 1.3, rect: [-0.46, -0.34, 0.46, 0.36],
+    slots: [S(0, -0.78, 0, 'talk', 'debater', { dur: [20, 60] })] },
+  debate_dais: { name: 'Moderator\'s Dais', cat: 'Debate', h: 3.1, rect: [-2.8, -1.6, 2.8, 1.45],
+    slots: [S(0, -0.62, 0, 'sit_type', 'moderator', { ax: 3.25, az: -0.62, y: 0.48 })] },   // (come up beside its desk)
+  debate_screen: { name: 'Hall Screen', cat: 'Debate', h: 8.6, rect: [-2.5, -0.03, 2.5, 0.28], wall: true, block: false, slots: [] },
+  chandelier: { name: 'Brass Chandelier', cat: 'Debate', h: 19.5, rect: [-1.1, -1.1, 1.1, 1.1], block: false, slots: [] },   // (hung under a roof truss's collar)
+  debate_desk: { name: 'Porter\'s Desk', cat: 'Debate', h: 1.1, rect: [-1.6, -0.5, 1.6, 0.55], tint: true,
+    slots: [S(0, -0.9, 0, 'sit_type', 'staff', { az: -1.35, y: 0 }), S(-0.8, 0.95, P, 'talk', 'reception', { az: 1.05, dur: [1, 3] })] },
+  // the hall's reception (2026-12-04, the product owner: "a way better reception area thats both more grandiose and more
+  // welcoming ... the show board ... directly behind the reception desk"): a long curved counter of carved oak and marble,
+  // two seats behind it, visitors come up to its front; its board of what is on, a monumental carved oak screen (its
+  // picture: render/debate-room.js); glazed trophy cabinets
+  debate_reception: { name: 'Hall Reception', cat: 'Debate', h: 1.3, rect: [-3.35, -1.0, 3.35, 0.95],
+    slots: [S(-1.2, -0.62, 0, 'sit_type', 'staff', { az: -1.35, y: 0 }), S(1.2, -0.62, 0, 'sit_type', 'staff', { az: -1.35, y: 0 }),
+      S(-1.3, 1.4, P, 'talk', 'reception', { az: 1.2, dur: [1, 3] }), S(1.3, 1.4, P, 'talk', 'reception', { az: 1.2, dur: [1, 3] })] },
+  debate_board: { name: 'What\'s On Board', cat: 'Debate', h: 6.8, rect: [-3.6, -0.52, 3.6, 0.62], slots: [] },
+  debate_cabinet: { name: 'Trophy Cabinet', cat: 'Debate', h: 2.42, rect: [-0.96, -0.34, 0.96, 0.34], slots: [] },
+  // its lounges' classic pieces (MVW's own: no library counterpart): a deep-buttoned chesterfield, leather wing chairs,
+  // a low library table, a brass standard lamp, a Persian rug
+  debate_chesterfield: { name: 'Chesterfield', cat: 'Debate', h: 0.95, rect: [-1.27, -0.5, 1.27, 0.42],
+    slots: [-0.72, 0, 0.72].map(x => S(x, 0.06, 0, 'sit_relax', 'relax', { ax: x < 0 ? -1.55 : 1.55, az: 0.45 })) },
+  debate_wingchair: { name: 'Wing Chair', cat: 'Debate', h: 1.12, rect: [-0.5, -0.52, 0.5, 0.42],
+    slots: [S(0, 0.06, 0, 'sit_relax', 'relax', { ax: 0.8, az: -0.1 })] },
+  debate_table: { name: 'Library Table', cat: 'Debate', h: 0.7, rect: [-0.72, -0.42, 0.72, 0.42], slots: [] },
+  debate_lamp: { name: 'Standard Lamp', cat: 'Debate', h: 1.65, rect: [-0.2, -0.2, 0.2, 0.2], slots: [] },
+  debate_rug: { name: 'Persian Rug', cat: 'Debate', h: 0.02, rect: [-1.65, -1.15, 1.65, 1.15], block: false, slots: [] },
 };
 // the Amazon furniture library (shared/abo-items.js), after MVW's own pieces: their types ('a:<id>') after MVW's in TYPE_LIST
 Object.assign(CATALOG, ABO_ITEMS);
@@ -468,6 +529,10 @@ Object.assign(CATALOG, GOODS_ITEMS);
 applyKinds(CATALOG, ABO_KINDS);
 
 // Activities: label + icon shown in the UI, and how needs change per world hour spent (or per use when `once`).
+/** Uses a piece offers only while an event at it gives them (docs/features/debate.md): a Debate Hall's benches while a
+ *  debate is on there ('debate': its audience), its lecterns to that debate's debaters ('debater'), its dais to its
+ *  moderator ('moderator'). The world asks whoever runs the event (sim.eventUse) before a body is sent to one. */
+export const EVENT_USES = Object.freeze(new Set(['debate', 'debater', 'moderator']));
 export const USES = {
   work: { label: 'Working', icon: '💻', rate: { fun: -0.04, energy: -0.03 } },
   meeting: { label: 'In a meeting', icon: '🗣️', rate: { social: 0.25, fun: -0.02 } },
@@ -533,6 +598,12 @@ export const USES = {
   fish: { label: 'Fishing', icon: '🎣', rate: { fun: 0.7, social: 0.1 } },
   // (an AI agent in the air: flying a ring course itself, or riding along in its owner's aircraft — server/play/flight-crew.js)
   fly: { label: 'Flying', icon: '✈️', rate: { fun: 0.8, social: 0.1 } },
+  // (looking at a work in an art frame: a gallery visit — server/sim/agents.js galleryVisit, docs/features/art.md)
+  art: { label: 'Looking at art', icon: '🖼️', rate: { fun: 0.45, social: 0.05 } },
+  // (the Debate Hall: in its audience; at a lectern; in the moderator's chair — server/debate/, docs/features/debate.md)
+  debate: { label: 'At a debate', icon: '🎙️', rate: { fun: 0.4, social: 0.3 } },
+  debater: { label: 'Debating', icon: '🎤', rate: { fun: 0.3, social: 0.4 } },
+  moderator: { label: 'Moderating a debate', icon: '⚖️', rate: { fun: 0.2, social: 0.3 } },
 };
 
 export const USE_LIST = Object.keys(USES);
@@ -546,7 +617,7 @@ export function itemDims(type) {
   const d = CATALOG[type]; if (!d) return { w: 1, d: 1 };
   return { w: d.rect[2] - d.rect[0], d: d.rect[3] - d.rect[1] };
 }
-export const CATEGORIES = ['Office', 'Lounge', 'Café', 'Kitchen', 'Retail', 'Gym', 'Home', 'Fun', 'Arcade', 'Club', 'Decor', 'Signs', 'Outdoor', 'Structure'];
+export const CATEGORIES = ['Office', 'Lounge', 'Café', 'Kitchen', 'Retail', 'Gym', 'Home', 'Fun', 'Arcade', 'Club', 'Decor', 'Art', 'Signs', 'Outdoor', 'Structure'];
 
 /** Floor finish presets used by zones. */
 export const FINISHES = {
@@ -572,5 +643,7 @@ export const FINISHES = {
   cream_tile: { color: '#ece4d4', pattern: 3, name: 'Cream tile' },   // (the bistro)   // (warm stone: Floor Themes' lounge)
   smoked_oak: { color: '#7a5c45', pattern: 2, name: 'Smoked oak' },
   warm_concrete: { color: '#968a7d', pattern: 5, name: 'Warm concrete' },   // (dark, with neon rings, dots and stars: Floor Themes' arcade)
+  chequer: { color: '#ebe4d4', pattern: 8, name: 'Chequered marble' },   // (black and cream marble, set on the diagonal: the Debate Hall's entrance)
+  crimson: { color: '#6c1b24', pattern: 1, name: 'Crimson carpet' },   // (a runner to a reception desk)
 };
 export const FINISH_IDS = Object.keys(FINISHES);

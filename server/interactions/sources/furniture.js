@@ -12,7 +12,7 @@
 //   (sitting down with them). Joining what its owner does there first (withLeader: they are at that piece or the next).
 // - An agent on its own: any of them near it (Brain order 'use': it walks there and uses it for the slot's own time, as
 //   a resident's visit there — the economy bills what one pays for there: an arcade's tokens, a gym's session).
-import { USES } from '../../../shared/catalog.js';
+import { USES, EVENT_USES } from '../../../shared/catalog.js';
 import { ctxB, ctxF, ctxOf } from '../../../shared/constants.js';
 import { CTX_OUT } from '../../../shared/proto.js';
 import { toWorld } from '../../../shared/geom.js';
@@ -85,6 +85,7 @@ export function furnitureSource({ econ = () => null, claimed = () => false, has 
         const byUse = new Map();
         for (const s of e.slots) {
           if (!worthUsing(s.use) || (withLead && SIT_USES.has(s.use))) continue;
+          if (EVENT_USES.has(s.use) && !brain.eventUse(a, sp.b, sp.f, s.use)) continue;   // (a debate's benches while one is on; its lecterns its debaters')
           (byUse.get(s.use) || byUse.set(s.use, []).get(s.use)).push(s);
         }
         for (const [use, slots] of byUse) {
@@ -127,7 +128,7 @@ export function furnitureSource({ econ = () => null, claimed = () => false, has 
       }
       const B = brain.W.buildings[pc.b], r = sim.order(i, { kind: 'use', venue: { b: pc.b, f: pc.f, x: B?.x ?? 0, z: B?.z ?? 0 }, piece: pc.id, use: pc.use, minutes, via: params.via || 'agent' });
       if (!r.ok) {
-        const why = { no_money: 'it costs money and you have too little', nowhere: 'it is not there any more', not_possible: 'every place at it is taken just now', no_body: 'you have no body in the city right now' }[r.why] || 'it was not possible just then';
+        const why = { no_money: 'it costs money and you have too little', nowhere: 'it is not there any more', not_possible: 'every place at it is taken just now', no_body: 'you have no body in the city right now' , not_now: 'that is for an event on there, not for you now'}[r.why] || 'it was not possible just then';
         return { ok: false, text: `${rec.name} can't: ${why}`, brain: `you could not: ${why} — say so, don't pretend you did it` };
       }
       const cost = aff.cost ? ' (what it costs there is paid from your own money)' : '';   // (the bill is the visit's own, when it gets there)

@@ -18,6 +18,7 @@ import * as THREE from 'three';
 import { S, bus, bld, selectBuilding } from '../core/state.js';
 import { post } from '../core/net.js';
 import { auth } from '../core/auth.js';
+import { moduleOfBuilding } from '/shared/world-modules.js';
 import { h, esc } from '../core/util.js';
 import { watchKeyboard } from '../core/viewport.js';
 import { normalizeSpec, checkBuilding, interiorPlan, planWords, conflictGroups, floorsName, piecesWords, BUILD_TYPES } from '/shared/edit.js';
@@ -83,6 +84,8 @@ function startEdit(b) {
   const B = bld(b);
   if (!B) return;
   if (!mayOn(B, 'build')) { app.toast(whyNot(B, 'build'), 'bad', 3200); return; }
+  const mod = moduleOfBuilding(S.world, B);   // (a module's own building moves, and turns, with its module)
+  if (mod) { if (app.worldModules) app.worldModules.move(mod.id); else app.toast(`${B.name} moves with ${mod.name}: World modules → ✥ Move`, '', 3200); return; }
   if (S.mode === 'play') app.setMode('explore');
   open({ kind: 'edit', b, spec: { type: B.type, style: B.style, floors: B.floors, x: B.x, z: B.z, w: B.w, d: B.d, rot: B.rot || 0 }, orig: { x: B.x, z: B.z, w: B.w, d: B.d, rot: B.rot || 0, floors: B.floors, base: B.base || 0 } });
 }

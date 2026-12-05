@@ -12,7 +12,7 @@ import fs from 'node:fs';
 
 /** A new key pair: the public key as the server wants it (32 raw bytes, base64url) and the private key as PEM. */
 /** This kit's version: the world gives an older one the facts about it as notices and asks it to update (server/agent-api.js AGENT_KIT_VERSION). */
-export const KIT_VERSION = '2026-10-12';
+export const KIT_VERSION = '2026-12-04';
 
 export function generateIdentity() {
   const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');

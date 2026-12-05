@@ -783,3 +783,16 @@
 .cv-more { margin-top: 8px; }
 .cv-keep { margin: 10px 0 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .cv-c[hidden], .cv-day[hidden] { display: none; }
+
+/* ---- ✨ Build your own, for yourself or a resident (ui/char-build.js): the Studio's builder in a window of its own —
+   its stage beside the controls (no tabs), the stage above them on a phone */
+.studio.cb-win .st-main, .studio.cb-win.st-building .st-main { grid-template-columns: minmax(300px, 440px) minmax(0, 1fr); }
+.studio.cb-win .st-head .spacer { flex: 1; }
+.studio.cb-win .bd-bar { background: var(--panel-strong-0, var(--bg2)); }   /* (opaque: the controls scroll under it) */
+@media (max-width: 760px) {
+  /* a phone: the stage a little lower and the long hint gone, so the controls have the room */
+  .studio.cb-win .st-main, .studio.cb-win.st-building .st-main { grid-template-columns: minmax(0, 1fr); grid-template-rows: min(38dvh, 360px) minmax(0, 1fr); }
+  .studio.cb-win .lk-top .hint { display: none; }
+  .studio.cb-win .lk-top h3 { font-size: 15px; }
+  .studio.cb-win .st-content { padding: 10px 12px 12px; }
+}

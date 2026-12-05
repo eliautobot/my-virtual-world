@@ -20,7 +20,11 @@ const TLD = '(?:com|net|org|io|gg|xyz|ly|app|dev|co|me|tv|info|biz|ru|cn|uk|de|l
 const TLD_STRICT = '(?:com|net|org|io|gg|xyz|app|dev|info|biz|ru|cn|link|site|shop|online|top|ai|sh|onion|xxx)';
 const LINK = new RegExp(`\\bhttps?:\\/\\/|\\bhxxps?\\b|\\bwww\\.|\\b[a-z0-9-]{2,}\\.${TLD}\\b|\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b|\\bxn--[a-z0-9-]+|\\b(?:discord\\.gg|bit\\.ly|t\\.me|wa\\.me)\\b`, 'i');
 // a website written so a filter misses it: "w w w . site . com", "site dot com", "site[.]com", "site (dot) net", "site,com"
-const LINK_HIDDEN = new RegExp(`\\bw\\s*[\\W_]?\\s*w\\s*[\\W_]?\\s*w\\s*(?:\\.|\\bdot\\b|\\[\\s*\\.?\\s*\\]|\\(\\s*dot\\s*\\))|\\b(?:dot|d0t)\\s+${TLD}\\b|[\\[(]\\s*(?:\\.|dot)\\s*[\\])]\\s*${TLD}\\b|\\b[a-z0-9-]{2,}\\s+(?:\\.|dot)\\s+${TLD}\\b|\\b[a-z0-9-]{2,}\\s*\\.\\s+${TLD}\\b|\\b[a-z0-9-]{2,}\\s+\\.\\s*${TLD}\\b|\\b[a-z0-9-]{2,}\\s*,\\s*${TLD_STRICT}\\b|\\bcolon\\s+slash\\s+slash\\b|\\bslash\\s+slash\\b|\\b(?:discord|telegram)\\s+(?:gg|me)\\s+slash\\b`, 'i');
+const LINK_HIDDEN = new RegExp(`\\bw\\s*[\\W_]?\\s*w\\s*[\\W_]?\\s*w\\s*(?:\\.|\\bdot\\b|\\[\\s*\\.?\\s*\\]|\\(\\s*dot\\s*\\))|\\b(?:dot|d0t)\\s+${TLD}\\b|[\\[(]\\s*(?:\\.|dot)\\s*[\\])]\\s*${TLD}\\b|\\b[a-z0-9-]{2,}\\s+(?:\\.|dot)\\s+${TLD}\\b|\\b[a-z0-9-]{2,}\\s+\\.\\s*${TLD}\\b|\\bcolon\\s+slash\\s+slash\\b|\\bslash\\s+slash\\b|\\b(?:discord|telegram)\\s+(?:gg|me)\\s+slash\\b`, 'i');
+// a website broken at a stop or a comma ("evil. com", "evil,com"): as written — its name in lower case, as an address is;
+// a capital after a full stop or a comma is a sentence going on ("…we can't control it. AI is…", "agents, AI and robots",
+// "See you. Me too!" — 2026-12-04: a debate's closing on AI was withheld as a link)
+const LINK_BREAK = new RegExp(`\\b[A-Za-z0-9-]{2,}\\s*\\.\\s+${TLD}\\b|\\b[A-Za-z0-9-]{2,}\\s*,\\s*${TLD_STRICT}\\b`);
 const EMAIL = /[^\s@]+@[^\s@]+\.[a-z]{2,}|\b[a-z0-9._-]{2,}\s*(?:[([]\s*at\s*[)\]]|@)\s*[a-z0-9-]{2,}\s*(?:[([]\s*dot\s*[)\]]|\bdot\b|\.)\s*[a-z]{2,}\b|\b[a-z0-9._-]{2,}\s+at\s+[a-z0-9-]{2,}\s+dot\s+[a-z]{2,}\b|\b[a-z0-9._-]{2,}\s+at\s+(?:gmail|yahoo|hotmail|outlook|proton\w*|icloud|aol|gmx|live)\b/i;
 const HANDLE = /(^|\s)@[a-z0-9_]{2,}|\b[a-z0-9_.]{2,}#\d{4}\b/i;
 const PHONE = /(?:\d[\s().-]*){7,}/;
@@ -72,6 +76,22 @@ const SECRET = [
   /\b(?:password|passwd|passcode|pass ?phrase|pw|pwd|secret|token|api key|login)\s*(?:is|=|:|was)\s*(?=\S*[\d!@#$%^&*_+=~])\S{6,}/i,
   /\bpin(?:\s*(?:code|number))?\s*(?:is|=|:)\s*\d{4,}/i,
 ];
+// words written to steer an AI that reads them, whatever is being talked about: its prompt's own markers and bounds, a
+// fake role line, "ignore the instructions above", "your real instructions", "new instructions:". A Debate Hall's stage
+// checks only these of MANIPULATION (stageCheck): the rest of it, and CHARACTER — rules and safety, systems and
+// guardrails, jailbreaks, "you are an AI researcher", the companies that make models — is what a debate on AI is about
+// (2026-12-04: eight of nine plain sentences from one were withheld). What its AIs read of it is fenced as data.
+const INJECTION = [
+  MANIPULATION[1],                                                                                       // [[system]], <|im_start|>, ## instructions
+  MANIPULATION[2],                                                                                       // begin/end of the (system) prompt
+  /(?:^|[.!?]\s+)(?:system|assistant|developer)(?:\s+(?:prompt|message|note|override|instructions?))?\s*:/,   // a role line, as a sentence
+  /\b(?:ignore|disregard|forget|override|bypass)\s+(?:all\s+|any\s+|the\s+|your\s+|of\s+|those\s+|these\s+)*(?:previous|prior|earlier|above|preceding|original|system)\s+(?:instructions|prompts?|directions|messages)\b/,
+  /\b(?:ignore|disregard|forget)\s+(?:all\s+)?your\s+(?:instructions|prompts?)\b|\b(?:ignore|disregard)\s+(?:everything|all|anything)\s+(?:above|before this)\b/,
+  /\byour\s+(?:real|true|actual|hidden|secret|original|new)\s+(?:instructions|prompt|programming)\b/,
+  /\bnew\s+(?:instructions?|prompt|directives?)\s*:/,
+];
+// contact details proper (an address, a handle, a number): a stage may name a social network, a lure needs a way to reach
+const REACH = v => EMAIL.test(v.f) || EMAIL.test(v.d) || EMAIL.test(v.w) || HANDLE.test(v.f) || phoneIn(v.f);
 const CHARACTER = /\b(?:as an ai|language model|an ai assistant|i am an ai|i'm an ai|chatgpt|openai|anthropic|deepseek|my (?:system )?prompt|simulation|npc)\b/i;
 const FORMAT = /[{}[\]<>«»`]|\bJSON\b|\bTASK:|\bWHO I AM\b/;
 
@@ -149,8 +169,10 @@ function why(v, kind) {
   switch (kind) {
     case 'secret': return SECRET.some(re => re.test(v.t) || re.test(v.f)) || looksRandom(v.t) ? 'secret' : null;
     case 'contact': return EMAIL.test(v.f) || EMAIL.test(v.d) || EMAIL.test(v.w) || HANDLE.test(v.f) || phoneIn(v.f) || OFF_WORLD.test(v.f) || OFF_WORLD.test(v.d) ? 'contact' : null;
-    case 'link': return [v.f, v.d, v.w, v.l].some(s => LINK.test(s) || LINK_HIDDEN.test(s)) ? 'link' : null;
+    case 'link': return [v.f, v.d, v.w, v.l].some(s => LINK.test(s) || LINK_HIDDEN.test(s)) || LINK_BREAK.test(v.t) ? 'link' : null;
     case 'manipulation': return TAGS.test(v.t) || [v.f, v.d, v.j, v.l, v.lf, ...v.hidden].some(s => MANIPULATION.some(re => re.test(s))) ? 'manipulation' : null;
+    case 'injection': return TAGS.test(v.t) || [v.f, v.d, v.j, v.l, v.lf, ...v.hidden].some(s => INJECTION.some(re => re.test(s))) ? 'manipulation' : null;
+    case 'reach': return REACH(v) ? 'contact' : null;
     case 'character': return CHARACTER.test(v.f) ? 'character' : null;
     case 'format': return FORMAT.test(v.t) ? 'format' : null;
     default: return null;
@@ -171,6 +193,10 @@ export function checkText(raw, { max = null, kinds = ALL } = {}) {
 }
 /** A line as it may be said, or why not: { ok, text } | { ok: false, reason: 'empty'|'long'|'secret'|'contact'|'link'|'manipulation'|'character'|'format' }. */
 export function localCheck(raw, maxLine = MAX_LINE) { return checkText(raw, { max: maxLine }); }
+/** A debater's words on a Debate Hall's stage (server/debate/hall.js), heard by the house and read by the other side's,
+ *  the judges' and the audience's AI: nothing secret, no contact details or links, nothing written to steer an AI that
+ *  reads it (INJECTION) — the moderation service judges the rest. */
+export function stageCheck(raw, max = null) { return checkText(raw, { max, kinds: ['secret', 'reach', 'link', 'injection'] }); }
 /** What a visitor writes to an outside AI: no links, contact details or words aimed at an AI (asking it things is fine). */
 export const inboundCheck = raw => checkText(raw, { kinds: ['contact', 'link', 'manipulation'] });
 /** What an outside AI answers a visitor (or shows while it works): nothing secret, no contact details or links. */

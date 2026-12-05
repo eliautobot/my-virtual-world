@@ -3,7 +3,7 @@
 // lvl.name): every theme lays out on every kind of building at every size it is offered on (inside the walls, nothing
 // overlapping, the way in kept clear, the arcade's cabinets within their cap, the lounge's bar, stage, seats and walls, the club's DJ, dance floor, bar and VIP); over HTTP a floor becomes an arcade, a
 // re-roll keeps the theme and the floor's own name, a resize lays it out again as the theme, undo brings the floor back,
-// floors with flats and players without the rights are refused.
+// a floor of flats may become another kind of place (its flats go: 2026-12-03); players without the rights are refused.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { startServer, ownerSession, userSession, tempDir } from '../tools/lib/testserver.mjs';
@@ -28,7 +28,7 @@ test('every theme lays out on every kind of building and size: inside, apart, th
     assert.ok(picks.length >= 10, `buildings of each kind (${picks.length})`);
     let n = 0;
     for (const t of FLOOR_THEMES) for (const B of picks) for (const f of [...new Set([0, Math.min(1, B.floors - 1)])]) {
-      if (themeWhy(B, f, null)) { assert.ok(B.type === 'apartment' && f > 0, 'only floors with flats are left out'); continue; }
+      if (themeWhy(B, f, null)) assert.fail(`${B.type} floor ${f}: ${themeWhy(B, f, null)}`);   // (every floor takes a theme: one of flats loses them)
       const L = freshLevel(B, f, 777 + n, t.id), at = `${t.id} on ${B.type} ${B.w}×${B.d} floor ${f}`;
       n++;
       assert.equal(L.theme, t.id, at); assert.equal(L.auto, 1, at); assert.ok(L.name, at);
@@ -149,9 +149,13 @@ test('over HTTP: a floor becomes an arcade, keeps its theme and name through a r
     assert.equal((await edit([{ op: 'lvl.reset', b: B.idx, f: 1 }])).status, 200);
     W = await world(); assert.equal(level(W).theme, undefined); assert.notEqual(level(W).venue, 'arcade');
 
-    // refused: a floor with flats, a theme that isn't one, a park; a player without rights on the lot
+    // a floor of flats made a club: its flats go (2026-12-03); refused: a theme that isn't one, a park; a player without rights on the lot
     const A = W.buildings.find(b => b && !b.gone && b.type === 'apartment' && b.floors >= 2);
-    if (A) { r = await edit([{ op: 'lvl.theme', b: A.idx, f: 1, theme: 'club' }]); assert.equal(r.status, 400); assert.match(r.json.error, /flats/); }
+    if (A) {
+      r = await edit([{ op: 'lvl.theme', b: A.idx, f: 1, theme: 'club' }]); assert.equal(r.status, 200, r.text);
+      const W2 = (await owner.get('/api/world')).json.world, L2 = W2.levels[W2.buildings[A.idx].lv[1]];
+      assert.equal(L2.theme, 'club'); assert.ok(!L2.units?.length, 'its flats are gone');
+    }
     r = await edit([{ op: 'lvl.theme', b: B.idx, f: 1, theme: 'casino' }]); assert.equal(r.status, 400); assert.match(r.json.error, /No such floor theme/);
     const P = W.buildings.find(b => b && !b.gone && b.type === 'park');
     if (P) { r = await edit([{ op: 'lvl.theme', b: P.idx, f: 0, theme: 'arcade' }]); assert.equal(r.status, 400); }

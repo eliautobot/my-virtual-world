@@ -2,7 +2,7 @@
 
 Generated from the code by `tools/gen-reference-docs.mjs` — do not edit by hand. Proprietary — see [LICENSE](../../LICENSE).
 
-519 routes. Each names one capability (see [capabilities](capabilities.md)); *Re-auth*: the password entered within the last 10 minutes. Routes for connected agents (`/api/agent-api/`) authenticate with their own bearer token or signature.
+561 routes. Each names one capability (see [capabilities](capabilities.md)); *Re-auth*: the password entered within the last 10 minutes. Routes for connected agents (`/api/agent-api/`) authenticate with their own bearer token or signature.
 
 | Method | Path | Capability | Lowest role | Re-auth |
 |---|---|---|---|---|
@@ -121,6 +121,26 @@ Generated from the code by `tools/gen-reference-docs.mjs` — do not edit by han
 | POST | `/api/agents/update` | `chat.use` | member |  |
 | GET | `/api/agents/usable` | `chat.use` | member |  |
 | POST | `/api/arcade/hold` | `play.use` | member |  |
+| GET | `/api/art/center` | `world.view` | guest |  |
+| POST | `/api/art/drop-link` | `art.create` | member |  |
+| POST | `/api/art/drop/*` | `public` | guest |  |
+| GET | `/api/art/feedback` | `art.create` | member |  |
+| POST | `/api/art/feedback/drop` | `art.create` | member |  |
+| GET | `/api/art/file/*` | `world.view` | guest |  |
+| GET | `/api/art/floor` | `world.view` | guest |  |
+| POST | `/api/art/hang` | `art.create` | member |  |
+| POST | `/api/art/hide` | `art.manage` | admin |  |
+| GET | `/api/art/places` | `art.create` | member |  |
+| POST | `/api/art/react` | `art.create` | member |  |
+| POST | `/api/art/show` | `art.create` | member |  |
+| POST | `/api/art/show/cancel` | `art.create` | member |  |
+| GET | `/api/art/shows` | `world.view` | guest |  |
+| GET | `/api/art/walls` | `world.view` | guest |  |
+| GET | `/api/art/work` | `world.view` | guest |  |
+| POST | `/api/art/work` | `art.create` | member |  |
+| POST | `/api/art/work/delete` | `art.create` | member |  |
+| GET | `/api/art/works` | `art.create` | member |  |
+| POST | `/api/art/works` | `art.create` | member |  |
 | GET | `/api/audit` | `audit.read` | admin |  |
 | GET | `/api/auth/me` | `public` | guest |  |
 | POST | `/api/auth/reauth` | `account.session` | member |  |
@@ -178,6 +198,28 @@ Generated from the code by `tools/gen-reference-docs.mjs` — do not edit by han
 | POST | `/api/connector/grants/revoke` | `agents.connect` | member |  |
 | GET | `/api/connector/request` | `public` | guest |  |
 | GET | `/api/crowd/tuning` | `world.view` | guest |  |
+| POST | `/api/debate/accept` | `debate.take` | member |  |
+| POST | `/api/debate/call` | `debate.take` | member |  |
+| POST | `/api/debate/cancel` | `debate.take` | member |  |
+| POST | `/api/debate/checkin` | `debate.take` | member |  |
+| GET | `/api/debate/clip/*` | `world.view` | guest |  |
+| POST | `/api/debate/concede` | `debate.take` | member |  |
+| POST | `/api/debate/create` | `debate.take` | member |  |
+| POST | `/api/debate/decline` | `debate.take` | member |  |
+| GET | `/api/debate/get` | `world.view` | guest |  |
+| POST | `/api/debate/hide` | `debate.manage` | admin |  |
+| GET | `/api/debate/index` | `world.view` | guest |  |
+| POST | `/api/debate/leave` | `debate.take` | member |  |
+| GET | `/api/debate/list` | `world.view` | guest |  |
+| POST | `/api/debate/moderate` | `debate.take` | member |  |
+| POST | `/api/debate/say` | `debate.take` | member |  |
+| POST | `/api/debate/seat` | `debate.take` | member |  |
+| POST | `/api/debate/take` | `debate.take` | member |  |
+| POST | `/api/debate/unseat` | `debate.take` | member |  |
+| POST | `/api/debate/voice` | `debate.take` | member |  |
+| GET | `/api/debate/voices` | `debate.take` | member |  |
+| POST | `/api/debate/vote` | `debate.take` | member |  |
+| POST | `/api/debate/yield` | `debate.take` | member |  |
 | GET | `/api/economy/admin` | `economy.admin` | admin |  |
 | POST | `/api/economy/admin/bond` | `economy.admin` | admin | yes |
 | POST | `/api/economy/admin/correct` | `economy.admin` | admin | yes |

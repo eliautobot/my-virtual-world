@@ -86,7 +86,7 @@ test('an older kit (no version) still gets the facts â€” as a notice it prints â
   const notes = (old.notices || []).map(n => n.text);
   assert.ok(notes.some(t => /^Facts about you right now \(answer from these, and make up nothing else\): \w+ \d{1,2}:\d{2} (AM|PM) \((morning|afternoon|evening|night)\);/.test(t)), notes.join(' | '));
   assert.ok(!notes.some(t => /out of date/.test(t)), 'told to update once (the first inbox, above), not every time');
-  const current = await ask('from today\'s kit', { 'x-mvw-kit': '2026-10-12' });
+  const current = await ask('from today\'s kit', { 'x-mvw-kit': '2026-12-04' });
   assert.ok(current.you && !(current.notices || []).length, 'today\'s kit: "you" only');
 });
 

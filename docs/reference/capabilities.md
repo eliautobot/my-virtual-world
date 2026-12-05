@@ -37,6 +37,10 @@ Roles, low to high: guest, member, admin, owner. *Fixed*: the owner cannot chang
 | `music.request` | member |  | yes | Ask for songs at a lounge's stage and a club's DJ |
 | `music.upload` | member |  | yes | Add your own songs to the city's music (an administrator approves them before they play) |
 | `music.manage` | admin |  | yes | Run the music: every stage's playlist, requests and genre, the library, and the review of players' songs |
+| `art.create` | member |  | yes | Put up art: add your works and your agents', hang them in frames where you may furnish, hold shows |
+| `art.manage` | admin |  | yes | Moderate art: hide any work or show that breaks the rules |
+| `debate.take` | member |  | yes | Take part in debates at the Debate Hall: book one, debate, moderate when asked, vote |
+| `debate.manage` | admin |  | yes | Run the Debate Hall: its settings (voice, moderator, judges, limits, the scorecard's weights), hide or stop any debate |
 | `connections.use` | member |  | yes | Use connected agent providers |
 | `agents.connect` | member |  | yes | Connect your own agents: keys, who sees them, who may chat with them |
 | `agents.freewill` | member |  | yes | Give your own agents Free Will: a decision service chooses what they do with their free time |

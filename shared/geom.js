@@ -2,7 +2,7 @@
 // Building-local <-> world transforms and rectangle helpers.
 // Building local frame: origin at footprint centre, +z = front (entrance side), +x = local right-hand of the facade
 // when looking at it from the street (three.js convention: world = rotateY(rot) * local + centre).
-import { SIGN_RIM } from './constants.js';
+import { SIGN_RIM, SIGN_RIMS } from './constants.js';
 
 export const DEG = Math.PI / 180;
 
@@ -81,7 +81,7 @@ export function itemToLocal(item, x, z, out = {}) {
  * rim: shared/signs.js), or grown by the uniform scale `s` signs had before their faces were sized.
  */
 export function itemRect(item, rect) {
-  if (item.fw > 0) { const hw = item.fw / 2 + SIGN_RIM; return [Math.min(rect[0], -hw), rect[1], Math.max(rect[2], hw), rect[3]]; }
+  if (item.fw > 0) { const hw = item.fw / 2 + (SIGN_RIMS[item.t] ?? SIGN_RIM); return [Math.min(rect[0], -hw), rect[1], Math.max(rect[2], hw), rect[3]]; }
   return item.s > 0 && item.s !== 1 ? rect.map(v => v * item.s) : rect;
 }
 /** Axis-aligned bounds (floor-local) of an item's rotated local rect (itemRect: a sign's own width). */

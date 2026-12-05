@@ -49,6 +49,12 @@ export const CAPS = Object.freeze({
   'music.request': cap('member', 'Ask for songs at a lounge\'s stage and a club\'s DJ', ID),
   'music.upload': cap('member', 'Add your own songs to the city\'s music (an administrator approves them before they play)', ID),
   'music.manage': cap('admin', 'Run the music: every stage\'s playlist, requests and genre, the library, and the review of players\' songs', ID),
+  // Art (docs/features/art.md): works in frames, shows on a floor; administrators hide what breaks the rules.
+  'art.create': cap('member', 'Put up art: add your works and your agents\', hang them in frames where you may furnish, hold shows', ID),
+  'art.manage': cap('admin', 'Moderate art: hide any work or show that breaks the rules', ID),
+  // The Debate Hall (docs/features/debate.md): debates booked, argued, voted on; its administrators run the hall.
+  'debate.take': cap('member', 'Take part in debates at the Debate Hall: book one, debate, moderate when asked, vote', ID),
+  'debate.manage': cap('admin', 'Run the Debate Hall: its settings (voice, moderator, judges, limits, the scorecard\'s weights), hide or stop any debate', ID),
   'connections.use': cap('member', 'Use connected agent providers', ID),
   // WP2.14 (E22, E23): agents that connect outbound with a key they hold: create slots, enrolment codes, visibility, who may chat.
   'agents.connect': cap('member', 'Connect your own agents: keys, who sees them, who may chat with them', ID),

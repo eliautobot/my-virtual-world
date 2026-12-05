@@ -450,6 +450,9 @@ kbd { background: var(--line); border: 1px solid var(--line); border-bottom-widt
 .modal .cgroup { display: grid; grid-template-columns: 56px 1fr; align-items: start; gap: 6px; margin-top: 6px; }
 .modal .cgt { color: var(--dim); font-size: 11px; padding-top: 5px; }
 .modal .cchip { min-width: 28px; text-align: center; }
+.modal .cb-entry { margin-top: 12px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--accent, #38bdf8) 35%, var(--line)); border-radius: 10px; gap: 8px; }
+.modal .cb-entry .cbuild { justify-self: start; }
+.modal .cb-entry .hint { margin: 0; }
 .modal .soon-box { margin-top: 14px; padding: 10px 12px; border: 1px dashed var(--line); border-radius: 10px; }
 .modal .soon-h { font-weight: 700; margin-bottom: 4px; }
 .modal .soon-badge { margin-left: 6px; padding: 2px 8px; border-radius: 20px; font-size: 11px; font-weight: 700; background: rgba(255,200,80,.18); color: #f1c40f; border: 1px solid rgba(241,196,15,.45); }

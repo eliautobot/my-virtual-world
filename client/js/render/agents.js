@@ -17,6 +17,9 @@ import { evalDecoded as evalPlan } from '/shared/proto.js';
 
 export const F_HIDDEN = 1, F_FACE = 2, F_TRAVEL = 4, F_SNAP = 8;
 export const PLAYER_APP = 12000;
+/** The looks of figures an event puts in the world (a Debate Hall's own moderator at its dais: render/debate-room.js) —
+ *  after the players' (player/remote.js counts up from PLAYER_APP + 1). */
+export const EVENT_APP = PLAYER_APP + 4000;
 const LOOK_AT_PHONE = new Set([USE_ID.task_phone]);   // (working on a task by phone: always looking at it, never a call)
 const GAIT_V = new Float32Array(64);
 GAIT_V[CLIP.walk] = GAIT_V[CLIP.walk_hold] = GAIT_V[CLIP.walk_phone] = 1.35; GAIT_V[CLIP.run] = 3.4; GAIT_V[CLIP.jog] = 2.6;

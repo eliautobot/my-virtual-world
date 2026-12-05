@@ -9,6 +9,7 @@
 //   a problem:          flats, rent_flat, ask_owner  (no human asked for anything: no buying or paying)
 //   a chat with its owner: flats, menu, rent_flat, buy, pay  (its owner is asking; a visitor's chat has no tools)
 import { LedgerError } from '../economy/ledger.js';
+import { ART_TOOLS } from '../art/brain.js';
 
 export const MAX_ROUNDS = 4;            // model calls in one thought with tools (the last must be the final answer)
 export const MAX_PER_ROUND = 3;
@@ -51,6 +52,9 @@ const STAGE_TOOLS = {
   stage_pass_request: { radio: true, about: '{"tool":"stage_pass_request","r":"R1","why":"a short friendly reason they read"} — pass on a guest\'s request' },
 };
 Object.assign(TOOLS, STAGE_TOOLS);
+// (its art in its owner's chat — docs/features/art.md, server/art/brain.js: the shows, what hangs where it is; with works of
+//  its own, hanging them on its owner's floors and planning shows)
+Object.assign(TOOLS, ART_TOOLS);
 const FOR = { problem: ['flats', 'rent_flat', 'ask_owner', 'offer_trade'], chat: ['flats', 'menu', 'rent_flat', 'buy', 'pay', 'give', 'give_owner', 'offer_trade'] };
 const vc = c => `${(c / 100).toFixed(c % 100 ? 2 : 0)} VC`;
 const clean = (s, n) => String(s ?? '').replace(/[\u0000-\u001f«»]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
@@ -61,7 +65,7 @@ const q = (s, n = 80) => `«${clean(s, n)}»`;
  * o: { agent, kind: 'problem'|'chat', ctx (mind.js contextOf: places with b and f, peopleRefs), money (mind-money.js),
  *      wallet (money.wallet(...) at the start), people (sim.people), idem (a prefix unique to this thought) }
  */
-export function toolbox({ agent, kind, ctx, money, wallet, people, idem, radio = null, music = null }) {
+export function toolbox({ agent, kind, ctx, money, wallet, people, idem, radio = null, music = null, art = null }) {
   const allowed = new Set(!wallet || wallet.rules?.paused ? [] : wallet.rules?.scopes || []);
   const names = (money ? FOR[kind] || [] : []).filter(t => !TOOLS[t].scope || allowed.has(TOOLS[t].scope));
   // (a radio host's tools in its chats: only while it hosts a station that lets it change its songs)
@@ -69,6 +73,7 @@ export function toolbox({ agent, kind, ctx, money, wallet, people, idem, radio =
   if (hosted.length) names.push(...Object.keys(RADIO_TOOLS));
   const stages = kind === 'chat' && music?.stagesOf ? music.stagesOf(agent.id) : [];
   if (stages.length) for (const t of ['find_songs', 'find_albums', ...Object.keys(STAGE_TOOLS)]) if (!names.includes(t)) names.push(t);
+  if (kind === 'chat' && art) for (const t of art.names) if (!names.includes(t)) names.push(t);
   const lib = radio?.findSongs ? radio : music;   // (the library's search: the radio's, else the music's own)
   let reqs = [];   // R1 → a request's key (what "stage" listed)
   const songs = new Map(), albums = new Map();   // S1 → library song id (what find_songs listed); A1 → an album's songs (find_albums)
@@ -104,6 +109,7 @@ export function toolbox({ agent, kind, ctx, money, wallet, people, idem, radio =
     const T = TOOLS[tool];
     if (!T.look && !T.radio && did >= MAX_DO) return { tool, ok: false, text: `not done: at most ${MAX_DO} money actions at a time` };
     if (T.radio) return radio1(tool, u);
+    if (T.art) return art.run(tool, u);
     what = null;
     try {
       switch (tool) {

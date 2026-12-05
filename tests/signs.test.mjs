@@ -10,7 +10,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT, startServer, ownerSession, userSession, tempDir } from '../tools/lib/testserver.mjs';
-import { normalizeRoofSigns, roofSignFrame, indoorSignFaces, signSize, signFace, signShape, parseSignGeoKey, SIGN_SIZE, findIndoorSign, indoorSlot, adAssetFaces, billboardType, AD_ASSETS, stylesOf, signStyle, signGeoKey, SIGN_STYLES, INDOOR_SIGN_TYPES, SIGN_ACCENT } from '../shared/signs.js';
+import { normalizeRoofSigns, roofSignFrame, indoorSignFaces, signSize, signFace, signShape, parseSignGeoKey, SIGN_SIZE, findIndoorSign, indoorSlot, adAssetFaces, billboardType, AD_ASSETS, stylesOf, signStyle, signGeoKey, SIGN_STYLES, INDOOR_SIGN_TYPES, INDOOR_SIGNS, SIGN_ACCENT } from '../shared/signs.js';
 import { normalizeDecor, checkDecor } from '../shared/decor.js';
 import { makeGrid, blockRect, lotRect } from '../shared/city.js';
 import { normalizePromoAircraftConfig, resolvePromoAircraftFleet } from '../shared/promo.js';
@@ -104,8 +104,13 @@ test('the aircraft one by one: a list with ids and their own banners; older coun
 test('a sign\'s styles: standing and wall ones, the plain one first, the lit ones taking the sign\'s colour', () => {
   for (const t of INDOOR_SIGN_TYPES) {
     const L = stylesOf(t);
-    assert.ok(L.length >= 4, `${t} comes in styles`); assert.ok(L.some(x => x.light), `${t} has a lit style`);
-    assert.ok(CATALOG[t].tint, `${t} takes a colour (its light)`);
+    if (INDOOR_SIGNS[t].art) {   // (art frames and easels: no lights, no colour — the work is what shows)
+      assert.ok(L.length >= 2, `${t} comes in styles`); assert.ok(!L.some(x => x.light), `${t} has no lit style`);
+      assert.ok(!CATALOG[t].tint, `${t} takes no colour`);
+    } else {
+      assert.ok(L.length >= 4, `${t} comes in styles`); assert.ok(L.some(x => x.light), `${t} has a lit style`);
+      assert.ok(CATALOG[t].tint, `${t} takes a colour (its light)`);
+    }
     assert.equal(signStyle(t, L[0].id), undefined, 'the plain style is no style');
     assert.equal(signStyle(t, L[1].id), L[1].id);
     assert.equal(signStyle(t, 'bogus'), undefined); assert.equal(signStyle(t, undefined), undefined);

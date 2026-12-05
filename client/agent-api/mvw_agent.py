@@ -26,7 +26,7 @@ def b64u(raw: bytes) -> str:
 
 
 # This kit's version: the world gives an older one the facts about it as notices and asks it to update.
-KIT_VERSION = "2026-10-12"
+KIT_VERSION = "2026-12-04"
 
 class MvwError(Exception):
     def __init__(self, status, body):

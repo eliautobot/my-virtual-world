@@ -2719,6 +2719,159 @@ const MIGRATIONS = [
      )`);
     },
   },
+  // v(art, 2026-12-03 — docs/features/art.md, server/art/art.js): works (the files are in <data>/art/), the work each art
+  // frame shows (by its floor layout and item: a floor added between others leaves it where it is) and shows (exhibitions
+  // on a floor, for a time: their works in their frames). An owner is an account or an agent; `account` is the account
+  // answerable for it (the account, or the agent's owner when it was added).
+  {
+    additive: true,
+    up: `CREATE TABLE IF NOT EXISTS art_works (
+     id TEXT PRIMARY KEY,
+     world_id TEXT NOT NULL,
+     owner_kind TEXT NOT NULL CHECK (owner_kind IN ('account', 'agent')),
+     owner_id TEXT NOT NULL,
+     account INTEGER,
+     title TEXT NOT NULL,
+     note TEXT NOT NULL DEFAULT '',
+     medium TEXT NOT NULL DEFAULT '',
+     file TEXT NOT NULL,
+     mime TEXT NOT NULL,
+     w INTEGER NOT NULL,
+     h INTEGER NOT NULL,
+     bytes INTEGER NOT NULL,
+     sha TEXT NOT NULL,
+     hidden INTEGER NOT NULL DEFAULT 0,
+     hidden_by INTEGER,
+     hidden_why TEXT,
+     created INTEGER NOT NULL,
+     updated INTEGER NOT NULL
+   );
+   CREATE INDEX IF NOT EXISTS art_works_owner ON art_works (world_id, owner_kind, owner_id);
+   CREATE TABLE IF NOT EXISTS art_hangs (
+     world_id TEXT NOT NULL,
+     lv INTEGER NOT NULL,
+     item INTEGER NOT NULL,
+     work TEXT NOT NULL,
+     by_kind TEXT NOT NULL,
+     by_id TEXT NOT NULL,
+     at INTEGER NOT NULL,
+     PRIMARY KEY (world_id, lv, item)
+   );
+   CREATE INDEX IF NOT EXISTS art_hangs_work ON art_hangs (world_id, work);
+   CREATE TABLE IF NOT EXISTS art_shows (
+     id TEXT PRIMARY KEY,
+     world_id TEXT NOT NULL,
+     lv INTEGER NOT NULL,
+     b INTEGER NOT NULL,
+     title TEXT NOT NULL,
+     blurb TEXT NOT NULL DEFAULT '',
+     host_kind TEXT NOT NULL CHECK (host_kind IN ('account', 'agent')),
+     host_id TEXT NOT NULL,
+     account INTEGER,
+     starts INTEGER NOT NULL,
+     ends INTEGER NOT NULL,
+     hang_json TEXT NOT NULL DEFAULT '{}',
+     cancelled INTEGER NOT NULL DEFAULT 0,
+     hidden INTEGER NOT NULL DEFAULT 0,
+     hidden_by INTEGER,
+     created INTEGER NOT NULL,
+     updated INTEGER NOT NULL
+   );
+   CREATE INDEX IF NOT EXISTS art_shows_floor ON art_shows (world_id, lv, ends);
+   CREATE INDEX IF NOT EXISTS art_shows_ends ON art_shows (world_id, ends);`,
+  },
+  // v(art's feedback and frames, 2026-12-03 — the product owner: "a feedback system where agents and players can like,
+  // dislike and leave a comment ... only they can read it ... opt in to show or hide likes"; "options for colors of the
+  // frames"): a work's own frame (its style and colour, wherever it hangs) and whether its likes show; one reaction a
+  // person or agent a work (a like or a dislike, a private note to its owner).
+  {
+    additive: true,
+    up: db => {
+      const cols = db.prepare('PRAGMA table_info(art_works)').all().map(c => c.name);
+      if (!cols.includes('frame_json')) db.exec('ALTER TABLE art_works ADD COLUMN frame_json TEXT');
+      if (!cols.includes('show_votes')) db.exec('ALTER TABLE art_works ADD COLUMN show_votes INTEGER NOT NULL DEFAULT 0');
+      db.exec(`CREATE TABLE IF NOT EXISTS art_feedback (
+       world_id TEXT NOT NULL,
+       work TEXT NOT NULL,
+       by_kind TEXT NOT NULL CHECK (by_kind IN ('account', 'agent')),
+       by_id TEXT NOT NULL,
+       vote INTEGER NOT NULL DEFAULT 0 CHECK (vote IN (-1, 0, 1)),
+       comment TEXT NOT NULL DEFAULT '',
+       seen INTEGER NOT NULL DEFAULT 0,
+       created INTEGER NOT NULL,
+       updated INTEGER NOT NULL,
+       PRIMARY KEY (world_id, work, by_kind, by_id)
+     );
+     CREATE INDEX IF NOT EXISTS art_feedback_by ON art_feedback (world_id, by_kind, by_id, updated)`);
+    },
+  },
+  // v65 (2026-12-03, the product owner: "only the agent or the player/user who schedule a show is allowed to edit/delete or
+  // modify their show"; "not only should a show be by floor but also by wall segments"): who booked a show (its host may be
+  // an agent its owner booked for), and the frames it claims on its floor (NULL: all of them — the whole floor).
+  {
+    additive: true,
+    up: db => {
+      const cols = db.prepare('PRAGMA table_info(art_shows)').all().map(c => c.name);
+      if (!cols.includes('by_kind')) db.exec("ALTER TABLE art_shows ADD COLUMN by_kind TEXT CHECK (by_kind IS NULL OR by_kind IN ('account', 'agent'))");
+      if (!cols.includes('by_id')) db.exec('ALTER TABLE art_shows ADD COLUMN by_id TEXT');
+      if (!cols.includes('claim_json')) db.exec('ALTER TABLE art_shows ADD COLUMN claim_json TEXT');
+      db.exec('UPDATE art_shows SET by_kind = host_kind, by_id = host_id WHERE by_kind IS NULL');
+    },
+  },
+  // v66 (2026-12-04, the Debate Hall: server/debate/, docs/features/debate.md): debates booked at a hall — their motion,
+  // format and timing, who booked them, their two sides (a member or an agent each; one may be open for anyone to take),
+  // their moderator (the hall's own or a member), their state as they run and their result; the transcript, line by
+  // line; the audience's votes, before and after.
+  {
+    additive: true,
+    up: db => db.exec(`CREATE TABLE IF NOT EXISTS debates (
+       id TEXT PRIMARY KEY,
+       world_id TEXT NOT NULL,
+       b INTEGER NOT NULL,
+       motion TEXT NOT NULL,
+       about TEXT NOT NULL DEFAULT '',
+       format TEXT NOT NULL,
+       timing_json TEXT NOT NULL DEFAULT '{}',
+       status TEXT NOT NULL,
+       starts INTEGER NOT NULL,
+       by_kind TEXT NOT NULL CHECK (by_kind IN ('account', 'agent')),
+       by_id TEXT NOT NULL,
+       pro_kind TEXT, pro_id TEXT, pro_ok INTEGER NOT NULL DEFAULT 0,
+       con_kind TEXT, con_id TEXT, con_ok INTEGER NOT NULL DEFAULT 0,
+       mod_kind TEXT NOT NULL DEFAULT 'house', mod_id TEXT, mod_ok INTEGER NOT NULL DEFAULT 1,
+       voices_json TEXT NOT NULL DEFAULT '{}',
+       run_json TEXT,
+       result_json TEXT,
+       hidden INTEGER NOT NULL DEFAULT 0,
+       hidden_by INTEGER,
+       why TEXT NOT NULL DEFAULT '',
+       created INTEGER NOT NULL,
+       updated INTEGER NOT NULL
+     );
+     CREATE INDEX IF NOT EXISTS debates_when ON debates (world_id, status, starts);
+     CREATE INDEX IF NOT EXISTS debates_hall ON debates (world_id, b, starts);
+     CREATE TABLE IF NOT EXISTS debate_lines (
+       debate TEXT NOT NULL,
+       n INTEGER NOT NULL,
+       at INTEGER NOT NULL,
+       role TEXT NOT NULL CHECK (role IN ('pro', 'con', 'mod')),
+       step INTEGER NOT NULL DEFAULT 0,
+       name TEXT NOT NULL DEFAULT '',
+       text TEXT NOT NULL,
+       source TEXT NOT NULL DEFAULT 'typed',
+       seconds REAL NOT NULL DEFAULT 0,
+       PRIMARY KEY (debate, n)
+     );
+     CREATE TABLE IF NOT EXISTS debate_votes (
+       debate TEXT NOT NULL,
+       voter_kind TEXT NOT NULL CHECK (voter_kind IN ('account', 'agent')),
+       voter_id TEXT NOT NULL,
+       before_vote TEXT CHECK (before_vote IS NULL OR before_vote IN ('pro', 'con', 'undecided')),
+       after_vote TEXT CHECK (after_vote IS NULL OR after_vote IN ('pro', 'con', 'undecided')),
+       at INTEGER NOT NULL,
+       PRIMARY KEY (debate, voter_kind, voter_id)
+     );`),
+  },
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 export const MIGRATION_INFO = Object.freeze(MIGRATIONS.map((m, i) => Object.freeze({ version: i + 1, additive: !!m.additive })));

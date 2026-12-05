@@ -9,6 +9,7 @@ import { makeGrid, lotRect, blockAt, bandPoint, blockIJ, rotToSide } from './cit
 import { themeOf } from './floor-themes.js';
 import { FOOD_VENUES } from './food.js';
 import { NIGHTLIFE } from './nightlife.js';
+import { INDOOR_SIGNS } from './signs.js';
 
 // (not the Marketing tools' billboards and street signs: they stand outdoors only)
 export const EDIT_TYPES = Object.keys(CATALOG).filter(t => !CATALOG[t].fixed && !CATALOG[t].outdoor && !CATALOG[t].abo && !CATALOG[t].goods && t !== 'door');   // (MVW's own: the Amazon library is listed apart, shared/abo-items.js; the goods go on surfaces, shared/goods-items.js)
@@ -41,6 +42,18 @@ export function keepClear(b, f) {
   return out;
 }
 /** Returns null when the item can be placed, else a human-readable reason. */
+/**
+ * Whether art frame `it` hangs on the building's own wall, where its windows are (2026-12-03, the product owner: "i still
+ * dont like that the outer walls of the building, where the windows are have hangable work options for frames"): the wall
+ * right behind it is the building's, not one of its inside walls. Art hangs on inside walls only (shared/edit.js checkItem;
+ * server/art/art.js takes no work in one placed there before).
+ */
+export function artOnOuterWall(b, it) {
+  if (!b || b.type === 'park' || INDOOR_SIGNS[it?.t]?.art !== true || INDOOR_SIGNS[it.t].mount !== 'wall') return false;
+  const ib = interiorBounds(b), r = it.r || 0, bx = it.x - Math.sin(r) * 0.12, bz = it.z - Math.cos(r) * 0.12;   // (just behind its back)
+  return bx < ib.x0 || bx > ib.x1 || bz < ib.z0 || bz > ib.z1;
+}
+export const ART_OUTER_WHY = 'Art hangs on inside walls: the building\'s own walls have its windows';
 export function checkItem(b, f, level, it, ignoreId = null) {
   const def = CATALOG[it.t];
   if (!def) return 'Unknown item type';
@@ -49,6 +62,7 @@ export function checkItem(b, f, level, it, ignoreId = null) {
   if (![it.x, it.z, it.r].every(Number.isFinite)) return 'Bad position';
   const bb = itemAABB(it, def.rect), ib = interiorBounds(b);
   if (bb.x0 < ib.x0 - 0.001 || bb.x1 > ib.x1 + 0.001 || bb.z0 < ib.z0 - 0.001 || bb.z1 > ib.z1 + 0.001) return 'Outside the floor';
+  if (artOnOuterWall(b, it)) return ART_OUTER_WHY;
   if (def.block === false) return null;
   for (const c of keepClear(b, f)) if (rectsOverlap(bb, c, 0)) return `Blocks ${c.why}`;
   for (const o of level.items) {

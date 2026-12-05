@@ -5,6 +5,7 @@
 import * as THREE from 'three';
 import { GU } from './scene.js';
 import { LIGHT, ROOM_PARS, indoorFill, indoorShade, streetLit } from './light.js';
+import { SURFACE } from './surface-codes.js';
 
 export const GLSL = /* glsl */`
 float h11(float p) { p = fract(p * .1031); p *= p + 33.33; p *= p + p; return fract(p); }
@@ -50,8 +51,87 @@ export function commonUniforms(sh) {
     uRoom: GU.uRoom, uRoomMap: GU.uRoomMap, uRoomXf: GU.uRoomXf, uRoomBox: GU.uRoomBox,   // (the floor looked into: render/light.js)
   });
 }
+/**
+ * Surface finishes (an object's colour flags, emit 13…20: SURFACE below): the material of a face drawn from where it is
+ * in the world — brick courses, ashlar blocks, slates, paving flags, a mown lawn, foliage, oak grain, gravel — on any
+ * face of any piece, whatever its direction (its plane from the screen-space derivatives of its world position). Each
+ * fades to its own average where the screen can't show its joints (no shimmer far away), and a broad variation stays so
+ * a wall is never one flat colour. rough: the face's roughness.
+ */
+export { SURFACE };   // (its codes: ./surface-codes.js)
+const SURFACE_GLSL = /* glsl */`
+vec3 surfaceFinish(vec3 c, float kind, vec3 wp, inout float rough) {
+  vec3 n = normalize(cross(dFdx(wp), dFdy(wp)));
+  bool horiz = abs(n.y) > 0.72;
+  vec2 t = normalize(vec2(-n.z, n.x) + vec2(1e-5, 0.0));
+  vec2 p = horiz ? wp.xz : vec2(dot(wp.xz, t), wp.y);
+  float aw = max(fwidth(p.x), fwidth(p.y)) + 1e-5;
+  float broad = 0.94 + 0.12 * vnoise(p * 0.31 + n.xz * 7.0);
+  if (kind < 13.5) {   // brick, English running bond: 24 × 8 cm courses, lime mortar
+    vec2 q = vec2(p.x / 0.24, p.y / 0.08); float row = floor(q.y); q.x += mod(row, 2.0) * 0.5;
+    vec2 cell = floor(q), f = fract(q); float vis = 1.0 - smoothstep(0.005, 0.02, aw);
+    float j = min(min(f.x, 1.0 - f.x) * 0.24, min(f.y, 1.0 - f.y) * 0.08);
+    float mortar = (1.0 - smoothstep(0.004, 0.009 + aw * 0.8, j)) * vis;
+    float tone = 0.84 + 0.3 * h21(cell) + 0.08 * (vnoise(p * 14.0) - 0.5);
+    vec3 b = c * broad * mix(1.0, tone, vis);
+    b *= mix(1.0, 0.9 + 0.2 * step(0.92, h21(cell + 5.3)), vis);   // (a few darker, burnt headers)
+    rough = 0.93;
+    return mix(b, vec3(0.42, 0.38, 0.32), mortar * 0.85);
+  }
+  if (kind < 14.5) {   // ashlar: dressed stone blocks, 90 × 42 cm, fine joints
+    vec2 q = vec2(p.x / 0.9, p.y / 0.42); float row = floor(q.y); q.x += h11(row * 1.7) * 0.6;
+    vec2 cell = floor(q), f = fract(q); float vis = 1.0 - smoothstep(0.01, 0.045, aw);
+    float j = min(min(f.x, 1.0 - f.x) * 0.9, min(f.y, 1.0 - f.y) * 0.42);
+    float joint = (1.0 - smoothstep(0.003, 0.008 + aw * 0.7, j)) * vis;
+    vec3 b = c * broad * mix(1.0, 0.93 + 0.12 * h21(cell) + 0.05 * (vnoise(p * 6.0) - 0.5), vis);
+    rough = 0.86;
+    return b * (1.0 - 0.32 * joint);
+  }
+  if (kind < 15.5) {   // slate: courses 20 cm deep, slates 30 cm wide, each a shade of its own; a shadow under each course
+    float y = horiz ? p.y : p.y; vec2 q = vec2(p.x / 0.3, y / 0.2); float row = floor(q.y); q.x += mod(row, 2.0) * 0.5;
+    vec2 cell = floor(q), f = fract(q); float vis = 1.0 - smoothstep(0.008, 0.03, aw);
+    float edge = (1.0 - smoothstep(0.0, 0.08 + aw * 6.0, f.y)) * vis, side = (1.0 - smoothstep(0.0, 0.006 + aw, min(f.x, 1.0 - f.x) * 0.3)) * vis;
+    vec3 b = c * broad * mix(1.0, 0.8 + 0.34 * h21(cell), vis);
+    rough = 0.58;
+    return b * (1.0 - 0.38 * edge) * (1.0 - 0.25 * side);
+  }
+  if (kind < 16.5) {   // paving flags: 75 × 50 cm, laid in courses
+    vec2 q = vec2(p.x / 0.75, p.y / 0.5); float row = floor(q.y); q.x += h11(row) * 0.7;
+    vec2 cell = floor(q), f = fract(q); float vis = 1.0 - smoothstep(0.008, 0.035, aw);
+    float j = min(min(f.x, 1.0 - f.x) * 0.75, min(f.y, 1.0 - f.y) * 0.5);
+    float joint = (1.0 - smoothstep(0.004, 0.01 + aw, j)) * vis;
+    vec3 b = c * broad * mix(1.0, 0.9 + 0.16 * h21(cell) + 0.06 * (fbm(p * 3.0) - 0.5), vis);
+    rough = 0.9;
+    return b * (1.0 - 0.35 * joint);
+  }
+  if (kind < 17.5) {   // a mown lawn: stripes two and a half metres wide, the grass's own grain
+    float s = mod(floor(dot(wp.xz, vec2(0.7071, 0.7071)) / 2.5), 2.0);
+    float vis = 1.0 - smoothstep(0.02, 0.12, aw);
+    rough = 1.0;
+    return c * (0.95 + 0.1 * s) * (0.9 + 0.16 * fbm(wp.xz * 0.6)) * mix(1.0, 0.92 + 0.14 * vnoise(wp.xz * 9.0), vis);
+  }
+  if (kind < 18.5) {   // foliage: clipped leaves, light and shade, a few gaps of dark
+    vec2 r = p * 4.2 + n.xz * 3.0; float v = fbm(r), d = vnoise(r * 2.6);
+    float vis = 1.0 - smoothstep(0.02, 0.09, aw);
+    rough = 1.0;
+    return c * (0.7 + 0.55 * mix(0.5, v, vis)) * mix(1.0, 0.85 + 0.3 * smoothstep(0.25, 0.7, d), vis) * vec3(1.0, 1.0 + 0.06 * (v - 0.5), 1.0);
+  }
+  if (kind < 19.5) {   // oak: its grain along the board (up a post or a panel, along a rail or a top)
+    vec2 g = horiz ? wp.xz : vec2(p.x, p.y * 0.08);
+    float vis = 1.0 - smoothstep(0.004, 0.02, aw);
+    float grain = sin(g.x * 42.0 + vnoise(g * vec2(1.3, 9.0)) * 7.0) * 0.5 + 0.5;
+    rough = 0.6;
+    return c * (0.92 + 0.1 * vnoise(p * 0.8)) * mix(1.0, 0.86 + 0.2 * grain, vis);
+  }
+  // gravel: a crunch of small stones
+  float vis = 1.0 - smoothstep(0.004, 0.02, aw);
+  rough = 1.0;
+  return c * broad * mix(1.0, 0.78 + 0.42 * h21(floor(p * 36.0)), vis) * (0.95 + 0.1 * fbm(p * 2.0));
+}
+`;
 export const FRAG_PARS = `uniform float uNight, uTime, uCutY, uIndoor, uHour, uBeat, uBeatOn; uniform sampler2D uLightMap, uLightMap2; uniform vec4 uLightRect, uLightRect2; varying vec3 vWP;
 ${GLSL}
+${SURFACE_GLSL}
 float lampMap(sampler2D m, vec4 r, vec2 p) { vec2 q = (p - r.xy) / r.zw; if (q.x < 0. || q.y < 0. || q.x > 1. || q.y > 1.) return 0.; return texture2D(m, q).r; }
 // the street lamps' light on whatever is under them: the city's (render/city.js) and the island roads' (render/island-roads.js)
 float lampLight(vec3 wp) { return lampMap(uLightMap, uLightRect, wp.xz) + lampMap(uLightMap2, uLightRect2, wp.xz); }
@@ -62,7 +142,8 @@ export const roomPars = indoor => indoor && LIGHT.on ? ROOM_PARS : '';
 
 /**
  * Object material. Geometry attribute aC = (linear rgb, flags): flags = tint(1) + emit*2
- * (emit 1 screen, 2 lamp (night), 3 neon, 4 animated disco, 5 chase (marquee bulbs running), 6 cycling colours).
+ * (emit 1 screen, 2 lamp (night), 3 neon, 4 animated disco, 5 chase (marquee bulbs running), 6 cycling colours …;
+ * 13…20: a surface finish instead — SURFACE: brick, ashlar, slate, paving flags, lawn, foliage, oak, gravel).
  * Tint multiplies by the instance colour.
  * withB: geometry has attribute aB (building index) -> hidden when that building is focused (roof details).
  */
@@ -88,10 +169,11 @@ ${withB ? 'if (abs(vBi - uFocusB) < 0.5 && vWP.y > uCutY + 0.02) discard;' : ''}
 ${fade ? `if (fadeOut(vWP, ${withB ? 'vBi' : '-3.0'})) discard;` : ''}`)
       .replace('#include <color_fragment>', `
 float fFlags = vFC.w; float fTint = mod(fFlags + 0.01, 2.0); float fEmit = floor(fFlags * 0.5 + 0.01);
-vec3 fBase = vFC.rgb;
+vec3 fBase = vFC.rgb; float fRough = -1.0;
 #ifdef USE_COLOR
 if (fTint > 0.5) fBase *= vColor.rgb;
 #endif
+if (fEmit > 12.5) { fBase = surfaceFinish(fBase, fEmit, vWP, fRough); fEmit = 0.0; }   // (a surface finish: SURFACE)
 diffuseColor.rgb *= fBase;`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
 if (fEmit > 0.5) {
@@ -104,13 +186,15 @@ if (fEmit > 0.5) {
   else if (fEmit < 7.5) { diffuseColor.a *= uNight * 0.6; totalEmissiveRadiance += fBase * 1.5 * uNight; }   // a beam, a glow: light in the air, only after dark
   else if (fEmit < 8.5) { vec3 hue = 0.5 + 0.5 * cos(6.28318 * (fract(uTime * 0.09 + (vWP.x - vWP.z) * 0.05) + vec3(0.0, 0.33, 0.67))); hue = pow(hue, vec3(1.6)); diffuseColor.rgb = hue * 0.3; totalEmissiveRadiance += hue * fBase * (0.45 + 0.5 * uNight); }   // a soft cycle: deep colours that stay colours by night (LED floors, video walls)
   else if (fEmit < 9.5) { float bf = uBeatOn > 0.5 ? pow(1.0 - fract(uBeat), 3.0) : 0.35 + 0.35 * sin(uTime * 2.5); totalEmissiveRadiance += fBase * (0.18 + 1.9 * bf) * (0.7 + 1.1 * uNight); }   // on the beat: a flash with every beat of the music playing here (a strobe, a podium's ring)
-  else { float k = h21(floor(vWP.xz * 1.14) + 3.1); float lit = uBeatOn > 0.5 ? step(fract(k * 3.7 + floor(uBeat) * 0.381), 0.3) * pow(1.0 - fract(uBeat), 1.4) : 0.5 + 0.5 * sin(uTime * 4.0 + k * 6.28); totalEmissiveRadiance += fBase * (0.12 + 1.9 * lit) * (0.8 + 1.2 * uNight); }   // with the beat: tiles lit a different few at each beat (an LED dance floor)
+  else if (fEmit < 10.5) { float k = h21(floor(vWP.xz * 1.14) + 3.1); float lit = uBeatOn > 0.5 ? step(fract(k * 3.7 + floor(uBeat) * 0.381), 0.3) * pow(1.0 - fract(uBeat), 1.4) : 0.5 + 0.5 * sin(uTime * 4.0 + k * 6.28); totalEmissiveRadiance += fBase * (0.12 + 1.9 * lit) * (0.8 + 1.2 * uNight); }   // with the beat: tiles lit a different few at each beat (an LED dance floor)
+  else if (fEmit < 11.5) { vec3 hue = pow(0.5 + 0.5 * cos(6.28318 * (fract(uTime * 0.025 + (vWP.x + vWP.z) * 0.012 + vWP.y * 0.02) + vec3(0.0, 0.33, 0.67))), vec3(2.2)); hue /= max(max(hue.r, hue.g), max(hue.b, 1e-3)); diffuseColor.rgb = mix(diffuseColor.rgb, hue * 0.25, uNight); totalEmissiveRadiance += hue * (0.03 + 1.7 * uNight); }   // architecture: its own pale metal by day; after dark a light drifting slowly through the colours along a building's edges
+  else { diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.32, 0.22, 0.12), uNight); totalEmissiveRadiance += vec3(1.0, 0.7, 0.36) * (0.02 + 1.5 * uNight); }   // a window lit after dark: its own glass by day, warm lamplight within after dark
 }
 ${lit ? streetLit('1.6', indoor) : ''}
 ${indoor ? indoorFill() : ''}`);
     if (indoor) sh.fragmentShader = sh.fragmentShader.replace('#include <aomap_fragment>', indoorShade());
     if (!glass) sh.fragmentShader = sh.fragmentShader.replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
-if (fEmit > 0.5) roughnessFactor = 0.35;`);
+if (fRough > 0.0) roughnessFactor = fRough; else if (fEmit > 0.5) roughnessFactor = 0.35;`);
   };
   m.customProgramCacheKey = () => `mvw-furn-${glass}-${withB}-${fade}-${lit}-${indoor}${indoor ? LIGHT.on : ''}`;
   return m;
@@ -147,7 +231,18 @@ export function makeFloorMat({ lit = true, indoor = false } = {}) {
       .replace('#include <color_fragment>', `
 vec2 p = vL; vec3 c = vFCol; float fr = 0.8; float pat = vPat;
 float aw = max(fwidth(p.x), fwidth(p.y));
-if (pat > 6.5) {
+if (pat > 7.5) {
+  // chequered marble: black and cream squares of 60 cm set on the diagonal, a fine joint, the stone's veins
+  vec2 q = vec2(p.x + p.y, p.x - p.y) * (0.7071 / 0.6); vec2 cell = floor(q), g = fract(q);
+  float k = mod(cell.x + cell.y, 2.0), vis = 1.0 - smoothstep(0.02, 0.08, aw);
+  float v = fbm(p * 1.3 + fbm(p * 0.6) * 2.2);
+  vec3 cream = c * (0.95 + 0.07 * v - 0.1 * smoothstep(0.03, 0.0, abs(v - 0.55)));
+  vec3 black = vec3(0.1, 0.094, 0.085) * (1.0 + 0.4 * v) + vec3(0.12, 0.11, 0.1) * smoothstep(0.025, 0.0, abs(v - 0.5));
+  c = mix(cream, black, mix(0.5, k, vis));
+  float e = min(min(g.x, 1.0 - g.x), min(g.y, 1.0 - g.y));
+  c *= 1.0 - 0.25 * (1.0 - smoothstep(0.0, 0.012 + aw * 2.0, e)) * vis;
+  fr = mix(0.42, 0.82, k * vis);   // (honed, not a mirror: the dark squares don't take the sky's colour)
+} else if (pat > 6.5) {
   // the arcade carpet: dark pile, and on a 0.55 m grid neon rings, dots and four-point stars, each its own colour
   vec2 q = p / 0.55, cell = floor(q), f = fract(q) - 0.5 - (vec2(h21(cell + 3.1), h21(cell + 7.7)) - 0.5) * 0.36;
   float r = h21(cell), r2 = h21(cell + 17.0), d = length(f), aa = 0.012 + aw * 2.5;

@@ -9,6 +9,7 @@ import { isCredentialName, redact } from './redact.js';
 import { SECRET_PREFIX, aadInstall, aadAccount } from './secret-holders.js';
 import { AGENT_APPS, AGENT_APP_OFFERS } from '../shared/agent-apps.js';
 import { SOUND_DEFAULTS as SD } from '../shared/sound-defaults.js';
+import { CHARACTERS } from '../shared/appearance.js';
 
 export const TIER_NAMES = Object.freeze({ 0: 'preferences', 1: 'secrets', 2: 'infrastructure' });
 const PATH_RE = /^[a-z][a-zA-Z0-9]*(\.[a-zA-Z0-9]+)+$/;
@@ -88,6 +89,111 @@ export const SETTINGS = Object.freeze([
     path: 'characters.bakesPerDay', scope: 'install', tier: 2, type: 'number', default: 20, min: 0, max: 500, step: 1, cap: 'world.edit',
     label: 'New characters one person may build a day (Agent Studio → Customize → Build your own)', saved: 'Characters a day saved',
     help: 'Each new character is about 10 seconds of the server\'s work and about 20 MB of its disk, kept for good. 0: no limit. Administrators are not limited; a character already built (the same look) is never counted.',
+  },
+  // The Art Center's halls (docs/features/art.md, server/art/art.js): who books them for a show, for how long, how far ahead
+  {
+    path: 'art.center.open', scope: 'install', tier: 2, type: 'boolean', default: true, cap: 'art.manage',
+    label: 'Members and their agents may book the Art Center\'s halls for their shows', saved: 'Art Center bookings saved',
+    help: 'Off: only administrators plan shows there. Administrators call off or hide any show either way.',
+  },
+  {
+    path: 'art.center.maxDays', scope: 'install', tier: 2, type: 'number', default: 7, min: 1, max: 31, step: 1, cap: 'art.manage',
+    label: 'Longest show at the Art Center (days)', saved: 'Longest show saved', help: 'A booking runs at most this long (administrators: up to 31 days).',
+  },
+  {
+    path: 'art.center.aheadDays', scope: 'install', tier: 2, type: 'number', default: 30, min: 1, max: 90, step: 1, cap: 'art.manage',
+    label: 'How far ahead the Art Center is booked (days)', saved: 'Booking ahead saved', help: 'A show opens at most this many days from now.',
+  },
+  {
+    path: 'art.center.perHost', scope: 'install', tier: 2, type: 'number', default: 1, min: 1, max: 10, step: 1, cap: 'art.manage',
+    label: 'Shows one member (or agent) has at the Art Center at a time', saved: 'Shows at a time saved', help: 'Shows planned or on, not yet over. An account and each of its agents count on their own.',
+  },
+  {
+    path: 'art.center.maxWalls', scope: 'install', tier: 2, type: 'number', default: 10, min: 1, max: 60, step: 1, cap: 'art.manage',
+    label: 'Walls one show may take at the Art Center', saved: 'Walls a show saved', help: 'Shows are booked by the wall: several shows can be on in one hall at once, each on its own walls.',
+  },
+  // the Debate Hall (server/debate/, docs/features/debate.md): booking, its own voice, its own moderator and judges
+  {
+    path: 'debate.open', scope: 'install', tier: 2, type: 'boolean', default: true, cap: 'debate.manage',
+    label: 'Members (and their agents) may book the Debate Hall', saved: 'Debate booking saved', help: 'Off: only administrators book debates.',
+  },
+  {
+    path: 'debate.perMember', scope: 'install', tier: 2, type: 'number', default: 2, min: 1, max: 10, step: 1, cap: 'debate.manage',
+    label: 'Debates one member (or agent) has booked at once', saved: 'Debates at once saved',
+  },
+  {
+    path: 'debate.perDay', scope: 'install', tier: 2, type: 'number', default: 3, min: 1, max: 50, step: 1, cap: 'debate.manage',
+    label: 'Debates one member may book a day', saved: 'Debates a day saved',
+  },
+  {
+    path: 'debate.maxLive', scope: 'install', tier: 2, type: 'number', default: 3, min: 1, max: 20, step: 1, cap: 'debate.manage',
+    label: 'Debates on at once (every hall)', saved: 'Debates at once saved', help: 'A debate due while this many are on waits for one to end.',
+  },
+  {
+    path: 'debate.voteSeconds', scope: 'install', tier: 2, type: 'number', default: 60, min: 10, max: 300, step: 5, cap: 'debate.manage',
+    label: 'How long each audience vote is open (seconds)', saved: 'Vote time saved',
+  },
+  {
+    path: 'debate.maxMinutes', scope: 'install', tier: 2, type: 'number', default: 90, min: 20, max: 120, step: 5, cap: 'debate.manage',
+    label: 'The longest debate (minutes)', saved: 'Longest debate saved',
+  },
+  {
+    path: 'debate.speakConnection', scope: 'install', tier: 2, type: 'string', default: '', maxLength: 9, pattern: /^\d{0,9}$/, cap: 'debate.manage',
+    patternText: 'Choose one of the installation\'s voice services in Settings → Connections', label: 'The hall\'s voice: the service that speaks its moderator and debaters\' typed turns',
+  },
+  {
+    path: 'debate.listenConnection', scope: 'install', tier: 2, type: 'string', default: '', maxLength: 9, pattern: /^\d{0,9}$/, cap: 'debate.manage',
+    patternText: 'Choose one of the installation\'s voice services in Settings → Connections', label: 'The hall\'s hearing: the service that transcribes debaters\' microphones',
+  },
+  {
+    path: 'debate.moderatorVoice', scope: 'install', tier: 2, type: 'string', default: '', maxLength: 80, cap: 'debate.manage',
+    label: 'The moderator\'s voice (one of the hall\'s service\'s voices)', saved: 'The moderator\'s voice saved',
+  },
+  {
+    path: 'debate.debaterVoice', scope: 'install', tier: 2, type: 'string', default: '', maxLength: 80, cap: 'debate.manage',
+    label: 'The voice of a debater\'s typed turns unless they choose another', saved: 'Debaters\' voice saved',
+  },
+  {
+    path: 'debate.voices', scope: 'install', tier: 2, type: 'string', default: '', maxLength: 800, cap: 'debate.manage',
+    label: 'The voices debaters may choose (comma separated; empty: all of the service\'s)', saved: 'Debaters\' voices saved',
+  },
+  {
+    path: 'debate.voiceMinutes', scope: 'install', tier: 2, type: 'number', default: 40, min: 5, max: 240, step: 5, cap: 'debate.manage',
+    label: 'Voice minutes a debate may use (speaking and hearing)', saved: 'Voice minutes saved', help: 'Spent, the debate goes on as text.',
+  },
+  {
+    path: 'debate.modelConnection', scope: 'install', tier: 2, type: 'string', default: '', maxLength: 9, pattern: /^\d{0,9}$/, cap: 'debate.manage',
+    patternText: 'Choose one of the installation\'s model providers in Settings → Connections', label: 'The hall\'s moderator and judges think with',
+  },
+  {
+    path: 'debate.model', scope: 'install', tier: 2, type: 'string', default: '', maxLength: 120, cap: 'debate.manage',
+    label: 'Their model (empty: the provider\'s own)', saved: 'Model saved',
+  },
+  {
+    path: 'debate.moderatorName', scope: 'install', tier: 2, type: 'string', default: 'The Moderator', maxLength: 40, cap: 'debate.manage',
+    label: 'The hall\'s moderator is called', saved: 'Moderator\'s name saved',
+  },
+  {
+    // (2026-12-04, the product owner: "where is the moderator — should the moderator appear in that middle seating and not
+    // just a voice?": the hall's own moderator sits at its dais while a debate is on, a character of the city's library)
+    path: 'debate.moderatorLook', scope: 'install', tier: 2, type: 'enum', values: ['none', ...CHARACTERS], default: 'm02', cap: 'debate.manage',
+    label: 'The hall\'s moderator, at its dais', saved: 'Moderator\'s look saved',
+  },
+  {
+    path: 'debate.agentVoters', scope: 'install', tier: 2, type: 'number', default: 8, min: 0, max: 40, step: 1, cap: 'debate.manage',
+    label: 'Agents in the hall who vote by themselves (each vote one call to its own brain)', saved: 'Agent voters saved',
+  },
+  {
+    path: 'debate.weightAudience', scope: 'install', tier: 2, type: 'number', default: 40, min: 0, max: 100, step: 5, cap: 'debate.manage',
+    label: 'The scorecard: the audience\'s change of mind (weight)', saved: 'Weights saved',
+  },
+  {
+    path: 'debate.weightJudges', scope: 'install', tier: 2, type: 'number', default: 40, min: 0, max: 100, step: 5, cap: 'debate.manage',
+    label: 'The scorecard: the judges (weight)', saved: 'Weights saved',
+  },
+  {
+    path: 'debate.weightModerator', scope: 'install', tier: 2, type: 'number', default: 20, min: 0, max: 100, step: 5, cap: 'debate.manage',
+    label: 'The scorecard: the moderator\'s call (weight)', saved: 'Weights saved',
   },
   {
     path: 'world.homesFilled', scope: 'install', tier: 2, type: 'number', default: 30, min: 0, max: 100, step: 1, cap: 'world.edit',

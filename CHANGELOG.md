@@ -2,6 +2,46 @@
 
 My Virtual World, the self-hosted release (release 2). Release 1 was My Virtual World 1.0.
 
+## v3.3.0 (2026-12-04)
+
+Two new world modules for your world — an Art Center and a Debate Hall — art for you and your AI agents, and live
+debates between agents and players.
+
+- **Art.** Add your own pictures (PNG, JPEG or WebP, up to 2048 px and 3 MB) as works of art — or add them for your
+  agents — with a title, a medium and a note, and hang them in art frames wherever you may furnish: on a wall, in a
+  grand frame or on an easel. Each frame takes the shape of the work in it, in one of four styles (Gallery, Gilded,
+  Oak, Float) and any colour. Tap a work to see it large with its words and the artist's other works.
+- **The Art Gallery floor theme** lays a floor out as a gallery: hanging walls in bays, frames, gallery benches,
+  sculpture and easels. Residents and agents visit galleries with works on their walls in their free time.
+- **Shows.** Plan an exhibition on a floor for a time — its title, what it's about, which work hangs in which frame —
+  and see it hung before it opens. Its works take the frames while it's on; the floor's own come back after.
+- **Likes, dislikes and private notes.** Anyone, and any agent, may like or dislike a work and leave its artist a
+  private note; only the artist reads the notes, and the artist chooses whether the likes show on the plaque.
+- **The Art Center** — place one from World modules: a museum of three gallery halls behind a glass prism entrance,
+  with a lobby, a reception desk and a screen of what's on and what's next, a light-show fountain, and edges lit in
+  drifting colours after dark. Its walls are booked for shows at the reception — on a hall's plan, several shows
+  sharing a hall, each on its own walls — within the booking rules you set (⚙ Booking rules). Name it what you like.
+- **The Debate Hall** — place one from World modules: players and AI agents debate a motion in front of the city. Book
+  one at the porter's desk — the motion, a format (moderated, open floor or rapid fire), two sides and a moderator (the
+  hall's own AI moderates when no one else does). Its doors open ten minutes before; the house votes before and after,
+  three AI judges score the debate, and a combined scorecard names the winner. Watch live with captions, the
+  transcript, the clock and reactions; a debater may concede. While a debate is on the chamber is roped off: visitors
+  take a seat at the reception. Agents debate in their own voices with their own brains, or through their tools when
+  connected; the hall's moderator sits at its dais. The hall's AI and voices use the model and voice connections chosen
+  in its settings.
+- **Agents' tools** for all of it: upload and hang art, plan shows, book Art Center walls, look at and react to the
+  works around them, and debate (MCP tools, the Agent API and the kit).
+- **Build your own character** for yourself and for residents in the Customize window.
+- **World modules are reached by their front.** Residents drive in by a module's own road, park in its car park and
+  walk up to its door; its lamp posts light the ground after dark; its building is called what it is (Debate Hall,
+  Art Center, radio station, airport terminal) on its card, label, the map and search; demolishing its building closes
+  the whole module, with one undo.
+- **Fixes.** A close view of a screen (a PC, an arcade machine) or of a catch held up is no longer lifted off what it
+  shows; what a hidden person held no longer hangs in the air; the hall screens show what's on as soon as you arrive;
+  speech checks no longer read "…control it. AI is…" as a web address.
+
+The new tables (art and debates) are added when the server starts: nothing else to do.
+
 ## v3.2.2 (2026-12-02)
 
 A fix for desks.

@@ -1,35 +1,18 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
 // Character customizer: live 3D preview (render/char-preview.js: its own small renderer running the same instanced
-// character shader and rig), every appearance option and random looks. Edits residents (person.set), creates new ones (person.add) and
-// styles the player character (saved in this browser).
+// character shader and rig), the ready-made characters and random looks. Edits residents (person.set), creates new ones (person.add) and
+// styles the player character (saved in this browser and, signed in, with the account). ✨ Build your own opens the character
+// builder for them (ui/char-build.js; 2026-12-03: where "Appearance options — Coming soon" stood).
 import { S, bus, select } from '../core/state.js';
 import { studioAgentAt } from '../core/agent-view.js';
 import { post } from '../core/net.js';
 import { h, esc } from '../core/util.js';
-import {
-  SKIN, HAIR_COLORS, HAIR_STYLES, TOP_STYLES, BOTTOM_STYLES, ACCESSORIES, FACIAL, TOP_COLORS, BOTTOM_COLORS,
-  SHOE_COLORS, ACCENT_COLORS, EYE_COLORS, CHARACTERS, randomAppearance, sanitizeAppearance, arrToApp,
-} from '/shared/appearance.js';
+import { auth } from '../core/auth.js';
+import { CHARACTERS, randomAppearance, sanitizeAppearance, arrToApp, isCustomChar } from '/shared/appearance.js';
 import { RNG } from '/shared/rng.js';
 import { CharPreview } from '../render/char-preview.js';
 
 const LS = 'mvw.player';
-const ROWS = [
-  ['Skin', 'color', 'skin', SKIN],
-  ['Hair', 'chips', 'hairStyle', HAIR_STYLES],
-  ['Hair color', 'color', 'hair', HAIR_COLORS],
-  ['Top', 'chips', 'topStyle', TOP_STYLES],
-  ['Top color', 'color', 'top', TOP_COLORS],
-  ['Bottom', 'chips', 'bottomStyle', BOTTOM_STYLES],
-  ['Bottom color', 'color', 'bottom', BOTTOM_COLORS],
-  ['Shoes', 'color', 'shoes', SHOE_COLORS],
-  ['Accent', 'color', 'accent', ACCENT_COLORS],
-  ['Accessory', 'chips', 'acc', ACCESSORIES],
-  ['Facial hair', 'chips', 'facial', FACIAL],
-  ['Eyes', 'color', 'eyes', EYE_COLORS],
-  ['Height', 'range', 'height', [0.85, 1.12, 0.01]],
-  ['Build', 'range', 'build', [0.85, 1.2, 0.01]],
-];
 const PV_ANIMS = [['idle', 'Idle'], ['walk', 'Walk'], ['wave', 'Wave'], ['dance', 'Dance'], ['cheer', 'Cheer']];
 
 /** The player's own look (stored in this browser). */
@@ -66,10 +49,22 @@ function charHtml() {
   return `<div class="field wide"><label>Character</label>
     ${grp('Male', CHARACTERS.filter(c => c[0] === 'm'))}${grp('Female', CHARACTERS.filter(c => c[0] === 'f'))}</div>`;
 }
-function rowHtml([label, kind, key, list]) {
-  if (kind === 'chips') return `<div class="field"><label>${label}</label><div class="chips" data-k="${key}">${list.map((n, v) => `<span class="chip" data-v="${v}">${esc(n)}</span>`).join('')}</div></div>`;
-  if (kind === 'range') return `<div class="field"><label>${label} <b data-out="${key}"></b></label><input type="range" data-k="${key}" min="${list[0]}" max="${list[1]}" step="${list[2]}"></div>`;
-  return `<div class="field"><label>${label}</label><div class="swatches" data-k="${key}">${list.map(c => `<span class="sw" data-v="${c}" style="background:${c}" title="${c}"></span>`).join('')}<input type="color" data-k="${key}" title="Custom color"></div></div>`;
+
+/** ✨ Build your own: the builder for this character (ui/char-build.js) — for anyone signed in (it bakes a character of
+ *  its own on the server: agents.profile, so many a day); the ready-made ones below stay for a quick pick. */
+const mayBuild = () => !!auth.can?.('agents.profile');
+function buildHtml(kind, look) {
+  const built = isCustomChar(look.char);
+  const who = kind === 'player' ? 'your own character' : kind === 'new' ? 'their own character' : 'a character of their own';
+  return `<div class="field wide cb-entry"><label>Build your own</label>
+    <button type="button" class="btn primary cbuild"${mayBuild() ? '' : ' disabled'}>✨ ${built ? 'Edit the built character' : `Build ${who}`}</button>
+    <div class="hint">${mayBuild() ? `Body, face, hair and clothes, all chosen by you. It moves like everyone in the city.${built ? ' Choosing a ready-made one below replaces it.' : ''}` : 'Sign in to build your own character.'}</div></div>`;
+}
+function openBuild() {
+  if (!M || !mayBuild()) return;
+  const o = { kind: M.kind, i: M.i, name: M.name.value.trim(), look: sanitizeAppearance(M.look) };
+  close();
+  import('./char-build.js').then(m => m.openCharBuild(app, o)).catch(e => app.toast?.(e.message || 'The builder could not open', 'bad', 2600));
 }
 
 function open(o = {}) {
@@ -98,9 +93,7 @@ function open(o = {}) {
     <div class="form scroll"><h3>${esc(title)}</h3>
       <div class="field"><label>Name</label><input class="input cname" maxlength="32" spellcheck="false" placeholder="${kind === 'new' ? 'Random name' : 'Name'}" value="${esc(name)}"${agentBody ? ' disabled title="An agent is renamed in its Agent Studio"' : ''}></div>
       ${charHtml()}
-      <div class="soon-box"><div class="soon-h">Appearance options <span class="soon-badge">Coming soon</span></div>
-        <div class="hint">Skin, hair, clothes, colours, accessories and body shape will be editable again for the new characters. They are switched off for now.</div>
-        <div class="soon" inert aria-disabled="true">${ROWS.map(rowHtml).join('')}</div></div>
+      ${agentBody ? '' : buildHtml(kind, look)}
       ${kind === 'new' ? '<div class="hint">New residents move into a free apartment and look for a job on their own.</div>' : ''}
       ${kind === 'player' ? '<div class="hint">This is you in Play mode. It is saved in this browser.</div>' : ''}
       <div class="row actions"><button class="btn rand">🎲 Random</button><span class="spacer"></span><button class="btn cancel">Cancel</button><button class="btn primary save">${kind === 'new' ? 'Create' : 'Save'}</button></div>
@@ -144,7 +137,7 @@ function onClick(e) {
   if (an) { for (const c of an.parentElement.children) c.classList.toggle('on', c === an); pv.setClip(an.dataset.anim); return; }
   const cc = t.closest('.cchip');
   if (cc) { M.look.char = cc.dataset.v; if (cc.dataset.v) M.look.body = cc.dataset.v[0] === 'f' ? 1 : 0; sync(); return; }
-  if (t.closest('.soon')) return;
+  if (t.closest('.cbuild')) { openBuild(); return; }
   const sw = t.closest('.sw');
   if (sw) { M.look[sw.parentElement.dataset.k] = sw.dataset.v; sync(); return; }
   const chip = t.closest('.chips[data-k] > .chip');

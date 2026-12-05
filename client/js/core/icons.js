@@ -376,6 +376,11 @@ export const ICONS = {
   bird: ['M3.5 14c3 0 5.5-2 7-5 1-2 2.6-3 4.5-3 2.4 0 3.5 1.6 3.5 2.5l2 .8-2 .7c0 4-3 8-9 8-3 0-5-1.5-6-4zM9 13.5c2 0 4-1 5.5-3M10 18.5l-1.5 3M13 18.3l.5 3', dots([15.6, 8.4, 0.7])],
   lotus: ['M12 5c2 2.5 2.5 6 0 10-2.5-4-2-7.5 0-10zM12 15c-3.5-.5-6-3-6.5-7 3 .5 5.5 2.5 6.5 7zM12 15c3.5-.5 6-3 6.5-7-3 .5-5.5 2.5-6.5 7zM12 15c-4 .5-7-1-8.5-4M12 15c4 .5 7-1 8.5-4M4 18.5h16'],
   heart: ['M12 20s-7.5-4.6-7.5-10A4.3 4.3 0 0 1 12 7.6 4.3 4.3 0 0 1 19.5 10c0 5.4-7.5 10-7.5 10z'],
+  // (art feedback: a like and a dislike — ui/art-panel.js)
+  // (the Debate Hall's moderator: a pair of scales — shared/catalog.js USES.moderator)
+  scales: ['M12 3.5v16M8.5 20h7M4.5 6.5h15M4.5 6.5l-2.3 6.4h4.6zM19.5 6.5l-2.3 6.4h4.6zM2.2 12.9a2.3 1.5 0 0 0 4.6 0M17.2 12.9a2.3 1.5 0 0 0 4.6 0'],
+  'thumb-up': ['M7.5 11v9.5h-4V11zM7.5 11l3.8-7c1.6 0 2.7 1.2 2.3 3l-.8 3h5.7a1.6 1.6 0 0 1 1.6 1.9l-1.4 7.1a2 2 0 0 1-2 1.5H7.5'],
+  'thumb-down': ['M7.5 13V3.5h-4V13zM7.5 13l3.8 7c1.6 0 2.7-1.2 2.3-3l-.8-3h5.7a1.6 1.6 0 0 0 1.6-1.9l-1.4-7.1a2 2 0 0 0-2-1.5H7.5'],
   // (2026-11-24, the playful fox: render/fox-play.js — its head, pointed ears and muzzle; the stick it fetches)
   fox: ['M3.5 3.5L8.5 9h7l5-5.5.5 7.5c0 3.5-2.5 6.5-5.5 8.5L12 21.5l-3.5-2C5.5 17.5 3 14.5 3 11zM9 15.5l3 2.6 3-2.6', dots([9, 12.5, 0.9], [15, 12.5, 0.9], [12, 17.6, 0.8])],
   stick: ['M4.2 18.2l13-9.4a2.2 2.2 0 0 1 2.6 3.6l-13 9.4a2.2 2.2 0 0 1-2.6-3.6zM11.5 13.2L10 8.5M14.5 11l2.5-3.5'],
@@ -387,6 +392,12 @@ export const ICONS = {
   tyre: [C(12, 12, 8.5) + C(12, 12, 4) + 'M12 3.5v2M12 18.5v2M3.5 12h2M18.5 12h2M6 6l1.4 1.4M16.6 16.6L18 18M18 6l-1.4 1.4M7.4 16.6L6 18'],
   can: [R(7, 5, 10, 15, 1.5) + 'M7 8h10M7 17h10M10 3.5h4'],
   bottle: ['M10 2.5h4v4.2c2 .8 3 2.4 3 4.3V20a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 7 20v-9c0-1.9 1-3.5 3-4.3zM9.5 13.5h5v4h-5z'],
+  // (the Debate Hall's house: its reactions, its vote, a debate hidden — ui/debate-live.js, ui/debate-desk.js)
+  clap: ['M9.5 20.5c-2.8-1-4.6-3.6-4.6-6.6V9.3a1.3 1.3 0 0 1 2.6 0v2.4M7.5 11.7l3.6-5.1a1.3 1.3 0 0 1 2.1 1.5l-2 2.9M11.2 11l3.5-5a1.3 1.3 0 0 1 2.1 1.5l-3.4 4.9M12.6 13.2l3.2-4.6a1.3 1.3 0 0 1 2.1 1.5l-3 4.3c-1.4 2-3.4 4.4-5.4 5.4M19.5 3.5l-1.2 1.8M21 7l-1.9.6M16 2.5l-.2 2'],
+  laugh: [C(12, 12, 8.5) + 'M7.5 10.2c.6-1 1.8-1 2.4 0M14.1 10.2c.6-1 1.8-1 2.4 0M7.5 13.5h9c0 2.6-2 4.5-4.5 4.5s-4.5-1.9-4.5-4.5z'],
+  'raised-hands': ['M4 13V7.5a1.2 1.2 0 0 1 2.4 0V11M6.4 10.5V5.5a1.2 1.2 0 0 1 2.4 0v5.5M4 13l1.8 4.2c.7 1.6 2.2 2.8 4.2 2.8M8.8 10.5V12M20 13V7.5a1.2 1.2 0 0 0-2.4 0V11M17.6 10.5V5.5a1.2 1.2 0 0 0-2.4 0v5.5M20 13l-1.8 4.2c-.7 1.6-2.2 2.8-4.2 2.8M15.2 10.5V12M12 2.5v2.5M9.6 3.2l.8 1.6M14.4 3.2l-.8 1.6'],
+  ban: [C(12, 12, 8.5) + 'M6 6l12 12'],
+  ballot: ['M4 12.5h16v8H4zM8 12.5V4.5h8v8M10 8l1.5 1.5L14.5 6.5M9 16.5h6'],
   // --- states
   online: ['', C(12, 12, 5.5)],
 };
@@ -400,12 +411,12 @@ export const EMOJI = {
   '👁': 'eye', '🔗': 'link', '↗': 'arrow-ur', '↘': 'arrow-dr', '↖': 'arrow-ul', '↙': 'arrow-dl', '⌫': 'backspace', '↑': 'arrow-up', '⬆': 'arrow-up', '⬇': 'arrow-down', '↓': 'arrow-down', '🎵': 'music', '🎶': 'music', '♪': 'music', '⏭': 'skip', '⤒': 'to-top', '⤓': 'to-bottom',
   '↰': 'turn-left', '↱': 'turn-right', '⤾': 'u-turn', '⚙': 'gear', '❓': 'help', 'ℹ': 'info', '⚠': ['warn', 'gold'], '✨': 'sparkles', '🎉': 'party',
   '🎲': 'dice', '🎨': 'palette', '✂': 'scissors', '📷': 'camera', '🎥': 'video', '🖼': 'picture', '🔤': 'type', '📐': 'ruler', '🎯': 'target',
-  '📌': 'pin', '📍': 'map-pin', '🗺': 'map', '🚩': 'flag', '🏁': 'flag-finish', '🚀': 'rocket', '🔭': 'binoculars', '◎': 'locate', '➤': 'nav',
+  '📌': 'pin', '📍': 'map-pin', '🗺': 'map', '🚩': 'flag', '🏳': 'flag', '🏁': 'flag-finish', '🚀': 'rocket', '🔭': 'binoculars', '◎': 'locate', '➤': 'nav',
   '✥': 'move', '⇕': 'arrows-v', '⇔': 'arrows-h', '▸': 'caret-right', '▾': 'caret-down', '▴': 'caret-up', '▲': 'tri-up', '▼': 'tri-down', '▶': 'play', '◀': 'tri-left',
   '⏸': 'pause', '⏹': 'stop', '⏳': 'hourglass', '⌛': 'hourglass', '🕔': 'clock', '⏱': 'stopwatch', '🗓': 'calendar', '●': 'dot', '○': 'ring', '★': ['star', 'gold'], '⭐': ['star', 'gold'], '☆': ['star-o', 'dim'],
   '🟢': ['online', 'good'], '⚫': ['online', 'dim'], '⚪': ['ring', 'dim'],
   '👤': 'user', '👥': 'users', '🧑': 'user', '🙂': 'user', '🧍': 'standing', '🏃': 'runner', '💃': 'dance', '🧘': 'yoga', '🧓': 'elder', '👷': 'worker', '🤖': 'robot',
-  '✋': 'hand', '👋': 'wave', '👆': 'point', '🤝': 'users', '💬': 'chat', '📣': 'megaphone', '✉': 'mail', '🎙': 'mic', '🎤': 'mic', '🔊': 'speaker', '🔇': 'speaker-off', '🎧': 'headphones', '🔌': 'plug', '🖥': 'monitor',
+  '✋': 'hand', '👋': 'wave', '👆': 'point', '🤝': 'users', '⚖': 'scales', '💬': 'chat', '📣': 'megaphone', '✉': 'mail', '🎙': 'mic', '🎤': 'mic', '🔊': 'speaker', '🔇': 'speaker-off', '🎧': 'headphones', '🔌': 'plug', '🖥': 'monitor',
   '💻': 'laptop', '📺': 'tv', '🖨': 'printer', '☎': 'phone', '🛎': 'bell', '📚': 'books', '🗄': 'cabinet', '🔑': 'key', '🔒': 'lock', '🔓': 'unlock',
   '🛡': 'shield', '🌐': 'globe', '🧭': 'compass', '🧳': 'suitcase', '🎮': 'gamepad', '🕹': 'joystick', '🎹': 'piano', '🏓': 'paddle', '🎱': 'billiard', '🎳': 'bowling', '🐂': 'bull', '🧸': 'teddy', '🏀': 'basketball', '⚽': 'soccer', '🏎': 'racecar', '🥊': 'glove', '👾': 'alien', '🍿': 'popcorn',
   '💡': 'bulb', '☀': 'sun', '🌙': 'moon', '🔥': 'flame', '💥': ['flame', 'bad'], '⚡': 'bolt', '💧': 'drop', '🧊': 'snow', '🧼': 'bubbles', '😴': 'zzz',
@@ -427,7 +438,7 @@ export const EMOJI = {
   '📬': 'mailbox', '🍸': 'cocktail', '🧁': 'cupcake', '🥣': 'bowl', '🍕': 'pizza', '🌮': 'taco', '🍜': 'noodles', '🍣': 'sushi', '🍛': 'curry', '🥙': 'flatbread', '🐟': 'fish', '🥩': 'steak', '🥗': 'salad', '🍨': 'icecream', '🍺': 'beer', '🥤': 'soda', '🍳': 'pan', '🟤': 'beanbag', '🟫': 'rug', '🧺': 'picnic',
   '🎣': 'rod', '🪝': 'hook', '🪱': 'worm', '🦐': 'shrimp', '🔪': 'knife', '🦑': 'squid', '🌀': 'spiral', '🎏': 'lure', '🥄': 'spoon', '🪼': 'jellyfish', '🐠': 'fish', '🦊': 'fox', '🪵': 'stick', '🤚': 'hand', '🍖': 'steak',
   '🍞': 'bread', '📡': 'sonar', '⚓': 'anchor', '🫧': 'bubbles', '💪': 'arm', '🍀': 'clover', '🪨': 'rock', '🪸': 'coral', '📉': 'chart-down', '🐦': 'bird', '🌑': 'moon',
-  '🪷': 'lotus', '🫶': 'heart', '🦈': 'shark', '🐉': 'dragon', '🛶': 'canoe', '⛈': 'storm', '🥾': 'boot', '👟': 'boot', '🛞': 'tyre', '🥫': 'can', '🍾': 'bottle',
+  '🪷': 'lotus', '🫶': 'heart', '👍': 'thumb-up', '👎': 'thumb-down', '👏': 'clap', '😂': 'laugh', '🙌': 'raised-hands', '🙋': 'hand', '🚫': 'ban', '🗳': 'ballot', '📅': 'calendar', '🔴': ['online', 'bad'], '🦈': 'shark', '🐉': 'dragon', '🛶': 'canoe', '⛈': 'storm', '🥾': 'boot', '👟': 'boot', '🛞': 'tyre', '🥫': 'can', '🍾': 'bottle',
   // (Order Up: its skills, badges and cuisines; a post's work hours)
   '🎓': 'books', '🕐': 'clock', '🥡': 'noodles', '🧆': 'flatbread', '🦞': 'shrimp', '🧽': 'bubbles', '🎩': 'star', '👨‍🍳': 'utensils', '👨': 'user',
   '📗': 'book-open', '📘': 'book-open', '📙': 'book-open', '🍲': 'bowl',

@@ -44,6 +44,12 @@ const THINKING = ['off', 'low', 'medium', 'high'];
 // off by the model's thinking (2026-10-08: a brain set to think high lost 45% of its agents' thoughts that way).
 export const THINK_TOKENS = Object.freeze({ off: 0, low: 1024, medium: 4096, high: 8192 });
 const streams = new Map();      // streamId → abort(): the streams in flight, for Stop
+// Models whose thinking can't be turned off (2026-12-04: OpenRouter answered "Reasoning is mandatory for this endpoint and
+// cannot be disabled" for Gemini 3.8 Flash and Claude Sonnet 5.5, so a call asking for none failed as "check the model
+// name"): such a call is asked again at the least effort, with room for it, and the model remembered (this process) so
+// its next calls ask that way at once.
+const MUST_THINK = new Set();
+const mustThink = res => !!res && res.status === 400 && /reasoning is mandatory|cannot be disabled/i.test(String(res.json?.error?.message || res.json?.message || ''));
 export const BASE = {   // (the tests point a provider at a local fake)
   openai: 'https://api.openai.com/v1',
   openrouter: 'https://openrouter.ai/api/v1',
@@ -261,7 +267,8 @@ function build(p) {
   if (!turns.length || turns[turns.length - 1].role !== 'user' || turns.some(t => !t.text && !(Array.isArray(t.parts) && t.parts.length))) throw fail('bad_request', 'Nothing to ask');
   const maxTokens = Math.max(16, Math.min(MAX_OUT_TOKENS, Number(p.maxTokens) || 800));
   const temperature = Number.isFinite(p.temperature) ? Math.max(0, Math.min(2, p.temperature)) : 0.7;
-  const thinking = THINKING.includes(p.thinking) ? p.thinking : THINKING.includes(c.thinking) ? c.thinking : 'off';
+  const asked = THINKING.includes(p.thinking) ? p.thinking : THINKING.includes(c.thinking) ? c.thinking : 'off';
+  const thinking = asked === 'off' && provider === 'openrouter' && MUST_THINK.has(model) ? 'low' : asked;   // (see MUST_THINK)
   const stream = !!p.stream;
   let messages = turns.map(t => ({ role: t.role, content: t.role === 'user' ? contentOf(t, provider) : t.text }));
   const hasPdf = turns.some(t => Array.isArray(t.parts) && t.parts.some(x => x && x.type === 'pdf'));
@@ -308,9 +315,15 @@ function build(p) {
 async function complete(p, ctx = {}) {
   const r = build(p);
   const t0 = Date.now();
-  if (p.stream) return await streamed(p, r, ctx, t0);
+  // (a model that must think, asked not to: remembered, and asked again once — build then asks at the least effort)
+  const again = () => { MUST_THINK.add(r.model); return complete(p, ctx); };
+  const off = r.provider === 'openrouter' && r.body.reasoning && r.body.reasoning.enabled === false;
+  if (p.stream) {
+    try { return await streamed(p, r, ctx, t0); } catch (e) { if (off && e.code === 'reasoning_required') return again(); throw e; }
+  }
   const timeoutMs = Math.max(1000, Math.min(MAX_TIMEOUT_MS, Number(p.timeoutMs) || 30000));
   const res = await request('POST', r.url, r.headers, r.body, { timeoutMs, guard: r.guard });
+  if (off && mustThink(res)) return again();
   if (r.provider === 'anthropic') {
     if (res.status !== 200 || !res.json) throw refusal(res, 'The Anthropic API');
     const j = res.json, parts = Array.isArray(j.content) ? j.content.filter(x => x && x.type === 'text').map(x => x.text) : [];
@@ -353,7 +366,11 @@ function streamed(p, r, ctx, t0) {
       if (res.statusCode !== 200) {   // an error is an ordinary JSON answer
         const chunks = []; let size = 0;
         res.on('data', d => { size += d.length; if (size <= MAX_BODY) chunks.push(d); });
-        res.on('end', () => { let json = null; try { json = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { /* not JSON */ } done(refusal({ status: res.statusCode, json, headers: res.headers }, r.provider === 'anthropic' ? 'The Anthropic API' : 'The model provider')); });
+        res.on('end', () => {
+          let json = null; try { json = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { /* not JSON */ }
+          if (mustThink({ status: res.statusCode, json })) return done(fail('reasoning_required', 'This model can\'t answer without thinking'));   // (complete asks again)
+          done(refusal({ status: res.statusCode, json, headers: res.headers }, r.provider === 'anthropic' ? 'The Anthropic API' : 'The model provider'));
+        });
         res.on('error', () => done(fail('network', 'The provider could not be reached')));
         return;
       }

@@ -28,7 +28,7 @@ export const MODE_INFO = Object.freeze([
   { id: 'together', label: 'When it\'s with me', help: 'The full picture while you are together (out with you, in your car, near you); one short line when you are apart.' },
   { id: 'always', label: 'Always', help: 'The full picture with every message, wherever you both are. The most aware, and the most words sent.' },
 ]);
-const KIND_WORD = { cafe: 'café', restaurant: 'restaurant', park: 'park', shop: 'shop', gym: 'gym', arcade: 'arcade', lounge_bar: 'lounge', club: 'night club' };
+const KIND_WORD = { cafe: 'café', restaurant: 'restaurant', park: 'park', shop: 'shop', gym: 'gym', arcade: 'arcade', lounge_bar: 'lounge', club: 'night club', gallery: 'art gallery', debate: 'debate hall' };
 export const NEAR_M = 15;          // a writer this close (the same space) is with its agent
 /** The word before a seat's words: at a table, on a bench (its use 'eat' or a table: "at"). */
 const seatPrep = seat => (seat.use === 'eat' || /\btable\b/.test(String(seat.words || '')) ? 'at' : /\b(armchair|sofa|couch)\b/.test(String(seat.words || '')) ? 'in' : 'on');

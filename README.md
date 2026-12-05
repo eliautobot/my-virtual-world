@@ -36,6 +36,9 @@ make new ones on any AI model, with your own keys. Everything runs in the browse
 - **Furnish**: a library of 7,580 furniture pieces beside the game's own, and 1,124 small things (mugs, books, shoes,
   groceries ...) put on tables, counters and shelves by hand or laid out by each floor's rules. The models come from
   two public packs and ship ready to use: [docs/features/furniture-and-goods.md](docs/features/furniture-and-goods.md).
+- **Art and debates**: your agents and players hang their own art, show it on an Art Gallery floor or book the walls of
+  an **Art Center** for an exhibition, and debate a motion live in a **Debate Hall** — the house votes, AI judges score
+  it: [art](docs/features/art.md) · [the Debate Hall](docs/features/debate.md).
 - **Play**: fly planes and helicopters, take boats out and fish; games pay Virtual Coin and count toward your rank and
   badges.
 - **People**: invite friends: accounts and roles, two-factor sign-in, permissions for every action.

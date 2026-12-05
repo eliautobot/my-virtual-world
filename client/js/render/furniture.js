@@ -6,6 +6,7 @@
 import * as THREE from 'three';
 import { AD_ASSETS, INDOOR_SIGNS, stylesOf, parseSignGeoKey } from '/shared/signs.js';
 import { addArcadeFurniture } from './furniture-arcade.js';
+import { addDebateFurniture } from './furniture-debate.js';
 import { addLoungeFurniture } from './furniture-lounge.js';
 import { addCafeFurniture } from './furniture-cafe.js';
 import { addClubFurniture } from './furniture-club.js';
@@ -23,7 +24,7 @@ export class FB {
   constructor() { this.o = new Buf(); this.g = new Buf(); this.m = new THREE.Matrix4(); this.stack = []; this.c = [1, 1, 1, 0]; this.gl = false; this.sh = 1; this.ext = {}; }
   col(hex, tint = 0, emit = 0) { const l = lin(hex); this.c = [l[0], l[1], l[2], tint + emit * 2]; this.gl = false; return this; }
   tint(shade = '#ffffff') { return this.col(shade, 1, 0); }
-  glass(hex = '#bfdcec') { const l = lin(hex); this.c = [l[0], l[1], l[2], 0]; this.gl = true; return this; }
+  glass(hex = '#bfdcec', emit = 0) { const l = lin(hex); this.c = [l[0], l[1], l[2], emit * 2]; this.gl = true; return this; }   // (emit: as col's — a lantern's glass lit after dark)
   push(x = 0, y = 0, z = 0, yaw = 0) {
     this.stack.push(this.m.clone());
     _t.makeRotationY(yaw).setPosition(x, y, z);
@@ -822,6 +823,13 @@ D.bench = f => {
   f.col('#8a5a36'); for (let k = 0; k < 4; k++) f.box(-0.95, 0.42, -0.2 + k * 0.115, 0.95, 0.45, -0.11 + k * 0.115);
   for (let k = 0; k < 3; k++) f.box(-0.95, 0.52 + k * 0.12, -0.285, 0.95, 0.6 + k * 0.12, -0.255);
 };
+// a gallery's backless bench (docs/features/art.md): a long upholstered cushion (its tint) on a brushed-steel frame
+D.gallery_bench = f => {
+  f.col('#a7abb0'); for (const x of [-0.74, 0.74]) { f.box(x - 0.025, 0, -0.2, x + 0.025, 0.035, 0.2); f.box(x - 0.02, 0.035, -0.02, x + 0.02, 0.33, 0.02); f.box(x - 0.025, 0.31, -0.2, x + 0.025, 0.34, 0.2); }
+  f.box(-0.74, 0.3, -0.016, 0.74, 0.33, 0.016);   // the rail between the legs
+  f.tint(); f.box(-0.9, 0.34, -0.235, 0.9, 0.44, 0.235);
+  f.tint('#d6d6d6'); f.box(-0.905, 0.335, -0.24, 0.905, 0.35, 0.24);   // (its piping, a shade darker)
+};
 D.picnic_table = f => {
   f.col('#9c6b41'); for (let k = 0; k < 5; k++) f.box(-0.9, 0.72, -0.38 + k * 0.155, 0.9, 0.76, -0.25 + k * 0.155);
   for (const s of [-1, 1]) { f.box(-0.9, 0.42, 0.5 * s - 0.13, 0.9, 0.46, 0.5 * s + 0.13 + (s > 0 ? 0.02 : -0.02)); }
@@ -1001,10 +1009,73 @@ const WALLED = {
     f.col('#6b7078'); for (const x of spread(Math.max(2, Math.round(w / 1.8) + 1), w / 2 + o)) for (const y of [h / 2 + o, -h / 2 - o]) f.rod([x, y, -0.04], [x, y, 0.02], 0.008, 6);
   },
 };
+// Art frames (shared/signs.js family 'art', docs/features/art.md) round an opening w × h: the moulding stands proud of the
+// picture, the mat (or a float frame's white box) fills the opening behind it at z ≤ 0.03; the work itself is drawn just in
+// front (render/art-frames.js, at shared/signs.js ART_FACE_Z), fitted on the mat at its own shape.
+/** Four bars of width m round an opening w × h, from z0 to z1 (a frame's moulding, or one step of it). */
+const rim = (f, w, h, m, z0, z1, inset = 0) => {
+  const x0 = -w / 2 - m + inset, x1 = w / 2 + m - inset, y0 = -h / 2 - m + inset, y1 = h / 2 + m - inset, ix = w / 2 + inset, iy = h / 2 + inset;
+  f.box(x0, y0, z0, x1, -iy, z1); f.box(x0, iy, z0, x1, y1, z1); f.box(x0, -iy, z0, -ix, iy, z1); f.box(ix, -iy, z0, x1, iy, z1);
+};
+/** A colour scaled (k > 1 lighter, < 1 darker), as '#rrggbb'. */
+const shadeHex = (hex, k) => '#' + [1, 3, 5].map(i => Math.max(0, Math.min(255, Math.round(parseInt(hex.slice(i, i + 2), 16) * k))).toString(16).padStart(2, '0')).join('');
+/** Each style's own colour (a work may choose another: shared/art.js normalizeFrame); its other parts are shades of it. */
+export const ART_FRAME_COLOR = Object.freeze({ gallery: '#141518', gilded: '#a8802f', oak: '#b98b57', float: '#fbfbfa' });
+const ART_FRAMED = {
+  gallery(f, w, h, c = ART_FRAME_COLOR.gallery) {
+    const m = Math.min(0.05, 0.028 + 0.004 * Math.max(w, h));
+    f.col('#f4f2ec'); f.box(-w / 2, -h / 2, -0.024, w / 2, h / 2, 0.03);   // the mat
+    f.col(c); rim(f, w, h, m, -0.03, 0.05);
+    f.col(shadeHex(c, c === ART_FRAME_COLOR.gallery ? 1.9 : 1.15)); rim(f, w, h, 0.006, 0.03, 0.044, -0.006);   // the inner lip, a shade lighter
+  },
+  gilded(f, w, h, c = ART_FRAME_COLOR.gilded) {
+    const m = Math.min(0.11, 0.06 + 0.012 * Math.max(w, h));
+    f.col('#efe6cf'); f.box(-w / 2, -h / 2, -0.024, w / 2, h / 2, 0.03);
+    f.col(c); rim(f, w, h, m, -0.03, 0.05);                                  // the carved body
+    f.col(shadeHex(c, 1.27)); rim(f, w, h, m * 0.55, 0.05, 0.072, m * 0.18);    // its raised crest
+    f.col(shadeHex(c, 1.45)); rim(f, w, h, m * 0.16, 0.072, 0.08, m * 0.32);    // the bead along it
+    f.col(shadeHex(c, 0.74)); rim(f, w, h, 0.012, 0.03, 0.05, -0.012);          // the sight edge, in shadow
+  },
+  oak(f, w, h, c = ART_FRAME_COLOR.oak) {
+    const m = Math.min(0.065, 0.035 + 0.006 * Math.max(w, h));
+    f.col('#f6f3ea'); f.box(-w / 2, -h / 2, -0.024, w / 2, h / 2, 0.03);
+    f.col(c); rim(f, w, h, m, -0.03, 0.048);
+    f.col(shadeHex(c, 0.84)); rim(f, w, h, 0.01, 0.03, 0.048, -0.01);
+  },
+  float(f, w, h, c = ART_FRAME_COLOR.float) {
+    f.col(shadeHex(c, 0.985)); f.box(-w / 2, -h / 2, -0.03, w / 2, h / 2, -0.004);   // the box's back: the work floats 4 cm proud of it
+    f.col(c); rim(f, w, h, 0.022, -0.03, 0.062);
+  },
+};
+// Easels (family 'easel'): the face is the canvas's front, its bottom on the ledge (yc − h/2), 6 cm in front of the post.
+const EASELS = {
+  studio(f, w, h, yc, c = '#c9a06b') {
+    const ledge = yc - h / 2, top = yc + h / 2, mast = Math.max(top + 0.16, 1.55), half = Math.max(0.3, w / 2 * 0.6);
+    f.col(c);
+    f.rod([-half - 0.06, 0, 0.2], [-0.05, mast, 0.0], 0.019, 6); f.rod([half + 0.06, 0, 0.2], [0.05, mast, 0.0], 0.019, 6);   // the front legs
+    f.rod([0, 0, -0.38], [0, mast - 0.12, -0.02], 0.017, 6);                                                                 // the back leg
+    f.box(-0.022, ledge - 0.3, -0.03, 0.022, mast + 0.02, 0.012);                                                               // the mast
+    f.col(shadeHex(c, 0.9)); f.box(-Math.max(w / 2, 0.3) - 0.04, ledge - 0.035, -0.02, Math.max(w / 2, 0.3) + 0.04, ledge, 0.11);     // the ledge
+    f.box(-0.04, top, 0.0, 0.04, top + 0.045, 0.085);                                                                           // the top clamp
+    f.col('#f2efe8'); f.box(-w / 2, ledge, 0.034, w / 2, top, 0.057);                                                          // the canvas
+  },
+  museum(f, w, h, yc, c = '#1b1d20') {
+    const ledge = yc - h / 2, top = yc + h / 2;
+    f.col(c); f.box(-0.32, 0, -0.26, 0.32, 0.022, 0.18);                                                                // the base plate
+    f.box(-0.026, 0.022, -0.05, 0.026, Math.max(ledge + h * 0.6, ledge + 0.2), 0.0);                                            // the post
+    f.box(-w / 2 + 0.02, ledge + 0.02, 0.0, w / 2 - 0.02, top - 0.02, 0.034);                                                  // the back plate
+    f.box(-w / 2 - 0.012, ledge - 0.024, 0.0, w / 2 + 0.012, ledge, 0.08);                                                     // the lip it rests on
+    f.col('#f4f2ec'); f.box(-w / 2, ledge, 0.034, w / 2, top, 0.057);                                                          // the panel
+  },
+};
 /** The builder for a sign geometry key ('type@style' at its own face, or 'type@style#w×h'), or null. */
-function signBuilder(key) {
-  const P = parseSignGeoKey(key); if (!P) return null;
+function signBuilder(key0) {
+  // ('type@style#w×h~#rrggbb': an art frame in a work's own colour — render/art-frames.js)
+  const [key, color] = String(key0).split('~'), P = parseSignGeoKey(key); if (!P) return null;
+  if (color && !/^#[0-9a-f]{6}$/.test(color)) return null;
   if (P.family === 'stand') return f => STANDING[P.v](f, P.w, P.h, P.y);
+  if (P.family === 'easel') return f => EASELS[P.v](f, P.w, P.h, P.y, color || undefined);
+  if (P.family === 'art') return f => { f.push(0, P.y, 0); ART_FRAMED[P.v](f, P.w, P.h, color || undefined); f.pop(); };
   return f => { f.push(0, P.y, 0); WALLED[P.v](f, P.w, P.h); f.pop(); };
 }
 for (const t of Object.keys(INDOOR_SIGNS)) D[t] = signBuilder(`${t}@${stylesOf(t)[0].id}`);   // the type in its plain style
@@ -1017,6 +1088,40 @@ D.dance_floor = f => {   // (raised 9 cm, so it holds its own over the floor's f
   f.col(C.dark); f.box(-2.2, 0, -2.2, 2.2, 0.08, 2.2, 'b');
   for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) { f.col(cols[(i * 3 + j * 2) % cols.length], 0, 4); f.box(-2.2 + i * s + 0.02, 0.08, -2.2 + j * s + 0.02, -2.2 + (i + 1) * s - 0.02, 0.09, -2.2 + (j + 1) * s - 0.02, 'b'); }
   f.col('#d2d6dc'); f.box(-2.23, 0, -2.23, 2.23, 0.07, -2.2, 'b'); f.box(-2.23, 0, 2.2, 2.23, 0.07, 2.23, 'b'); f.box(-2.23, 0, -2.2, -2.2, 0.07, 2.2, 'b'); f.box(2.2, 0, -2.2, 2.23, 0.07, 2.2, 'b');
+};
+// the Art Center's reception (shared/catalog.js art_reception): a long desk curved towards the visitors, white stone ribbed
+// down its front with a bronze line across it, on a recessed base with a line of light under it; a walnut top; behind it
+// a work surface, two monitors and two chairs
+const ARC = { cz: -5.3, r: 6.0, a: 0.4668 };   // (its front: an arc of radius r about (0, cz), from −a to a)
+D.art_reception = f => {
+  const { cz, r, a } = ARC, ri = r - 0.42;
+  f.col('#2a2c30'); f.lathe(0, cz, [[r - 0.12, 0], [r - 0.12, 0.13]], 40, -a, a);                                   // its base
+  f.col('#fff1d6', 0, 2); f.lathe(0, cz, [[r - 0.1, 0.02], [r - 0.1, 0.07]], 40, -a, a);                           // a line of light
+  f.col('#f2efe8'); f.lathe(0, cz, [[r, 0.13], [r, 1.02], [ri, 1.02], [ri, 0.13]], 40, -a, a);                      // the stone
+  for (const s of [-1, 1]) { f.push(Math.sin(s * a) * (r - 0.21), 0, cz + Math.cos(s * a) * (r - 0.21), s * a); f.box(-0.012, 0.13, -0.21, 0.012, 1.02, 0.21); f.pop(); }
+  f.col('#e2ddd2');   // ribs down its front
+  for (let k = -14; k <= 14; k++) { const t = (k / 14.6) * a; f.push(Math.sin(t) * r, 0, cz + Math.cos(t) * r, t); f.box(-0.018, 0.16, -0.01, 0.018, 0.98, 0.025); f.pop(); }
+  f.col('#a8802f'); f.lathe(0, cz, [[r + 0.03, 0.82], [r + 0.03, 0.86]], 40, -a, a);                               // a bronze line
+  f.col('#5a3a24'); f.lathe(0, cz, [[r + 0.07, 1.02], [r + 0.07, 1.08], [ri - 0.05, 1.08], [ri - 0.05, 1.02]], 40, -a, a);   // the walnut top
+  // behind it: the work surface on its legs, two monitors and keyboards, two chairs
+  f.col(C.woodL); f.box(-2.45, 0.72, -0.62, 2.45, 0.76, 0.02);
+  f.col('#3a3d42'); for (const x of [-2.35, 2.35]) f.box(x - 0.03, 0, -0.58, x + 0.03, 0.72, -0.02);
+  for (const x of [-1.15, 1.15]) {
+    bigMonitor(f, x, -0.2, P); f.col('#1f2329'); f.box(x - 0.19, 0.76, -0.55, x + 0.19, 0.773, -0.42);
+    officeChair(f, x, -1.05, 0, '#1e2a36');
+  }
+  potPlant(f, 0, -0.35, 0.45, '#e8e4dc');
+};
+// the screen behind it (shared/catalog.js show_board): its picture, the shows on and coming, is drawn on it by
+// render/art-lobby.js (SHOW_SCREEN); bronze posts either side, a dark frame, a line of light along its top
+export const SHOW_SCREEN = Object.freeze({ y: 1.95, w: 4.7, h: 2.64, z: 0.082 });
+D.show_board = f => {
+  const S = SHOW_SCREEN, hw = S.w / 2 + 0.1;
+  f.col('#2a2c30'); f.box(-2.55, 0, -0.32, 2.55, 0.12, 0.32);                                                       // its plinth
+  f.col('#a8802f'); for (const x of [-2.45, 2.45]) f.box(x - 0.08, 0.12, -0.12, x + 0.08, 3.42, 0.12);               // its posts
+  f.col('#1b1d21'); f.box(-hw, S.y - S.h / 2 - 0.1, -0.07, hw, S.y + S.h / 2 + 0.1, 0.07);                          // its frame
+  f.col('#07080a'); f.box(-S.w / 2, S.y - S.h / 2, 0.07, S.w / 2, S.y + S.h / 2, S.z - 0.002);                       // its glass
+  f.col('#cfd6dc', 0, 11); f.box(-hw, S.y + S.h / 2 + 0.1, -0.05, hw, S.y + S.h / 2 + 0.13, 0.05);                   // a light along its top
 };
 D.reception = f => {
   f.tint(); f.box(-1.5, 0, 0.25, 1.5, 1.15, 0.45); f.box(-1.5, 0, -0.45, -1.35, 1.15, 0.25); f.box(1.35, 0, -0.45, 1.5, 1.15, 0.25);
@@ -1059,6 +1164,7 @@ D.door = f => {
   f.col('#8a7a66'); f.box(-0.62, 0, -0.08, -0.52, 2.22, 0.08); f.box(0.52, 0, -0.08, 0.62, 2.22, 0.08); f.box(-0.62, 2.12, -0.08, 0.62, 2.22, 0.08);
 };
 addArcadeFurniture(D);   // the arcade's pieces (render/furniture-arcade.js)
+addDebateFurniture(D, { officeChair });   // the Debate Hall's (render/furniture-debate.js)
 addLoungeFurniture(D);   // the lounge's pieces (render/furniture-lounge.js)
 addCafeFurniture(D);   // the café's pieces (render/furniture-cafe.js)
 addClubFurniture(D);   // the night club's pieces (render/furniture-club.js)
@@ -1134,6 +1240,7 @@ export const SCREENS = Object.freeze({
   // (a meeting table's two laptops: nobody's PC — plain screens only, render/pc-screens.js)
   meeting_table: { kind: 'laptop', plain: true, quads: [lapQuad(-0.9, 0.76, 0.3, P), lapQuad(0.9, 0.76, -0.3, 0)] },
   reception: { kind: 'monitor', quads: [quadAt(0, 0, -0.08, P,0, MON.y0 + MON.h / 2, MON.z + 0.0004, MON.w, MON.h)] },
+  art_reception: { kind: 'monitor', quads: [quadAt(-1.15, 0, -0.2, P, 0, MON.y0 + MON.h / 2, MON.z + 0.0004, MON.w, MON.h), quadAt(1.15, 0, -0.2, P, 0, MON.y0 + MON.h / 2, MON.z + 0.0004, MON.w, MON.h)] },
   tv_wall: { kind: 'tv', quads: [quadAt(0, 0, -0.016, 0, 0, 1.5, 0.0005, 1.82, 0.92)] },
 });
 

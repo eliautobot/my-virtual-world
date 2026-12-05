@@ -34,7 +34,7 @@ import { toolbox, resultsText, MAX_ROUNDS } from './tools.js';
 import { joinTools, PC_ROUNDS } from '../pc/agent-tools.js';
 import { worldTools } from '../interactions/brain-tools.js';
 import { companionTools, withCompanion, companionLine } from '../companions/brain-tools.js';
-import { speechText, localCheck } from './speech.js';
+import { speechText, localCheck, stageCheck } from './speech.js';
 import { needWords } from '../free-will/prompt.js';
 
 export const MAX_IN_FLIGHT = 16;            // thoughts at once (each a model call of about a second): 1,000 agents waking together plan within a minute or two
@@ -384,7 +384,7 @@ export class Mind {
       if ((money || radio || music) && (kind === 'problem' || (kind === 'chat' && chat?.isOwner))) {
         const i = this.life.byAgent.get(agent.id);
         if (money) ctx.wallet = money.wallet(agent.id, this.sim.people[i]);
-        tools = toolbox({ agent, kind, ctx, money, wallet: ctx.wallet, people: this.sim.people, idem: `mind:${agent.id}:${t0}`, radio, music });
+        tools = toolbox({ agent, kind, ctx, money, wallet: ctx.wallet, people: this.sim.people, idem: `mind:${agent.id}:${t0}`, radio, music, art: kind === 'chat' ? this.artFor?.(agent) || null : null });
         if (!tools.names.length) tools = null;
       }
       // (someone from another account: its PC is closed, but for its Public folder — offered when there is something in it)
@@ -541,10 +541,11 @@ export class Mind {
   /**
    * Words on their way to someone (a line out loud, a message to a friend): the world's checks (./speech.js localCheck),
    * then the moderation service. { ok: true, text } or { ok: false, moderation: 'local'|'unchecked'|'blocked', reason,
-   * categories } — nothing that fails, or can't be checked, goes out.
+   * categories } — nothing that fails, or can't be checked, goes out. { stage: true }: a debater's words on a Debate
+   * Hall's stage (./speech.js stageCheck: talk about AI is its subject, not a break of character).
    */
-  async screen(text, maxChars = Number(this.config().speechMaxChars) || undefined) {
-    const L = localCheck(text, maxChars);
+  async screen(text, maxChars = Number(this.config().speechMaxChars) || undefined, { stage = false } = {}) {
+    const L = stage ? stageCheck(text, maxChars) : localCheck(text, maxChars);
     if (!L.ok) { this.speechStats.local++; return { ok: false, moderation: 'local', reason: L.reason }; }
     const c = this.moderator();
     if (!c || !this.moderateFn) { this.speechStats.unchecked++; return { ok: false, moderation: 'unchecked', reason: 'no_moderation' }; }
@@ -719,6 +720,14 @@ export class Mind {
     } catch (e) { this.log?.warn?.('[mind] could not record a thought:', e.message); }
   }
 
+  /** Who it is in a few words, for what it does outside its own day (a debate's turns and votes: server/debate/house.js):
+   *  { role, personality: [...], bio, outlook, values } — or null (no such agent). */
+  selfOf(agent) {
+    try {
+      const prof = this.life.profile(agent.id), i = this.life.byAgent.get(agent.id), p = i !== undefined ? this.sim.people[i] : null;
+      return { role: agent.role || '', personality: wordsOf(prof.traits || {}, flagsOf(p)), bio: prof.bio || '', outlook: prof.outlook || '', values: prof.values || [] };
+    } catch { return null; }
+  }
   // ------------------------------------------------------------------------------------------- what it knows
   /** The context of one thought (./prompt.js): who, where, when, its job, home and money, plans, memories, people, the
    *  day's activity (for a reflection), places near it, its character and what its owner locked. */
@@ -1021,7 +1030,7 @@ export class Mind {
       if (money || radio || music) {
         const i = this.life.byAgent.get(agent.id);
         if (money) ctx.wallet = money.wallet(agent.id, this.sim.people[i]);
-        tools = toolbox({ agent, kind: 'chat', ctx, money, wallet: ctx.wallet, people: this.sim.people, idem: `chat:${agent.id}:${t0}`, radio, music });
+        tools = toolbox({ agent, kind: 'chat', ctx, money, wallet: ctx.wallet, people: this.sim.people, idem: `chat:${agent.id}:${t0}`, radio, music, art: this.artFor?.(agent) || null });
         if (!tools.names.length) tools = null;
       }
       // its body as a companion (server/companions/): in Life, it may come along, wait, go somewhere, meet up or go back

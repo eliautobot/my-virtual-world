@@ -217,6 +217,8 @@ export class Sim {
   command(i, cmd) { const a = this.agents[i]; if (!a) return false; return this.brain.command(a, cmd); }
   /** An order from a connected agent's own AI (server/agent-world.js): { kind, venue, minutes } → { ok, why }. */
   order(i, o) { const a = this.agents[i]; if (!a || !a.plan) return { ok: false, why: 'no_body' }; return this.brain.order(a, o); }
+  /** An event at building b, floor f is over: its uses' slots emptied (server/sim/agents.js eventOver). */
+  eventOver(b, f, uses) { return this.brain.eventOver(b, f, uses); }
   endOrder(i) { const a = this.agents[i]; return !!(a && this.brain.endOrder(a)); }
   orderOf(i) { const a = this.agents[i]; return a ? this.brain.liveOrder(a, this.now()) : null; }
   /** How its last order ended (until its next order), or null. */

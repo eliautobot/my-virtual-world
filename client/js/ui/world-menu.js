@@ -10,9 +10,11 @@ import * as THREE from 'three';
 import { S, bus, bld, select, selectBuilding } from '../core/state.js';
 import { post } from '../core/net.js';
 import { h, esc } from '../core/util.js';
-import { GROUND_Y, FLOOR_H } from '/shared/constants.js';
+import { GROUND_Y, bodyH } from '/shared/constants.js';
 import { inFootprint } from '/shared/geom.js';
 import { mayOn, whyNot, lotOf, rightsOn, lotLayer } from '../core/rights.js';
+import { moduleOfBuilding } from '/shared/world-modules.js';
+import { moduleKind } from '../core/building-kind.js';
 
 const HOLD_MS = 480, SLOP = 10;
 const TYPE_NAME = { office: 'Office', apartment: 'Apartments', cafe: 'Café', restaurant: 'Restaurant', shop: 'Shop', gym: 'Gym', park: 'Park', hq: 'Headquarters' };
@@ -113,11 +115,12 @@ function itemsFor(t) {
     if (t.f !== null && t.f !== undefined) add('lookf', '🔍', `Look inside floor ${t.f + 1}`);
     add('look', '🏢', park ? 'Visit' : t.f !== null && t.f !== undefined ? 'Look inside (ground floor)' : 'Look inside');
     if (canF && !park) add('furnish', '🛋️', 'Furnish');
-    if (can) { add('move', '✥', 'Move, resize, turn, floors'); add('edit', '🏗️', 'Name, style, colours'); }
+    const mod = moduleOfBuilding(S.world, B);   // (a module's own building: it moves and goes with its module)
+    if (can) { add('move', '✥', mod ? `Move or turn ${esc(mod.name)}` : 'Move, resize, turn, floors'); add('edit', '🏗️', 'Name, style, colours'); }
     if (L) add('lot', '🏡', `Lot ${esc(L.name || L.id)}`);
-    if (can && B.type !== 'hq') add('demolish', '🗑️', 'Demolish…', { danger: true });
+    if (can && B.type !== 'hq') add('demolish', '🗑️', mod ? `Demolish ${esc(mod.name)}…` : 'Demolish…', { danger: true });
     const note = can ? '' : `<div class="wm-note">${esc(whyNot(B, 'build'))}</div>`;
-    return { head: `<b>${esc(B.name)}</b><span class="dim">${esc(TYPE_NAME[B.type] || B.type)}${park ? '' : ` · ${B.floors} floor${B.floors > 1 ? 's' : ''}`}</span>${note}`, items: out };
+    return { head: `<b>${esc(B.name)}</b><span class="dim">${esc(moduleKind(B)?.name || TYPE_NAME[B.type] || B.type)}${park ? '' : ` · ${B.floors} floor${B.floors > 1 ? 's' : ''}`}</span>${note}`, items: out };
   }
   if (t.kind === 'lot') {
     const L = lotLayer().byId.get(t.id), r = rightsOn(L);
@@ -150,7 +153,10 @@ function closeMenu() { E.menu.classList.add('hidden'); menuFor = null; }
 async function onMenuClick(e) {
   const b = e.target.closest('[data-a]'); if (!b || !menuFor) return;
   const t = menuFor;
-  if (b.dataset.a === 'demolish' && performance.now() - demolishArm > 3500) { demolishArm = performance.now(); b.innerHTML = '<span class="ic">⚠️</span>Tap again to demolish'; return; }
+  if (b.dataset.a === 'demolish' && performance.now() - demolishArm > 3500) {
+    const mod = t.kind === 'building' ? moduleOfBuilding(S.world, bld(t.b)) : null;
+    demolishArm = performance.now(); b.innerHTML = `<span class="ic">⚠️</span>${mod ? 'Tap again: all of it goes, its grounds too' : 'Tap again to demolish'}`; return;
+  }
   closeMenu();
   await act(b.dataset.a, t);
 }
@@ -175,7 +181,8 @@ async function act(a, t) {
       try {
         const r = await post('/api/edit', { ops: [{ op: 'bld.del', b: t.b }], who: 'web' });
         if (r && r.ok === false) throw new Error(r.error);
-        app.toast(`${B.name} was demolished — undo with ↶`, '', 3200); selectBuilding(-1);
+        const res = r?.results?.[0];
+        app.toast(`${B.name} was demolished${res?.module ? ', and its grounds with it' : ''} — undo with ↶`, '', 3200); selectBuilding(-1);
       } catch (err) { if (!err.quiet) app.toast(err.message || String(err), 'bad', 4000); }
       break;
     }
@@ -197,7 +204,7 @@ function renderBar() {
 function placeBar() {
   if (E.bar.classList.contains('hidden')) return;
   const B = bld(E.bar._b); if (!B || app.place?.active()) { E.bar.classList.add('hidden'); return; }
-  _v.set(B.x, GROUND_Y + (B.base || 0) + (B.type === 'park' ? 1 : B.floors * FLOOR_H) + 2, B.z).project(cam.cam);
+  _v.set(B.x, GROUND_Y + (B.base || 0) + (B.type === 'park' ? 1 : bodyH(B)) + 2, B.z).project(cam.cam);
   const vis = _v.z < 1 && _v.x > -1.1 && _v.x < 1.1 && _v.y > -1.1 && _v.y < 1.1;
   E.bar.style.visibility = vis ? '' : 'hidden';
   if (!vis) return;

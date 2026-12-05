@@ -3,7 +3,7 @@
 // modules' structures (an airport's terminal, tower and hangar). A helicopter lands on any of these roofs, aircraft hit
 // their walls, and the airport's ring courses stay clear of them. Built when the world changes (never per frame) into a
 // coarse grid, so a lookup only tests the boxes near it.
-import { GROUND_Y, FLOOR_H, baseOf } from './constants.js';
+import { GROUND_Y, baseOf, bodyH } from './constants.js';
 import { moduleBoxes } from './world-modules.js';
 
 const CELL = 64;
@@ -13,7 +13,7 @@ export function solidBoxes(world) {
   for (const B of world?.buildings || []) {
     if (!B || B.gone || !(B.floors > 0) || B.type === 'park') continue;
     const y0 = GROUND_Y + baseOf(B);
-    out.push({ x: B.x, z: B.z, hw: B.w / 2, hd: B.d / 2, rot: ((B.rot || 0) * Math.PI) / 180, y0, y1: y0 + B.floors * FLOOR_H, label: B.name || 'a building', b: B.idx });
+    out.push({ x: B.x, z: B.z, hw: B.w / 2, hd: B.d / 2, rot: ((B.rot || 0) * Math.PI) / 180, y0, y1: y0 + bodyH(B), label: B.name || 'a building', b: B.idx });
   }
   for (const m of moduleBoxes(world)) out.push(m);
   return out;

@@ -1326,7 +1326,7 @@ export class Characters {
       const iv = this.idleFor(kind, app);
       if (iv) { if (a === T_IDLE) { a = iv[0]; pA *= iv[1]; } if (b === T_IDLE) { b = iv[0]; pB *= iv[1]; } }
     }
-    // ghost: the body left out, what it holds or has on the table drawn (a screen being used through its eyes)
+    // ghost: the body left out, what it has on the table drawn (a screen being used through its eyes)
     if (!ghost) {
       const o = s.n * 4; s.n++;
       s.P[o] = x; s.P[o + 1] = y; s.P[o + 2] = z; s.P[o + 3] = yaw;
@@ -1344,7 +1344,9 @@ export class Characters {
       }
     }
     const shape = prop || item || GEAR_CLIP[cA] ? shapeFor(cA, prop, item) : 0;   // (item: the drink they hold, the dish they eat — shared/food.js; a fishing rod)
-    if (shape && this.lodIds[k] < 2 && this.kinds[holder]) {
+    // (a body left out — ghost — keeps only what it has set down on the table; what it holds or wears hung in the air
+    // where it stood: a hat over a gallery's floor, a cup in front of an arcade machine)
+    if (shape && this.lodIds[k] < 2 && this.kinds[holder] && (!ghost || onTable(shape))) {
       // (set down on a table: on the top of the one in front of them — a picnic table, a bar stands higher than a café's)
       if (onTable(shape)) { const r = this.deskRoot(holder, app, x, y, z, yaw, _root); this.props.push(holder, r[0], r[1], r[2], yaw, a, pA, b, pB, w, app, shape, flags); }
       else this.props.push(holder, x, y, z, yaw, a, pA, b, pB, w, app, shape, flags);

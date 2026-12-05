@@ -9,7 +9,7 @@
 // either way round, and a fill turned face-down was culled, so empty lots showed no colour, only their outline and the
 // caps on built ones (2026-10-23, the product owner: "empty lots dont have any paint colors").
 import * as THREE from 'three';
-import { GROUND_Y, FLOOR_H } from '/shared/constants.js';
+import { GROUND_Y, bodyH } from '/shared/constants.js';
 import { S } from '../core/state.js';
 
 const UM = 1e-6;
@@ -131,7 +131,7 @@ export class LotLayer {
     const box = new THREE.BoxGeometry(1, 1, 1);
     const im = new THREE.InstancedMesh(box, this.capMat, list.length), m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), p = new THREE.Vector3(), s = new THREE.Vector3();
     list.forEach((B, k) => {
-      const top = GROUND_Y + (B.base || 0) + (B.type === 'park' ? 0.7 : B.floors * FLOOR_H + 1.1);
+      const top = GROUND_Y + (B.base || 0) + (B.type === 'park' ? 0.7 : bodyH(B) + 1.1);
       p.set(B.x, top + 0.25, B.z); q.setFromEuler(e.set(0, (B.rot || 0) * Math.PI / 180, 0)); s.set(B.w + 0.5, 0.5, B.d + 0.5);
       im.setMatrixAt(k, m.compose(p, q, s)); im.setColorAt(k, tint(this.byId.get(B.lot)));
     });

@@ -10,12 +10,14 @@ import { isOpen } from '../sim/agents.js';
 import { LOGGED_AS, didPlan, samePlace } from '../agent-life/activity.js';
 
 /** Free-time kinds that happen at a venue, and the venue kind they use (index.venues). */
-export const VENUE_OF = Object.freeze({ cafe: 'cafe', bar: 'restaurant', shop: 'shop', gym: 'gym', park: 'park', arcade: 'arcade', lounge_bar: 'lounge_bar', club: 'club' });
+export const VENUE_OF = Object.freeze({ cafe: 'cafe', bar: 'restaurant', shop: 'shop', gym: 'gym', park: 'park', arcade: 'arcade', lounge_bar: 'lounge_bar', club: 'club', gallery: 'gallery', debate: 'debate' });
 /** The item a visit usually costs, per venue kind (shops and gyms: server/economy/policy.js menus; a café's or a bar's
  *  drink: the middle price of its drinks, server/economy/businesses.js typicalPrice); parks are free. */
 const VISIT_ITEM = Object.freeze({ cafe: 'drink', restaurant: 'drink', shop: 'goods', gym: 'session', arcade: 'game_tokens', lounge_bar: 'martini', club: 'cover' });
 /** The furniture a visit needs free (Brain.cafeVisit etc.); null: the place always has room (a park can be strolled). */
-const NEEDS_SLOT = Object.freeze({ cafe: ['eat', 'relax'], restaurant: ['eat'], shop: ['browse'], gym: ['run', 'lift', 'yoga'], park: null, arcade: ['play', 'pingpong', 'dance'], lounge_bar: ['eat', 'relax', 'chat'], club: ['dance', 'eat'] });
+const NEEDS_SLOT = Object.freeze({ cafe: ['eat', 'relax'], restaurant: ['eat'], shop: ['browse'], gym: ['run', 'lift', 'yoga'], park: null, arcade: ['play', 'pingpong', 'dance'], lounge_bar: ['eat', 'relax', 'chat'], club: ['dance', 'eat'], gallery: ['art'], debate: ['debate'] });
+/** Venues only worth going to while something is on there: a Debate Hall with a debate on now (docs/features/debate.md). */
+const ON_NOW = Object.freeze({ debate: (brain, v) => brain.debateLeft(v.b) > 0 });
 export const PER_KIND = 2;
 export const MAX_OPTIONS = 10;
 
@@ -30,6 +32,8 @@ const PLAIN = Object.freeze({
 const AT_VENUE = Object.freeze({
   cafe: 'Coffee or a snack at', bar: 'A drink at', shop: 'Go shopping at', gym: 'Work out at', park: 'Spend time in',
   arcade: 'Play games at the arcade', lounge_bar: 'Cocktails and live music at', club: 'Go dancing at the club',
+  gallery: 'Look round the art at',   // (free: docs/features/art.md)
+  debate: 'Watch the live debate at',   // (free: docs/features/debate.md)
 });
 
 const hyp = (ax, az, bx, bz) => Math.hypot(ax - bx, az - bz);
@@ -84,7 +88,8 @@ export function buildOptions(brain, a, at, econ) {
     const vkind = VENUE_OF[kind];
     if (!vkind) { out.push({ id: kind, kind, w, label: PLAIN[kind] ? PLAIN[kind](a, at) : kind }); continue; }
     if (econ && !econ.canSpend(a, vkind)) continue;   // what Brain.pickVenue refuses: can't afford it and keep the rent
-    const near = nearestVenues(brain, a, vkind, at, econ);
+    let near = nearestVenues(brain, a, vkind, at, econ);
+    if (ON_NOW[vkind]) near = near.filter(v => ON_NOW[vkind](brain, v));   // (a hall with a debate on now only)
     for (const v of near) {
       const o = { id: `${kind}@${v.b}.${v.f}`, kind, w: w / near.length, b: v.b, f: v.f, venue: true, name: brain.placeName(v.b, v.f), minutes: minutesTo(brain, at, v) };
       const item = VISIT_ITEM[vkind];

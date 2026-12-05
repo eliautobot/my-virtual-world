@@ -59,7 +59,7 @@ export function signsSource() {
     if (ctx >= 0) { b = ctxB(ctx); f = ctxF(ctx); } else if (ctx === CTX_OUT) { const P = brain.parkAt?.(x, z); if (P) b = P.idx; }
     const B = b >= 0 ? W.buildings[b] : null, L = B && !B.gone ? W.levels[B.lv[f]] : null;
     for (const it of L?.items || []) {
-      if (!isIndoorSign(it.t)) continue;
+      if (!isIndoorSign(it.t) || INDOOR_SIGNS[it.t].art) continue;   // (an art frame shows a work, not a sign: art_look — server/art/)
       const p = toWorld(B, it.x, it.z);
       add(`i.${b}.${f}.${it.id}`, `the ${INDOOR_SIGNS[it.t].label.replace(/\s*\(.*?\)\s*/g, ' ').trim().toLowerCase()} at «${brain.placeName(b, f)}»`, p.x, p.z, WALK_M, { cr: it.sg?.cr || null, blocked: !!it.sg?.blocked });
     }

@@ -12,6 +12,8 @@ import { GROUND_Y } from './constants.js';
 import { CATALOG } from './catalog.js';
 import { PAD, STRUCTURES, DOOR, ROAD_END, AIRCRAFT_SOLIDS, SURFACES as AIRPORT_SURFACES, LANDSIDE, toWorldAt, toFrame, rectAt, standsAt } from './airport-layout.js';
 import { RADIO_PAD, RADIO_STUDIO, RADIO_TOWER, RADIO_DOOR, RADIO_ROAD_END, RADIO_SURFACES } from './radio-layout.js';
+import { ARTC_PAD, ARTC_HALL, ARTC_DOOR, ARTC_ROAD_END, ARTC_SURFACES, ARTC_FLOORS, ARTC_PRISM, ARTC_FOUNTAIN, ARTC_BEDS, ARTC_BOARD, prismFrontS } from './artcenter-layout.js';
+import { DEB_PAD, DEB_HALL, DEB_DOOR, DEB_ROAD_END, DEB_SURFACES, DEB_LAWNS, DEB_TOWER, DEB_PORCH, DEB_BOARD, DEB_HEDGE, DEB_GATE, DEB_DRIVE, lawnPlan, debateDecor, DEB_FLOORS, DEB_TOP, DEB_HALL_H, DEB_BAY, DEB_BAYS } from './debate-layout.js';
 import { DOCKS, isDock, dockPads, dockDecks, dockWalls, dockWhy, dockLadders, slipsAt, waterOf, deckTop, dockDecor } from './dock-layout.js';
 import { roadProfile, profileAt, GATE_EASE } from './island-roads.js';
 import { alignmentGeometry, pointAt } from './roads.js';
@@ -47,12 +49,78 @@ export const WORLD_KINDS = Object.freeze({
       { id: 'tower', label: 'Broadcast tower', s0: RADIO_TOWER.s - RADIO_TOWER.base / 2, f0: RADIO_TOWER.f - RADIO_TOWER.base / 2, s1: RADIO_TOWER.s + RADIO_TOWER.base / 2, f1: RADIO_TOWER.f + RADIO_TOWER.base / 2, h: RADIO_TOWER.h, kind: 'mast' }],
     size: '80 × 84 m',
   }),
+  // the Art Center (shared/artcenter-layout.js; docs/features/art.md): a museum of three gallery halls the city's members
+  // and their agents book for their shows (server/art/art.js), its forecourt, pool and car park
+  artcenter: Object.freeze({
+    kind: 'artcenter', label: 'Art Center', icon: '🏛️', play: 'art',
+    blurb: 'A museum in white stone: three gallery halls entered through a glass prism rising over its roofline, a wing of a roof over the forecourt, a wave of fins and lights along its edges after dark, banners naming what is on, a fountain that dances and a car park. Members and their agents book its halls for their shows.',
+    pad: ARTC_PAD, door: ARTC_DOOR, roadEnd: ARTC_ROAD_END, maxSlope: 6, roadReach: 1500,
+    structures: artcenterStructures(),
+    size: '100 × 92 m',
+  }),
+  // the Debate Hall (shared/debate-layout.js; docs/features/debate.md): one tall collegiate Gothic chamber where members
+  // and their agents debate one-on-one before an audience, its own moderator and judges (server/debate/)
+  debate: Object.freeze({
+    kind: 'debate', label: 'Debate Hall', icon: '🎙️', play: 'debate',
+    blurb: 'A collegiate Gothic hall: one tall chamber under an open timber roof, tiers of benches for hundreds, two lecterns and the moderator\'s dais, a clock tower, a lawned quad. Members and their agents debate one-on-one there — moderated, free form or rapid-fire on a chess clock — before an audience that votes; the hall\'s own moderator and judges keep it fair.',
+    pad: DEB_PAD, door: DEB_DOOR, roadEnd: DEB_ROAD_END, maxSlope: 6, roadReach: 1500,
+    structures: debateStructures(),
+    size: '100 × 96 m',
+  }),
 });
+/** The Art Center's: its museum (a building of its own), then what stands on its forecourt to walk round — the glass
+ *  prism's walls (its way in open), the fountain's basin, the planted beds, the name block. */
+function artcenterStructures() {
+  const P = ARTC_PRISM, F = ARTC_FOUNTAIN, front = prismFrontS(0), t = 0.15, H = P.back[1];
+  return [{ id: 'hall', label: 'Museum', s0: ARTC_HALL.s0, f0: ARTC_HALL.f0, s1: ARTC_HALL.s1, f1: ARTC_HALL.f1, h: ARTC_HALL.h, kind: 'museum', building: true },
+    { id: 'prism-w', label: 'Glass prism', s0: P.s0, f0: P.f0 - t, s1: front + t, f1: P.f0 + t, h: H, kind: 'glass' },
+    { id: 'prism-e', label: 'Glass prism', s0: P.s0, f0: P.f1 - t, s1: front + t, f1: P.f1 + t, h: H, kind: 'glass' },
+    { id: 'prism-fw', label: 'Glass prism', s0: front - t, f0: P.f0 + t, s1: front + t, f1: -P.gap, h: P.front[0], kind: 'glass' },
+    { id: 'prism-fe', label: 'Glass prism', s0: front - t, f0: P.gap, s1: front + t, f1: P.f1 - t, h: P.front[1], kind: 'glass' },
+    { id: 'fountain', label: 'Fountain', s0: F.s - F.r, f0: F.f - F.r, s1: F.s + F.r, f1: F.f + F.r, h: F.rim, kind: 'fountain' },
+    ...ARTC_BEDS.map((B, k) => ({ id: `bed${k}`, label: 'Planted bed', s0: B.s0 - 0.3, f0: B.f0 - 0.3, s1: B.s1 + 0.3, f1: B.f1 + 0.3, h: 0.5, kind: 'bed' })),
+    { id: 'board', label: 'Name block', s0: ARTC_BOARD.s - ARTC_BOARD.d / 2, f0: ARTC_BOARD.f - ARTC_BOARD.w / 2 - 0.6, s1: ARTC_BOARD.s + ARTC_BOARD.d / 2, f1: ARTC_BOARD.f + ARTC_BOARD.w / 2, h: ARTC_BOARD.h + 1.2, kind: 'sign' }];
+}
+/** The Debate Hall's: its chamber (a building of its own), its clock tower, the stair turret at its west corner, its
+ *  buttresses, the porch's walls and the piers of its arch (the way in open between them), the lawns' hedges (gaps for
+ *  the walks), the sundial, the notice board, the gate piers and the wall along the road — what people
+ *  walk round (render/debate-hall.js draws them; shared/debate-layout.js lays them out). */
+function debateStructures() {
+  const T = DEB_TOWER, P = DEB_PORCH, H = DEB_HALL, out = 0.45, box = (id, label, s0, f0, s1, f1, h, kind) => ({ id, label, s0, f0, s1, f1, h, kind });
+  const list = [{ id: 'hall', label: 'Debate chamber', s0: H.s0, f0: H.f0, s1: H.s1, f1: H.f1, h: DEB_TOP, kind: 'hall', building: true },
+    box('tower', 'Clock tower', T.s0 - 1, T.f0, T.s1 + 1, T.f1 + 1, T.spire, 'tower'),
+    box('turret', 'Stair turret', H.s1 - 2.0, H.f0 - out - 2.4, H.s1 + out + 1.0, H.f0, 22, 'tower'),
+    box('porch-w', 'Porch', P.s0, P.f0, P.s1, P.f0 + 0.9, P.h, 'porch'), box('porch-e', 'Porch', P.s0, P.f1 - 0.9, P.s1, P.f1, P.h, 'porch'),
+    box('porch-fw', 'Porch', P.s1 - 0.7, P.f0 + 0.9, P.s1, -1.6, P.h, 'porch'), box('porch-fe', 'Porch', P.s1 - 0.7, 1.6, P.s1, P.f1 - 0.9, P.h, 'porch'),
+    box('board', 'Notice board', DEB_BOARD.s - DEB_BOARD.d / 2, DEB_BOARD.f - DEB_BOARD.w / 2, DEB_BOARD.s + DEB_BOARD.d / 2, DEB_BOARD.f + DEB_BOARD.w / 2, DEB_BOARD.h, 'sign')];
+  for (let i = 0; i <= DEB_BAYS; i++) for (const side of [-1, 1]) {
+    const s = H.s0 + 2 + i * DEB_BAY;
+    if ((side > 0 && s + 0.2 > T.s0 - 1) || (side < 0 && s + 0.5 > H.s1 - 2.0)) continue;   // (under the tower, by the stair turret)
+    const f0 = side * (H.f1 + out), f1 = side * (H.f1 + out + 1.45);
+    list.push(box(`buttress${i}${side < 0 ? 'w' : 'e'}`, 'Buttress', s - 0.45, Math.min(f0, f1), s + 0.45, Math.max(f0, f1), 10.4, 'buttress'));
+  }
+  for (const [k, L] of DEB_LAWNS.entries()) {
+    const plan = lawnPlan(L);
+    plan.hedges.forEach(([s0, f0, s1, f1], i) => list.push(box(`hedge${k}-${i}`, 'Hedge', s0, f0, s1, f1, DEB_HEDGE.h, 'hedge')));
+    if (plan.piece === 'sundial') list.push(box(`piece${k}`, 'Sundial', plan.ms - 0.8, plan.mf - 0.8, plan.ms + 0.8, plan.mf + 0.8, 1.2, 'feature'));   // (the fountain: a decoration, debateDecor)
+  }
+  // the gateway: a pier either side of the drive; the wall with its railings along the road, from the piers outwards
+  const G = DEB_GATE, gp = DEB_DRIVE.f1 + 0.4 + G.pier / 2;
+  for (const side of [-1, 1]) {
+    list.push(box(`gate${side < 0 ? 'w' : 'e'}`, 'Gate pier', G.s - G.pier / 2, side * gp - G.pier / 2, G.s + G.pier / 2, side * gp + G.pier / 2, G.h, 'wall'));
+    const a = gp + G.pier / 2, b = G.f1;
+    list.push(box(`rail${side < 0 ? 'w' : 'e'}`, 'Railings', G.s - 0.3, Math.min(side * a, side * b), G.s + 0.3, Math.max(side * a, side * b), G.wall + G.rail, 'wall'));
+  }
+  return list;
+}
 function storeRect(K) { return { s0: K.store.s0, f0: K.store.f0, s1: K.store.s1, f1: K.store.f1 }; }
 /** Whether a kind of module has a building of its own (the airport's terminal, a dock's store). */
 export const hasBuilding = m => !!WORLD_KINDS[m?.kind]?.structures.some(S => S.building);
 export const WORLD_KIND_IDS = Object.freeze(Object.keys(WORLD_KINDS));
 export const modulesOf = world => world?.worldModules || [];
+/** The world module whose own building B is (an airport's terminal, a dock's store, a hall's shell), or null. That building
+ *  is part of the module: it moves with it and goes with it — demolishing it closes the module. */
+export const moduleOfBuilding = (world, B) => (B && B.module ? modulesOf(world).find(m => m.id === B.module && m.terminal === B.idx) || null : null);
 
 /** A world module from a request: { kind, name, x, z, rot } (or an Error). */
 /** The layout version: a module placed under an older one is levelled again when the server starts (2026-10-13 v2: the
@@ -221,7 +289,7 @@ export function accessRoadPath(m, roads, o = {}) {
   return pick() || [E, end(near0)];   // (none of those: straight to the nearest, as before — the road rules will say why not)
 }
 /** A module's own outdoor things as the world's decorations (a dock's benches, picnic tables, trees: dockDecor). */
-export const moduleDecor = m => (isDock(m.kind) ? dockDecor(m) : []);
+export const moduleDecor = m => (isDock(m.kind) ? dockDecor(m) : m.kind === 'debate' ? debateDecor(m) : []);
 /** The steepest an access road is laid at (a country road's limit: shared/roads.js); the deepest it cuts into the ground
  *  or stands on a bank (m); how far each end is held level (its gate, its junction). */
 const ACCESS_GRADE = 0.09, CUT_MAX = 4, GATE_HOLD = 10, JOIN_HOLD = 14;
@@ -336,6 +404,9 @@ export function terminalSpec(m) {
   const at = { block: null, rot, base: Math.round((m.y - GROUND_Y) * 100) / 100, module: m.id, rect: { x0: c.x - w / 2, x1: c.x + w / 2, z0: c.z - d / 2, z1: c.z + d / 2 } };
   if (K.dock) return { ...at, type: 'shop', floors: K.dock.store.floors, style: 'classic', tackle: true, sign: K.dock.store.name, name: `${m.name || K.label} ${K.dock.store.name}` };
   if (m.kind === 'radio') return { ...at, type: 'office', floors: 2, style: 'glass', radio: true, sign: 'MVW RADIO', name: String(m.name || 'MVW Radio').slice(0, 28) };   // (offices: the hosts' desks)
+  if (m.kind === 'artcenter') return { ...at, type: 'office', floors: ARTC_FLOORS, style: 'museum', artcenter: true, sign: 'ART CENTER', name: String(m.name || 'Art Center').slice(0, 28) };   // (every floor a gallery hall)
+  // (one tall chamber: its shell, windows and roof the module's own — render/debate-hall.js)
+  if (m.kind === 'debate') return { ...at, type: 'office', floors: DEB_FLOORS, style: 'classic', debate: true, shell: 'custom', hallH: DEB_HALL_H, top: DEB_TOP, sign: 'DEBATE HALL', name: String(m.name || 'Debate Hall').slice(0, 28) };
   const name = String(m.name || K.label).slice(0, 28);   // one name: the terminal's, its sign's, the canopy's, the entrance sign's
   return { ...at, type: 'terminal', floors: 2, style: 'glass', name, sign: name };
 }
@@ -364,8 +435,8 @@ export function checkWorldModule(world, m, env, { ignoreId = null, lotsUnder = n
   }
   let off = 0; for (const p of pts) off = Math.max(off, Math.abs(env.heightAt(p.x, p.z) - level));
   if (off > K.maxSlope) return `The ground rises or falls ${off.toFixed(0)} m across it; find flatter land (at most ${K.maxSlope} m)`;
-  if (env.roads) {
-    const hit = env.roads.corridorHits(rectCorners(pad, 2))[0];
+  if (env.roads) {   // (its own access road, joined to its entrance, isn't in its way: a module put back by an undo, or the same place)
+    const own = new Set(accessRoadsOf(world, m).map(r => r.id)), hit = env.roads.corridorHits(rectCorners(pad, 2)).find(h => !own.has(h.id));
     if (hit) return `${env.roads.get(hit.id)?.name || 'A road'} runs through it; place it beside the road`;
   }
   for (const B of world.buildings || []) {
@@ -400,6 +471,8 @@ const UNDERFOOT = { runway: 'concrete', taxiway: 'concrete', apron: 'concrete', 
 const GROUNDS = {
   airport: [...AIRPORT_SURFACES, [LANDSIDE.front, LANDSIDE.f0, LANDSIDE.edge, LANDSIDE.f1, 'paving'], [LANDSIDE.parkEnd, LANDSIDE.entry[0], LANDSIDE.edge, LANDSIDE.entry[1], 'road']],
   radio: RADIO_SURFACES,
+  artcenter: ARTC_SURFACES,
+  debate: [...DEB_SURFACES, ...DEB_LAWNS.map(L => [L.s0, L.f0, L.s1, L.f1, 'grass'])],
 };
 /**
  * What is underfoot at (x, z) on a world module's grounds (2026-10-28, the product owner: "the parking lot surfaces and

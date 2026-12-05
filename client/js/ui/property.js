@@ -27,7 +27,7 @@ import { watchKeyboard } from '../core/viewport.js';
 import { landValue } from '/shared/land-value.js';
 import { DEFAULT_ENVELOPES, ENVELOPE_FALLBACK, DEFAULT_LOT_POLICY } from '/shared/lots.js';
 import { LotGround } from '../render/lot-ground.js';
-import { GROUND_Y, FLOOR_H } from '/shared/constants.js';
+import { GROUND_Y, bodyH } from '/shared/constants.js';
 import { MAIN_TOWN, townName, townColor } from '/shared/towns.js';
 
 const FT = 0.3048, ft = m => Math.round(m / FT), sq = n => `${Math.round(n).toLocaleString('en-US')} sq ft`;
@@ -139,7 +139,7 @@ async function loadMine() {
 /** The highest roof on a lot (for its pin), or its ground. */
 function topOf(L) {
   let y = GROUND_Y + 0.5;
-  for (const i of L.buildings || []) { const B = S.world?.buildings[i]; if (B && !B.gone) y = Math.max(y, GROUND_Y + (B.base || 0) + (B.type === 'park' ? 1 : B.floors * FLOOR_H + 1.5)); }
+  for (const i of L.buildings || []) { const B = S.world?.buildings[i]; if (B && !B.gone) y = Math.max(y, GROUND_Y + (B.base || 0) + (B.type === 'park' ? 1 : bodyH(B) + 1.5)); }
   if (!L.buildings?.length && app.terrain?.ground && !layer.flat(L.c)) y = app.terrain.heightAt(L.c.x, L.c.z) + 0.5;
   return y;
 }
