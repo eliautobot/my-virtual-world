@@ -66,10 +66,10 @@ function drawDock(ctx, m, X, Z, s) {
   for (const d of K.decks) rect(d.s0 - grow / 2, d.f0 - grow / 2, d.s1 + grow / 2, d.f1 + grow / 2, d.kind === 'float' || d.kind === 'finger' || d.kind === 'gang' ? DCOL.float : DCOL.wood);
   const st = K.store; rect(st.s0, st.f0, st.s1, st.f1, '#8b9098');
 }
-/** The airports and docks as places on the maps: { kind: 'airport' | 'dock', name, x, z (its door), icon }. */
+/** The airports, docks and radio stations as places on the maps: { kind: 'airport' | 'dock' | 'radio', name, x, z (its door), icon, label? }. */
 export function airportPlaces(world) {
   return modulesOf(world).filter(m => m.kind === 'airport' || m.kind === 'radio' || DOCKS[m.kind]).map(m => {
-    if (m.kind === 'radio') { const p = toWorldAt(m, 9, -14); return { kind: 'dock', name: m.name || 'MVW Radio', x: p.x, z: p.z, icon: '📻', module: m.id }; }   // (shown with the docks: a place out of town)
+    if (m.kind === 'radio') { const p = toWorldAt(m, 9, -14); return { kind: 'radio', label: 'Radio station', name: m.name || 'MVW Radio', x: p.x, z: p.z, icon: '📻', module: m.id }; }   // (a landmark of its own on the map, ui/worldmap.js: its legend entry, its name)
     if (DOCKS[m.kind]) { const d = DOCKS[m.kind].door, p = toWorldAt(m, d.s, d.f); return { kind: 'dock', name: m.name || WORLD_KINDS[m.kind].label, x: p.x, z: p.z, icon: WORLD_KINDS[m.kind].icon, module: m.id }; }
     const p = toWorldAt(m, 200, -25); return { kind: 'airport', name: m.name || 'Airport', x: p.x, z: p.z, icon: '✈️', module: m.id };
   });

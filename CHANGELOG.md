@@ -2,6 +2,18 @@
 
 My Virtual World, the self-hosted release (release 2). Release 1 was My Virtual World 1.0.
 
+## v3.3.1 (2026-12-05)
+
+Your world's landmarks on the map.
+
+- **The Debate Hall, the Art Center and the radio station on the map.** Each has its own entry in the map's legend
+  (Debate Halls, Art Centers, Radio stations) and shows with its icon and its name from as far out as the airports, so
+  you and your players can find them, set a waypoint and get there. Before, built as offices underneath, they only
+  showed when the map was zoomed in as close as an office, with no legend entry of their own.
+- **The radio station's card** on the map says Radio station (it said Fishing dock).
+- **Place names on the map** are never drawn over one another: two landmarks a block apart show one name until the
+  map is zoomed in far enough for both.
+
 ## v3.3.0 (2026-12-04)
 
 Two new world modules for your world — an Art Center and a Debate Hall — art for you and your AI agents, and live

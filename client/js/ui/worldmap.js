@@ -18,8 +18,8 @@ import { makeGrid, blockRect, addressOf } from '/shared/city.js';
 import { footprint, toWorld } from '/shared/geom.js';
 import { RoadNetwork, samplePolyline, DEFAULT_ROAD_PROFILES } from '/shared/roads.js';
 import { Router, alongRoute } from '/shared/route.js';
-import { TYPE_ICON, TYPE_NAME, kindName, kindIcon } from './ui.js';
-import { moduleKind } from '../core/building-kind.js';
+import { TYPE_NAME, kindName, kindIcon } from './ui.js';
+import { moduleKind, mapKind } from '../core/building-kind.js';
 import { drawIcon, iconFor } from '../core/icons.js';
 import { WaypointLayer } from '../render/waypoint.js';
 import { islandPicture, onIslandPicture, islandStrips } from '../render/island-picture.js';
@@ -34,9 +34,12 @@ const M = {
 const KINDS = [   // legend entries: key, label, icon
   ['you', 'You', '➤'], ['players', 'Players', '🧑'], ['home', 'Home', '🏡'], ['waypoint', 'Waypoint', '📍'],
   ['cafe', 'Cafés', '☕'], ['restaurant', 'Restaurants', '🍽️'], ['shop', 'Shops', '🛍️'], ['gym', 'Gyms', '🏋️'],
-  ['park', 'Parks', '🌳'], ['metro', 'Metro', '🚇'], ['airport', 'Airports', '✈️'], ['dock', 'Fishing docks', '⚓'], ['office', 'Offices', '🏢'], ['apartment', 'Apartments', '🏠'], ['hq', 'Headquarters', '⭐'],
+  ['park', 'Parks', '🌳'], ['metro', 'Metro', '🚇'], ['airport', 'Airports', '✈️'], ['dock', 'Fishing docks', '⚓'],
+  ['debate', 'Debate Halls', '🎙️'], ['artcenter', 'Art Centers', '🎨'], ['radio', 'Radio stations', '📻'], ['office', 'Offices', '🏢'], ['apartment', 'Apartments', '🏠'], ['hq', 'Headquarters', '⭐'],
 ];
 const BCOL = { office: '#5b6f8c', hq: '#a5483f', apartment: '#7d6a50', cafe: '#8a5f45', restaurant: '#8a4d45', shop: '#73608c', gym: '#467d6f', park: '#3d6a37' };
+/** The world modules' own buildings: landmarks, shown and named from far out like the airports (building-kind.js mapKind). */
+const LANDMARK = new Set(['debate', 'artcenter', 'radio']);
 const ROUTE_COL = '#2f8cff', PIN_COL = '#c054ff', SEA = '#26404f';   // the route blue (2026-10-05), the waypoint's pin
 const WALK = 1.55, DRIVE = 12;
 const LS = 'mvw.waypoint';
@@ -87,13 +90,15 @@ function me() {
 function askHome() { if (auth.account && app.net?.connected) app.net.send({ t: 'phomeat' }); }
 /** The island picture (render/island-picture.js: built once per land, kept in the browser, shared with the minimap). */
 function needImage() { const p = islandPicture(); if (p) { M.img = p.canvas; M.imgB = p.bounds; } }
+/** A building as a place on the map: its kind (a world module's own: mapKind), name, icon and door. */
+const placeOf = B => ({ kind: mapKind(B), name: B.name || kindName(B), x: B.x, z: B.z, icon: kindIcon(B), b: B.idx, door: doorOf(B), ...(moduleKind(B) ? { label: moduleKind(B).name } : {}) });
 /** Every place the map shows and finds: { kind, name, x, z, icon, b? }. */
 function places() {
   const out = [], airports = airportPlaces(S.world), terminals = new Map();
   for (const B of S.world.buildings) {
     if (!B || B.gone) continue;
     if (B.module && airports.some(a => a.module === B.module)) { terminals.set(B.module, B); continue; }   // (its airport or dock stands for it: the terminal, the store)
-    out.push({ kind: B.type, name: B.name || kindName(B), x: B.x, z: B.z, icon: kindIcon(B), b: B.idx, door: doorOf(B), ...(moduleKind(B) ? { label: moduleKind(B).name } : {}) });
+    out.push(placeOf(B));
   }
   for (const st of S.world.stations || []) out.push({ kind: 'metro', name: `${st.name} station`, x: st.x, z: st.z, icon: '🚇' });
   for (const a of airports) { const B = terminals.get(a.module); out.push(B ? { ...a, b: B.idx, door: doorOf(B) } : a); }
@@ -180,12 +185,21 @@ function draw(ctx, W, H, v, opts = {}) {
     ctx.restore();
   };
   const big = opts.radar ? 15 : 20;
+  // place names under their icons, none over another (a Debate Hall and an Art Center a block apart: the first keeps its
+  // name until the map is zoomed in far enough for both)
+  const taken = [];
+  const nameOnce = (text, x, z, size, col) => {
+    ctx.font = `600 ${size}px system-ui, sans-serif`;
+    const w = ctx.measureText(text).width + 6, cx = X(x), cy = Z(z), r = { x0: cx - w / 2, x1: cx + w / 2, y0: cy - size * 0.7, y1: cy + size * 0.7 };
+    if (taken.some(t => r.x0 < t.x1 && r.x1 > t.x0 && r.y0 < t.y1 && r.y1 > t.y0)) return;
+    taken.push(r); label(text, x, z, size, col);
+  };
   if (!opts.radar || s > 0.5) for (const p of places()) {
     if (M.hide.has(p.kind)) continue;
-    const show = p.kind === 'airport' || p.kind === 'dock' ? s > 0.03 : p.kind === 'park' || p.kind === 'hq' || p.kind === 'metro' ? s > 0.08 : (p.kind === 'office' || p.kind === 'apartment') ? s > 1.1 : s > 0.45;
-    if (show) icon(p.icon, p.x, p.z, big * (p.kind === 'park' || p.kind === 'hq' ? 1.1 : 0.9), M.sel && M.sel.x === p.x && M.sel.z === p.z ? '#ffd76a' : '#14171a');
-    if (!opts.radar && p.kind === 'park' && s > 0.3) label(p.name, p.x, p.z + 22 / s, 11, '#d9f2c9');
-    if (!opts.radar && (p.kind === 'airport' || p.kind === 'dock') && s > 0.05) label(p.name, p.x, p.z + 24 / s, 12, '#e6f0ff');
+    const show = p.kind === 'airport' || p.kind === 'dock' || LANDMARK.has(p.kind) ? s > 0.03 : p.kind === 'park' || p.kind === 'hq' || p.kind === 'metro' ? s > 0.08 : (p.kind === 'office' || p.kind === 'apartment') ? s > 1.1 : s > 0.45;
+    if (show) icon(p.icon, p.x, p.z, big * (p.kind === 'park' || p.kind === 'hq' || LANDMARK.has(p.kind) ? 1.1 : 0.9), M.sel && M.sel.x === p.x && M.sel.z === p.z ? '#ffd76a' : '#14171a');
+    if (!opts.radar && p.kind === 'park' && s > 0.3) nameOnce(p.name, p.x, p.z + 22 / s, 11, '#d9f2c9');
+    if (!opts.radar && (p.kind === 'airport' || p.kind === 'dock' || LANDMARK.has(p.kind)) && s > 0.05) nameOnce(p.name, p.x, p.z + 24 / s, 12, '#e6f0ff');
   }
   if (M.home && !M.hide.has('home')) icon('🏡', M.home.x, M.home.z, big * 1.1, '#ffd76a');
   // players
@@ -322,7 +336,7 @@ function hit(sx, sy) {
   if (M.home && Math.hypot(M.home.x - w.x, M.home.z - w.z) < bd) best = { kind: 'home', name: 'Home', x: M.home.x, z: M.home.z, icon: '🏡', sub: M.home.where };
   for (const r of app.remote?.byPid?.values?.() || []) { if (r.you || r.gone || !r.extra) continue; const d = Math.hypot(r.extra.x - w.x, r.extra.z - w.z); if (d < bd) { bd = d; best = { kind: 'player', name: r.name || 'A player', x: r.extra.x, z: r.extra.z, icon: '🧑' }; } }
   if (best) return best;
-  for (const B of S.world.buildings) { if (!B || B.gone || isTerminal(B)) continue; const fp = footprint(B); if (w.x >= fp.x0 && w.x <= fp.x1 && w.z >= fp.z0 && w.z <= fp.z1) return { kind: B.type, name: B.name, x: B.x, z: B.z, icon: TYPE_ICON[B.type] || '🏢', b: B.idx, door: doorOf(B) }; }
+  for (const B of S.world.buildings) { if (!B || B.gone || isTerminal(B)) continue; const fp = footprint(B); if (w.x >= fp.x0 && w.x <= fp.x1 && w.z >= fp.z0 && w.z <= fp.z1) return placeOf(B); }
   return { kind: 'spot', name: describe(w.x, w.z), x: w.x, z: w.z, icon: '📌' };
 }
 function hoverAt(sx, sy) { const t = hit(sx, sy); E.cv.style.cursor = t.kind === 'spot' ? 'grab' : 'pointer'; E.cv.title = t.kind === 'spot' ? '' : t.name; }
