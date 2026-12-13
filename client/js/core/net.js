@@ -45,13 +45,16 @@ export class Net {
     // who rides in which car's seats besides its driver (server/world/car-seats.js): car id → [{ seat, kind, id }], kept
     // here from the first message on, before the modules that draw them have loaded (render/car-occupants.js)
     this.vseats = new Map();
+    // The initial drive snapshot precedes the plan sync and renderer init.
+    this.pendingDrives = new Map();
     this.bytes = 0; this.lastMsg = 0; this.synced = false;
   }
   realNow() { return localReal() + this.offset; }
   simNow() { return this.clock ? simAt(this.clock, this.realNow()) : 0; }
   setClock(c) {
     if (!c) return;
-    this.clock = { simBase: c.simBase, realBase: c.realBase, rate: c.rate, dayBase: c.dayBase, dayScale: c.dayScale };
+    // (mode: 'world' | 'real' — shared/real-clock.js; real: { tz, auto, offset } while it keeps a zone's time)
+    this.clock = { simBase: c.simBase, realBase: c.realBase, rate: c.rate, dayBase: c.dayBase, dayScale: c.dayScale, mode: c.mode === 'real' ? 'real' : 'world', real: c.real || null };
     bus.emit('clock', this.clock);
   }
   ensure(n) {
@@ -143,8 +146,16 @@ export class Net {
     //  them are loaded; kept for them to take: player/boating.js, player/flight.js. 2026-11-20, the product owner: a reload at sea, the
     //  boat "gone", swimming, and "Leave the vehicle first")
     if ((m.t === 'bstate' || m.t === 'fstate') && m.ok && m.resumed) (this.held ||= {})[m.t] = m;
+    if (this.pendingDrives && (m.t === 'rcars' || m.t === 'rcar' || m.t === 'rcarRemove')) {
+      for (const r of m.list || [m]) {
+        const key = r.i + ':' + (r.tIn ?? r.t0);
+        if (m.t === 'rcarRemove') this.pendingDrives.delete(key);
+        else this.pendingDrives.set(key, r);
+      }
+    }
     switch (m.t) {
       case 'hello':
+        this.pendingDrives?.clear();
         if (m.clock && Number.isFinite(m.clock.serverTime) && !this.samples.length) this.offset = m.clock.serverTime - localReal();
         this.setClock(m.clock);
         bus.emit('hello', m);

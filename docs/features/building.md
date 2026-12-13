@@ -37,3 +37,52 @@
 - **Administrators** run the public land: roads, terrain, coasts, islands, stations, ferries, residents, zoning, lot
   transfers and holds. Every edit is checked against the lot's rights; an edit without rights of its own is the
   administrators' alone.
+
+## Exterior
+
+In **Edit building → Exterior**, choose a style and a roof independently. Terracotta uses the brick window bays,
+Cedar fins the modern bays, and Art Deco the classical ones. Choosing a palette sets all five colours in one undoable
+edit. Use the individual colour controls afterwards to fine-tune them. Exterior changes do not refurnish rooms.
+Solar array, Glass lantern and Mansard are roof profiles, not additional usable floors. Roof features fit around the
+lift and sign supports; small or crowded roofs may omit details.
+
+In **Rooftop billboards**, choose Floodlit print, Lightbox or Digital LED for each board. These displays use the
+owner's static image or text; Digital LED simulates a diode panel, not a video player. Display type has no effect
+on moderation or who can edit a sign. The default for existing signs is Floodlit print.
+
+### Doors and street views
+
+The street entrance of an ordinary building, including an apartment lobby, is a pair of handle-free sliding glass
+doors. The opening is shared between the street and the full room, including when the entrance is held open. Doors
+belonging to individual flats and interior rooms retain their normal behavior and access rules.
+
+At pavement height, approach within 28 metres to see a simplified version of a ground floor through its windows and
+entrance. It follows the existing plan, orientation, walls and furnishings. This is a static view, not a second live
+simulation: it omits residents, moving parts and custom model downloads. Use **Look inside** or enter for the full
+room. Floors containing private flats and buildings with custom shells do not use this preview.
+
+The viewer builds these views on demand after startup, one at a time, in idle slices. Each uses one combined mesh,
+without its own lights or shadows. At most two are drawn (one on Low or under resolution pressure); four are cached.
+Distant buildings use the normal window shader. A room is not exposed until the matching geometry is ready.
+
+### Architectural variation
+
+The building's seed, style, floor count and bay spacing jointly define the facade. Glass uses four flat walls
+with square corners and bands at different heights. Brick and stone street fronts use straight lintels and
+projecting sills sized to each rectangular opening, even on projecting bays. Modern buildings alternate
+projecting wings and terraces. There are no pointed or stepped roof ornaments.
+Changing the size reflows the details without changing the usable floor space.
+
+### Rooftops
+
+- **Garden** fits a shaded lounge, groups of sun loungers, communal tables, trees and planted borders. Residential
+  service roofs use the space left after equipment for outdoor seating. Larger decks can fit more groups; on narrow
+  decks, rows can turn or lose pairs of chairs. The furniture stays human-sized. These are exterior details, not
+  additional rooms or a new way to enter a building.
+- **Machinery** keeps service units together. Some buildings also have solar racks, chosen by a stable building seed.
+  Select **Solar array** to request panels directly. A helipad, an empty roof or a custom hall never gets automatic
+  panels. A glass lantern has a flat, framed top.
+- Resizing the building or moving a billboard replans the deck. Sign frames, braces and feet get first claim on
+  space, followed by the stair or lift housing and its landing. Equipment banks, seating and planting fit around
+  these clearances and the inside roof edge. Crowded roofs may omit optional features.
+  The paving turns with the building. Canopies have ends and undersides, and tiled eaves return to the deck.

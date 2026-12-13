@@ -1,23 +1,52 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+import { liftStops, levelKey, deckRise } from '../../shared/roof-access.js';
+import { ROOF, floorNumber } from '../../shared/constants.js';
 // Motion plan builder: turns routes (indoor A* paths, street polylines, crosswalks with signal waits, elevator rides,
 // subway rides, furniture use) into absolute-time piecewise-linear segments in WORLD coordinates.
 import { GROUND_Y, floorAt, CROSS_SPEED, ELEVATOR_BASE, ELEVATOR_PER_FLOOR, ctxOf, ctxB, ctxF, pedStart } from '../../shared/constants.js';
 import { A, SEATED } from '../../shared/anims.js';
-import { F_HIDDEN, F_FACE, CTX_OUT, CTX_UNDER, VEH_CAR, VEH_BOAT } from '../../shared/proto.js';
+import { instantTransfer, F_HIDDEN, F_FACE, CTX_OUT, CTX_UNDER, VEH_CAR, VEH_BOAT } from '../../shared/proto.js';
 import { toWorld, toLocal, bRot } from '../../shared/geom.js';
-import { elevatorStops } from '../../shared/building.js';
 import { USE_ID } from '../../shared/catalog.js';
 import { SUBWAY_SPEED } from './nav.js';
 import { stationInside, stationY } from '../../shared/stations.js';
 import { nextSailing } from '../../shared/ferries.js';
 import { walkStart } from '../../shared/road-kit.js';
-import { driveTimetable, pathAt, carAt } from '../../shared/car-route.js';
+import { arcLengths, driveTimetable, pathAt, carAt, timedDrive } from '../../shared/car-route.js';
+import { utilityModel, Z32_MODEL, VEHICLE_KINDS } from '../../shared/vehicle-specs.js';
 import { bayWalk } from '../../shared/module-arrival.js';
 
 export const U_WALK = USE_ID.walk, U_WAIT = USE_ID.wait, U_COMMUTE = USE_ID.commute;
+import { rideChoice, SERVICES } from '../../shared/robotaxi.js';
 const DRIVE_AFTER = 300;   // s: beyond the city, residents drive rather than walk further than this
 const BOARD = 5, LINGER = 12, WAITING = 25, DOOR = 1.4, LOT_LINGER = 90;   // (LOT_LINGER: s a car stays in a car park's bay after its resident got out)   // s getting in / out at the kerb; s its car stays after; s at least it waits at the kerb before (already there as its resident comes out); m from the car's middle to where it gets in
 const hyp = (ax, az, bx, bz) => Math.hypot(ax - bx, az - bz);
+
+// Keep the bumper length in step with residentModelIndex, including the
+// two short coupes and the longer utility/service vehicles.
+export function residentLength(i, service) {
+  if (service) return service.L;
+  if (i % 10 === 5) return Z32_MODEL.L;
+  if (i % 5 === 2) return utilityModel(i).L;
+  return VEHICLE_KINDS[i % 5 === 1 ? 1 : 0].L;
+}
+
+export function appendDrive(P, D, y) {
+  // the moments it passes each corner of its path, and each change of speed: its body there then
+  const times = new Set(D.ts.map(t => Math.round(t * 20) / 20));
+  for (let k = 1, j = 0; k < D.S.length; k++) {
+    const sk = D.S[k];
+    while (j < D.ks.length - 2 && D.ks[j + 1] < sk) j++;
+    const ds = D.ks[j + 1] - D.ks[j];
+    if (ds > 1e-6) times.add(Math.round((D.ts[j] + (sk - D.ks[j]) / ds * (D.ts[j + 1] - D.ts[j])) * 20) / 20);
+  }
+  const at = {};
+  for (const t of [...times].sort((a, b) => a - b)) {
+    if (t <= P.t + 0.01) continue;
+    carAt(D, t, at);
+    P.seg(t - P.t, at.x, y(at.x, at.z), at.z, P.yaw, A.idle, U_COMMUTE, 0, F_HIDDEN, CTX_OUT, { veh: VEH_CAR });
+  }
+}
 
 export class Plan {
   constructor(t, loc) {
@@ -79,7 +108,7 @@ export function evalPlan(P, t) {
   for (let k = 0; k < n; k++) {
     const s = P.segs[k];
     if (t < tt + s.dur) {
-      const u = Math.max(0, (t - tt) / s.dur);
+      const u = t >= tt && instantTransfer(s.flags,s.dur) ? 1 : Math.max(0, (t - tt) / s.dur);
       return { x: px + (s.x - px) * u, y: py + (s.y - py) * u, z: pz + (s.z - pz) * u, yaw: s.yaw, ctx: s.ctx, k, s, t0: tt };
     }
     tt += s.dur; px = s.x; py = s.y; pz = s.z;
@@ -185,28 +214,33 @@ export class Router {
 
   walkIndoor(P, b, f, lx, lz, o) {
     const cur = toLocal(b, P.x, P.z);
-    const pts = this.nav.path(b.lv[f], cur.x, cur.z, lx, lz);
+    const lv = levelKey(b, f), pts = this.nav.path(lv, cur.x, cur.z, lx, lz);
     const y = floorAt(b, f), ctx = ctxOf(b.idx, f);
     for (let k = 1; k < pts.length; k++) {
       const w = toWorld(b, pts[k][0], pts[k][1]);
-      P.move(w.x, y, w.z, o.speed, o.anim, o.use, { ctx, prop: o.prop });
+      const rise = lv?.roof ? deckRise(lv, pts[k][0], pts[k][1]) : 0;
+      P.move(w.x, y + rise, w.z, o.speed, o.anim, o.use, { ctx, prop: o.prop });
     }
     P.ctx = ctx;
   }
   elevator(P, b, fromF, toF, o) {
-    const stops = elevatorStops(b);
-    if (!stops.length || fromF === toF) return;
+    const stops = liftStops(b, fromF), targets = liftStops(b, toF);
+    if (!stops.length || !targets.length || fromF === toF) return;
     const st = stops[(o.stop || 0) % stops.length];
-    const c = b.core, cr = Math.cos(c.r || 0), sr = Math.sin(c.r || 0);
-    const lat = o.rng ? (o.rng() - 0.5) * 1.5 : 0, back = o.rng ? o.rng() * 0.7 : 0;
+    const dest = targets[(o.stop || 0) % targets.length];
+    const c = b.core, cr = Math.cos(c?.r || 0), sr = Math.sin(c?.r || 0);
+    const spread = c && fromF !== ROOF && o.rng;
+    const lat = spread ? (o.rng() - 0.5) * 1.5 : 0, back = spread ? o.rng() * 0.7 : 0;
     this.walkIndoor(P, b, fromF, st.x + lat * cr + back * sr, st.z - lat * sr + back * cr, o);
     const yawW = st.yaw + bRot(b);
     P.hold(o.rng ? 1.5 + o.rng() * 5 : 3, A.wait, U_WAIT, o.prop || 0, yawW);
     const inW = toWorld(b, st.ix, st.iz);
     P.move(inW.x, floorAt(b, fromF), inW.z, 1.1, A.walk, U_WAIT, { prop: o.prop });
-    const ride = ELEVATOR_BASE + Math.abs(toF - fromF) * ELEVATOR_PER_FLOOR;
-    P.seg(ride, inW.x, floorAt(b, toF), inW.z, yawW + Math.PI, A.idle, U_COMMUTE, 0, F_HIDDEN, ctxOf(b.idx, toF));
-    const outW = toWorld(b, st.x, st.z);
+    const ride = ELEVATOR_BASE + Math.abs(floorNumber(b, toF) - floorNumber(b, fromF)) * ELEVATOR_PER_FLOOR;
+    // A billboard may have displaced the upper housing. Change shaft position only while hidden.
+    const cabin = toWorld(b, dest.ix, dest.iz);
+    P.seg(ride, cabin.x, floorAt(b, toF), cabin.z, dest.yaw + bRot(b) + Math.PI, A.idle, U_COMMUTE, 0, F_HIDDEN, ctxOf(b.idx, toF));
+    const outW = toWorld(b, dest.x, dest.z);
     P.move(outW.x, floorAt(b, toF), outW.z, 1.1, A.walk, o.use, { ctx: ctxOf(b.idx, toF), prop: o.prop });
   }
   exitBuilding(P, b, acc, o) {
@@ -286,7 +320,7 @@ export class Router {
    * change of speed — as shared/car-route.js drives it: the roads' speed limits, slower round turns, stopping at the lights
    * (on the city traffic's own timetable) and the stop signs; at the end it gets out at the kerb and walks on, its car
    * there a moment more. The browsers draw the car by the same timetable (the 'rcar' message: render/resident-cars.js).
-   * With no route: hidden at the wheel straight there, the car drawn along the lanes (as before).
+   * Fall back to the older network's lane polyline when no road route exists.
    */
   drive(P, A0, B0, r, o) {
     const nav = this.nav, tShow = P.t, cars = this.onDrive && o.i !== undefined;
@@ -299,42 +333,41 @@ export class Router {
     else if (A0.walk) walk(nav.accessPts(A0).slice(1));
     else P.move(A0.bx, GROUND_Y, A0.bz, o.speed, o.anim, o.use, { ctx: CTX_OUT, prop: o.prop });
     const there = P.t + r.time, bayB = cars && B0.lot ? nav.pickBay(B0.lot, there - 90, there + 90 + LOT_LINGER, o.i) : -1;
-    const R = cars ? nav.carRoute(A0, B0, { bayA, bayB }) : null;
+    let R = cars ? (r.taxiPath && bayA<0 && bayB<0 ? r.taxiPath : nav.carRoute(A0, B0, { bayA, bayB })) : null;
+    // Older/disconnected networks can still provide a lane polyline.
+    // Give it a real timetable too, instead of a traffic-blind visual ride.
+    if (cars && !R) {
+      const pts = nav.carPath(A0, B0);
+      if (pts?.length >= 4) {
+        const S = arcLengths(pts), len = S.at(-1);
+        if (len > .1) R = { pts, S, len, vmax: S.map(() => 10), stops: [] };
+      }
+    }
     if (R) {
       const y = (x, z) => (nav.beyond(x, z) ? nav.groundY(x, z) : GROUND_Y);
       const door = p => ({ x: p.x - p.dz * DOOR, z: p.z + p.dx * DOOR });   // (beside it, on the kerb's side)
       const c0 = pathAt(R, 0), d0 = door(c0);
       P.move(d0.x, y(d0.x, d0.z), d0.z, o.speed, o.anim, o.use, { ctx: CTX_OUT, prop: o.prop });
       const tIn = P.t;
-      P.seg(BOARD, c0.x, y(c0.x, c0.z), c0.z, P.yaw, A.idle, U_COMMUTE, 0, F_HIDDEN, CTX_OUT, { veh: VEH_CAR });   // getting in
-      const T = driveTimetable(R, P.t, { plans: R.plans }), D = { pts: R.pts, S: R.S, ks: T.ks, ts: T.ts };
-      // the moments it passes each corner of its path, and each change of speed: its body there then
-      const times = new Set(T.ts.map(t => Math.round(t * 20) / 20));
-      for (let k = 1, j = 0; k < R.S.length; k++) {
-        const sk = R.S[k];
-        while (j < T.ks.length - 2 && T.ks[j + 1] < sk) j++;
-        const ds = T.ks[j + 1] - T.ks[j];
-        if (ds > 1e-6) times.add(Math.round((T.ts[j] + (sk - T.ks[j]) / ds * (T.ts[j + 1] - T.ts[j])) * 20) / 20);
-      }
-      const at = {};
-      for (const t of [...times].sort((a, b) => a - b)) {
-        if (t <= P.t + 0.01) continue;
-        carAt(D, t, at);
-        P.seg(t - P.t, at.x, y(at.x, at.z), at.z, P.yaw, A.idle, U_COMMUTE, 0, F_HIDDEN, CTX_OUT, { veh: VEH_CAR });
-      }
+      const entry = P.seg(BOARD, c0.x, y(c0.x, c0.z), c0.z, P.yaw, A.idle, U_COMMUTE, 0, F_HIDDEN, CTX_OUT, { veh: VEH_CAR });   // getting in
+      // The activity picked its destination before boarding. A hired ride
+      // follows that same legal road route, with a passenger, not a driver.
+      const service = o.taxi ?? rideChoice(o.i, B0, tShow);
+      if (service) R.vmax = R.vmax.map(v => Math.min(v, service.speed));
+      const T = driveTimetable(R, P.t, { plans: R.plans, carLen: residentLength(o.i, service) });
+      const D = service ? timedDrive({ pts: R.pts, ks: T.ks, ts: T.ts, taxi: service.n }) : { pts: R.pts, S: R.S, ks: T.ks, ts: T.ts };
+      appendDrive(P, D, y);
       const cE = pathAt(R, R.len), dE = door(cE);
-      P.seg(BOARD, cE.x, y(cE.x, cE.z), cE.z, P.yaw, A.idle, U_COMMUTE, 0, F_HIDDEN, CTX_OUT, { veh: VEH_CAR });   // parking, getting out
+      const exit = P.seg(BOARD, cE.x, y(cE.x, cE.z), cE.z, P.yaw, A.idle, U_COMMUTE, 0, F_HIDDEN, CTX_OUT, { veh: VEH_CAR });   // parking, getting out
       const tOut = P.t;
       P.move(dE.x, y(dE.x, dE.z), dE.z, o.speed, o.anim, o.use, { ctx: CTX_OUT, prop: o.prop });
-      this.onDrive({ i: o.i, t0: Math.min(tShow, tIn - WAITING), tIn, tOut, t1: tOut + (bayB >= 0 ? LOT_LINGER : LINGER), pts: R.pts, ks: T.ks, ts: T.ts });
+      this.onDrive({ i: o.i, ...(service && { taxi: service.n }), t0: Math.min(tShow, tIn - WAITING), tIn, tOut, t1: tOut + (bayB >= 0 ? LOT_LINGER : LINGER), pts: R.pts, ks: T.ks, ts: T.ts }, { route: R, entry, exit, y });
       if (bayB >= 0) walk(atDoor(B0, bayWalk(B0.lot, bayB), true).slice(1));   // (from its bay, along the aisle and up the walk to the door)
       else if (B0.walk) walk(nav.accessPts(B0, true).slice(1));
       else P.move(B0.x, GROUND_Y, B0.z, o.speed, o.anim, o.use, { ctx: CTX_OUT, prop: o.prop });
       return;
     }
-    // the car is drawn along the lanes of the route (render/resident-cars.js) while the driver is hidden at the wheel
-    const pts = this.onDrive && o.i !== undefined ? nav.carPath(A0, B0) : null;
-    if (pts) this.onDrive({ i: o.i, t0: P.t, t1: P.t + r.time, pts });
+    // No drivable geometry: preserve the old unrendered transfer.
     P.seg(r.time, r.to.x, r.to.y, r.to.z, P.yaw, A.idle, U_COMMUTE, 0, F_HIDDEN, CTX_OUT, { veh: VEH_CAR });
     if (B0.lot) walk([...B0.via].reverse().slice(1));   // (from its gate up its paths to the door)
     else if (B0.walk) walk(nav.accessPts(B0, true).slice(1));
@@ -346,6 +379,16 @@ export class Router {
     const nav = this.nav;
     const direct = nav.streetCost(A0, B0);
     let sub = null, drive = null;
+    // Agent owners can pick a service for a particular destination. A
+    // short walk or unreachable street keeps the existing travel options.
+    const preferred = o.preferredTaxi && SERVICES.find(s=>s.n===o.preferredTaxi);
+    if (preferred && this.onDrive && direct > 16 && Number.isFinite(direct)) {
+      const taxiPath = nav.carRoute(A0,B0);
+      if (taxiPath && taxiPath.len > 12) {
+        this.drive(P,A0,B0,{time:taxiPath.len/preferred.speed,taxiPath},{...o,taxi:preferred});
+        return 'drive';
+      }
+    }
     if (!o.noSubway && direct > 240 && this.world.stations.length >= 2) {
       const a = nav.nearestStation(A0), b = nav.nearestStation(B0);
       if (a && b && a.s !== b.s) {
@@ -356,6 +399,16 @@ export class Router {
     if ((A0.walk || B0.walk) && direct > DRIVE_AFTER) {
       const r = nav.rideCost(A0, B0);
       if (r && r.cost < direct * 0.8 && (!sub || r.cost < sub.cost * 0.85)) drive = r;   // the subway when it's about as quick
+    }
+    // Also serve long city trips that would otherwise be entirely on
+    // foot. Do not displace a good subway trip, or fake a cross-country ride.
+    if (!drive && !sub && !A0.walk && !B0.walk && this.onDrive && direct > DRIVE_AFTER && Number.isFinite(direct)) {
+      const taxi = rideChoice(o.i, B0, P.t);
+      const taxiPath = taxi && this.nav.carRoute?.(A0,B0);
+      if (taxiPath) {
+        drive = { time: taxiPath.len/taxi.speed, taxiPath };
+        o = { ...o, taxi };
+      }
     }
     if (drive) { this.drive(P, A0, B0, drive, o); return 'drive'; }
     if (sub) {
@@ -371,7 +424,7 @@ export class Router {
   estimate(fromCtx, fx, fz, dest) {
     const W = this.world, nav = this.nav;
     const fb = fromCtx >= 0 ? ctxB(fromCtx) : -1, db = dest.ctx >= 0 ? ctxB(dest.ctx) : -1;
-    const ff = ctxF(fromCtx), df = ctxF(dest.ctx);
+    const ff = floorNumber(W.buildings[fb], ctxF(fromCtx)), df = floorNumber(W.buildings[db], ctxF(dest.ctx));
     const lift = f => (f > 0 ? ELEVATOR_BASE * 2 + f * ELEVATOR_PER_FLOOR + 6 : 0);
     if (fb >= 0 && fb === db) return (ff !== df ? lift(Math.abs(ff - df)) + 12 : 0) + hyp(fx, fz, dest.x, dest.z) / 1.3 + 4;
     const A0 = fb >= 0 ? nav.pickAccess(fb, dest.x, dest.z) : nav.accessAt(fx, fz);

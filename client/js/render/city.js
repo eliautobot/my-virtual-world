@@ -9,16 +9,18 @@ import { toWorld, footprint } from '/shared/geom.js';
 import { FINISHES } from '/shared/catalog.js';
 import { GU } from './scene.js';
 import { makeGroundMat, makeFurnMat, makeFloorMat } from './mats.js';
-import { FB, treeRound, treePine, treeColumn, lin } from './furniture.js';
+import { Plantings } from './urban-plants.js';
+import { streetKind } from './urban-botany.js';
+import { FB, lin } from './furniture.js';
 import { QB, hsh } from './qb.js';
 import { apronRects } from '/shared/city-edge.js';
 import { stationY } from '/shared/stations.js';
+import { streetItems } from '/shared/street-items.js';
 import { cityRoadSet } from '/shared/city-roads.js';
 import { IslandRoadsLayer } from './island-roads.js';
 import { SIGNAL_LAMPS } from './road-signals.js';
 
 const LEAF = ['#4f8a3c', '#5e9a45', '#3f7a3a', '#4c7f3a', '#ffffff', '#d98cb3'];
-const TREE_KIND = [0, 0, 0, 1, 2, 0];   // variant -> geometry (0 round, 1 column, 2 pine)
 const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _p = new THREE.Vector3(), _s = new THREE.Vector3(), _up = new THREE.Vector3(0, 1, 0), _c = new THREE.Color();
 
 function mesh(geo, mat, { cast = false, receive = true } = {}) {
@@ -45,6 +47,7 @@ export class City {
     this.buildStations();
     if (this.roadSet) { this.roadLayer = new IslandRoadsLayer(this.roadSet, { lift: 0, only: this.roadSet.only }); this.add(this.roadLayer.group); this.keepClearOfSignals(); }
     else this.buildSignals();
+    this.street = streetItems(world, this.roadSet);
     this.buildTrees();
     this.buildLamps();
     this.buildProps();
@@ -57,7 +60,7 @@ export class City {
   initShadowSplit() {
     this.shadowSplits = [];
     for (const o of [...this.group.children]) {
-      if (!o.isInstancedMesh || !o.castShadow || o.count < 32) continue;
+      if (!o.isInstancedMesh || o.userData.plantSplit || !o.castShadow || o.count < 32) continue;
       const n = o.count, near = new THREE.InstancedMesh(o.geometry, o.material, n);
       near.castShadow = true; near.receiveShadow = o.receiveShadow; near.count = 0;
       if (o.instanceColor) near.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(n * 3), 3);
@@ -84,11 +87,10 @@ export class City {
         else { fm.set(s.mats.subarray(o, o + 16), a * 16); if (fc) fc.set(s.cols.subarray(i * 3, i * 3 + 3), a * 3); a++; }
       }
       s.far.count = a; s.near.count = b;
-      for (const m of [s.far, s.near]) { m.instanceMatrix.needsUpdate = true; if (m.instanceColor) m.instanceColor.needsUpdate = true; m.computeBoundingSphere(); }
+      for (const m of [s.far, s.near]) { m.instanceMatrix.clearUpdateRanges(); m.instanceMatrix.addUpdateRange(0, m.instanceMatrix.array.length); m.instanceMatrix.needsUpdate = true; if (m.instanceColor) m.instanceColor.needsUpdate = true; m.computeBoundingSphere(); }
     }
   }
   // simple occupancy list of street objects (x, z, r) used to keep lamps / props apart
-  free(x, z, r) { for (const o of this.occ) if (Math.hypot(o[0] - x, o[1] - z) < r + o[2]) return false; return true; }
 
   // ---------------------------------------------------------------- ground
   lotType(bi) {
@@ -274,62 +276,29 @@ export class City {
   /** The road kit's signal poles and mast arms (2026-10-03: no tree growing out of a signal pole): street items keep
    *  clear of them; trees whose crowns would meet them are left out (render/road-signals.js draws them). */
   keepClearOfSignals() {
-    this.signalSpots = [];
+
     for (const P of this.roadSet.plans.values()) for (const sg of P.signals) {
-      const A = P.arms[sg.arm];
-      for (let r = 0; r <= sg.reach; r += 1) this.signalSpots.push([sg.x + A.n.x * r, sg.z + A.n.z * r]);
+
       this.occ.push([sg.x, sg.z, 1.0]);
     }
   }
-  nearSignal(x, z, r) { for (const [px, pz] of this.signalSpots || []) if (Math.hypot(px - x, pz - z) < r) return true; return false; }
   // ---------------------------------------------------------------- street trees
   buildTrees() {
-    const geos = [0, 1, 2].map(k => {
-      const f = new FB();
-      f.col('#33363a'); f.box(-0.62, 0, -0.62, 0.62, 0.014, 0.62); f.col('#4a3a2a'); f.box(-0.48, 0, -0.48, 0.48, 0.02, 0.48);
-      if (k === 0) treeRound(f, 6.8, 1, 3); else if (k === 1) treeColumn(f, 8, 0.95, 5); else treePine(f, 7.6, 0.9);
-      return f.build().geo;
-    });
-    const groups = [[], [], []];
-    for (const t of this.world.trees) { if (this.nearSignal(t[0], t[1], 2.8)) continue; groups[TREE_KIND[t[2]] ?? 0].push(t); this.occ.push([t[0], t[1], 0.8]); }
-    this.treeMeshes = groups.map((list, k) => {
-      if (!list.length) return null;
-      const im = new THREE.InstancedMesh(geos[k], this.furnMat, list.length);
-      list.forEach((t, n) => {
-        setInst(im, n, t[0], GROUND_Y, t[1], hsh(Math.round(t[0] * 10), Math.round(t[1] * 10)) * 6.28, t[3]);
-        im.setColorAt(n, _c.set(LEAF[t[2]] || LEAF[0]).multiplyScalar(0.9 + 0.2 * hsh(n, 7)));
-      });
-      im.castShadow = true; im.receiveShadow = true;
-      im.computeBoundingSphere();
-      return this.add(im);
-    });
+    this.plants = new Plantings(this.group);
+    this.treeMeshes = this.plants.meshes;
+    for (const [x, z, variant, scale] of this.street.trees) {
+      const kind = streetKind[variant] || 'plane';
+      const yaw = hsh(Math.round(x * 10), Math.round(z * 10)) * 6.28;
+      this.plants.add(kind, x, GROUND_Y, z, yaw, variant === 4 ? null : LEAF[variant], scale);
+      this.occ.push([x, z, 0.8]);
+    }
   }
 
   // ---------------------------------------------------------------- street lights + night light map
   buildLamps() {
-    const g = this.g, spots = [];
-    if (g.empty) { this.lamps = spots; return; }   // (the roads' own lamps light the island: render/island-roads.js)
-    const tryAt = (list) => { for (const [x, z, face, hx, hz] of list) if (this.free(x, z, 1.6)) { this.occ.push([x, z, 1.0]); spots.push({ x, z, face, hx, hz }); return true; } return false; };
-    for (let j = 0; j < g.nz; j++) for (let i = 0; i < g.nx; i++) {
-      const r = blockRect(g, i, j), inset = 0.55;
-      const sides = [
-        { face: 0, L: r.x1 - r.x0, at: t => [r.x0 + t, r.z1 - inset], d: [0, 1] },
-        { face: 2, L: r.x1 - r.x0, at: t => [r.x1 - t, r.z0 + inset], d: [0, -1] },
-        { face: 1, L: r.z1 - r.z0, at: t => [r.x1 - inset, r.z0 + t], d: [1, 0] },
-        { face: 3, L: r.z1 - r.z0, at: t => [r.x0 + inset, r.z1 - t], d: [-1, 0] },
-      ];
-      for (const s of sides) {
-        const n = Math.max(2, Math.round((s.L - 16) / 17) + 1);
-        for (let k = 0; k < n; k++) {
-          const t0 = 8 + (s.L - 16) * k / (n - 1);
-          const cands = [0, 1.8, -1.8, 3.4, -3.4, 5, -5].map(o => {
-            const t = Math.min(s.L - 7.5, Math.max(7.5, t0 + o)), [x, z] = s.at(t);
-            return [x, z, s.face, x + s.d[0] * 1.8, z + s.d[1] * 1.8];
-          });
-          tryAt(cands);
-        }
-      }
-    }
+    if (this.g.empty) { this.lamps = []; return; }  // island roads supply their own lights
+    const spots = this.street.spots;
+    for(const p of spots)this.occ.push([p.x,p.z,1]);
     const f = new FB();
     f.col('#3a3e44'); f.cyl(0, 0, 0.13, 0, 0.35, 8, 0.1); f.cyl(0, 0, 0.075, 0.35, 6.7, 8, 0.055);
     f.rod([0, 6.4, 0], [0, 6.75, 0.9], 0.045, 6); f.rod([0, 6.75, 0.9], [0, 6.72, 1.75], 0.04, 6);
@@ -339,6 +308,7 @@ export class City {
     spots.forEach((s, k) => { setInst(im, k, s.x, GROUND_Y, s.z, [0, Math.PI / 2, Math.PI, -Math.PI / 2][s.face]); im.setColorAt(k, _c.setRGB(1, 1, 1)); });
     im.castShadow = true; im.userData.smallCaster = true; im.computeBoundingSphere();
     this.add(im);
+    this.lampMesh = im;
     this.lamps = spots;
     this.bakeLightMap(spots);
   }
@@ -367,20 +337,8 @@ export class City {
 
   // ---------------------------------------------------------------- props: bins, hydrants, benches
   buildProps() {
-    const g = this.g, bins = [], hyd = [], benches = [];
-    for (let j = 0; j < g.nz; j++) for (let i = 0; i < g.nx; i++) {
-      const r = blockRect(g, i, j), h = hsh(i * 31 + 7, j * 17 + 3);
-      const cand = [
-        [[r.x0 + 6.6, r.z0 + 0.6], [r.x1 - 0.6, r.z0 + 6.6], [r.x1 - 6.6, r.z1 - 0.6], [r.x0 + 0.6, r.z1 - 6.6]],
-      ][0];
-      cand.forEach((p, k) => { if ((h * 7 + k) % 2 < 1.2 && this.free(p[0], p[1], 0.9)) { bins.push([p[0], p[1], k]); this.occ.push([p[0], p[1], 0.5]); } });
-      for (const [x, z] of [[(r.x0 + r.x1) / 2 + (h - 0.5) * 12, r.z1 - 0.5], [r.x0 + 0.5, (r.z0 + r.z1) / 2 + 6]]) {
-        for (const o of [0, 2.5, -2.5, 4.5, -4.5]) {
-          const px = z === r.z1 - 0.5 ? x + o : x, pz = z === r.z1 - 0.5 ? z : z + o;
-          if (this.free(px, pz, 1.1)) { hyd.push([px, pz]); this.occ.push([px, pz, 0.5]); break; }
-        }
-      }
-    }
+    const { bins, hyd } = this.street;
+    for(const list of [bins,hyd]) for(const p of list)this.occ.push([p[0],p[1],.5]);
     const fb = new FB();
     fb.col('#2f4f3a'); fb.lathe(0, 0, [[0.2, 0], [0.24, 0.9], [0.26, 0.92], [0.26, 0.97], [0, 0.97]], 10);
     fb.col('#1c1e21'); fb.cyl(0, 0, 0.18, 0.97, 1.0, 10);
@@ -390,11 +348,12 @@ export class City {
     for (const [geo, list] of [[fb.build().geo, bins], [fh.build().geo, hyd]]) {
       if (!list.length) continue;
       const im = new THREE.InstancedMesh(geo, this.furnMat, list.length);
+      if (list === bins) this.binMesh = im; else this.hydrantMesh = im;
       list.forEach((p, k) => { setInst(im, k, p[0], GROUND_Y, p[1], hsh(k, 3) * 6.28); im.setColorAt(k, _c.setRGB(1, 1, 1)); });
       im.castShadow = true; im.userData.smallCaster = true; im.computeBoundingSphere();
       this.add(im);
     }
-    void benches;
+
   }
 
   // ---------------------------------------------------------------- walkways from building doors to the sidewalk

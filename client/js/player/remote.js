@@ -1,4 +1,5 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+import { onRoof } from '/shared/constants.js';
 // Other players (PLAN WP1.10, DECISIONS C62, C118): the server streams the players in this page's area of interest
 // (binary frame type 2, shared/playerproto.js); each is drawn with Next's body and its own look, interpolated 120 ms
 // behind the stream so movement stays smooth at 10 (near) or 2 (farther) updates a second. A player whose person is
@@ -7,6 +8,7 @@
 // from here while its person is observing, and by player.js while they play.
 import { S, bus } from '../core/state.js';
 import { decodePlayers, PF_OBSERVING, PF_USING, PF_DRIVING, PF_YOU, PF_OUT } from '/shared/playerproto.js';
+import { bubbleClip } from '../render/charClips.js';
 import { CLIP, CLIP_DUR, CLIP_STRIDE } from '../render/anim.js';
 import { PLAYER_APP } from '../render/agents.js';
 import { angDiff } from '../core/util.js';
@@ -102,7 +104,9 @@ export class Remote {
       r.lx = s.x; r.lz = s.z;
       // the animation: the sender's clip, the gait phase locked to the distance walked
       let clip = s.clip < CLIP_DUR.length ? s.clip : CLIP.idle;
+      const sv = (s.flags & PF_USING) ? servedNow(r.pid) : null;
       if (s.flags & PF_OBSERVING) clip = CLIP.idle;
+      else if (!sv && this.says.size) clip = bubbleClip(clip, this.says.get(r.pid), now);
       const st = CLIP_STRIDE[clip];
       let ph = st > 0 ? r.dist / st : now / Math.max(0.3, CLIP_DUR[clip] || 1);
       ph -= Math.floor(ph);
@@ -113,16 +117,17 @@ export class Remote {
       X.x = s.x; X.y = s.y - lift - (1 - fade) * 0.9; X.z = s.z;   // fading out: it sinks away
       X.yaw = Number.isFinite(X.yaw) ? X.yaw + angDiff(X.yaw, s.yaw) * Math.min(1, dt * 14) : s.yaw;
       X.clip = clip; X.ph = ph; X.pclip = r.pclip; X.pph = r.pph; X.w = Math.max(0, 1 - (now - r.fadeT) / 0.22);
-      X.flags = s.ctx >= 0 ? 4 : 0;
+      X.flags = s.ctx >= 0 && !onRoof(s.ctx) ? 4 : 0;
       // (their meal at their seat: the plate in front of them — its course now —, eaten as their own page shows it)
-      const sv = (s.flags & PF_USING) ? servedNow(r.pid) : null;
       X.food = sv ? sv.item : 0; X.food2 = sv ? sv.side : 0;
       X.raw = sv && isEating(clip) ? CLIP.sit_eat : clip; X.item = sv && isEating(clip) ? sv.item : 0;
+      // Preserve the actual use signal before any local speech/meal animation replaces the clip.
+      r.useClip = !r.gone && (s.flags & PF_USING) && !(s.flags & (PF_OBSERVING | PF_DRIVING)) ? s.clip : -1;
       r.observing = (s.flags & PF_OBSERVING) !== 0; r.ctx = s.ctx; r.fade = fade;
       // who is visible: outside always; inside only on the floor this page looks at. Driving: drawn at the wheel of their
       // car instead (render/car-occupants.js, by this same state), their tag over them there
       r.driving = !own && (s.flags & PF_DRIVING) !== 0;
-      const vis = !own && !(s.flags & PF_DRIVING) && (s.ctx < 0 || (fb === s.ctx >> 6 && ff === (s.ctx & 63)));
+      const vis = !own && !(s.flags & PF_DRIVING) && (s.ctx < 0 || (onRoof(s.ctx) && (s.ctx >> 6) !== fb) || (fb === s.ctx >> 6 && ff === (s.ctx & 63)));
       const seat = r.driving ? this.app.carOccupants?.placed.get('p' + r.pid) : null;
       if (seat) { X.x = seat.x; X.y = seat.y; X.z = seat.z; }
       // (aboard a boat — at its helm, or one of its crew —: where they stand on its deck as this page draws the boat now, so

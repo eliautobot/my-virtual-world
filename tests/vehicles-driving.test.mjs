@@ -5,7 +5,7 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import {vehicleExitCandidates} from '../shared/driving-classic/vehicle-exit-geometry.mjs';
 import {vehicleChaseCamera,chasePitch,CHASE_VIEW} from '../shared/vehicle-camera.js';
 import crypto from 'node:crypto';
-import {trafficDensity} from '../shared/vehicle-traffic.js';
+import {trafficDensity,VehicleTraffic} from '../shared/vehicle-traffic.js';
 import * as THREE from 'three';
 import {makeVehicleDraw,interpolateVehicle,groundVehicleWheel,OwnCarDelay,smoothJumps} from '../shared/vehicle-presentation.js';
 import {VehicleSkidMarks} from '../shared/driving-classic/vehicle-skid-marks.mjs';
@@ -26,6 +26,58 @@ test('authenticated single-seat enter is confirmed before driver poses, and repl
  f.manager.command(f.ws,{req:1,op:'enter',id:f.car.id});assert.equal(f.manager.dynamics.vehicles.size,1);
  const other={...f.ws,pid:2,P:{account:{id:2}}};f.players.byId.set(2,{...f.p,id:2,vehicleId:null});f.manager.command(other,{req:2,op:'enter',id:f.car.id});assert.equal(f.car.driver,1);assert.equal(f.messages.at(-1).m.ok,false);
 }finally{f.close();}});
+test('All five utility models leave their own bumper gap and chase uses the truck length',()=>{
+ const lanes=new VehicleTraffic({grid:{nx:3,nz:3,bw:74,bd:77,road:18}});
+ lanes.random=()=>.61; // SUV kind, one complete ID cycle
+ const sizes=Array.from({length:16},()=>lanes.car(lanes.lanes[0],0).len);
+ assert.deepEqual(sizes,[5.7,5.7,4.8,4.78,4.86,4.86,4.78,4.8,5.7,5.6829,5.6829,4.78,4.86,4.86,4.78,4.8]);
+ const car={x:0,y:0,z:0,yaw:0,k:2,id:1};
+ const view=vehicleChaseCamera(car,2.3,{buildings:[]});
+ assert.ok(Math.abs(view.dist-Math.hypot(8.2+2.85,2.65))<1e-6);
+});
+for (const [name,id,k,seats,wheelbase] of [['cybertruck',906,2,5,3.635],['z32',903,0,2,2.45]]) {
+  test(name+': saved model, real driving authority and exact passenger limit',async()=>{
+    const f=await make({arena:true,cars:[{id,k,x:0,y:0,z:0,yaw:0,col:0xb3202a,mode:2,v:0,s:0}]});
+    try {
+      const {manager:m,ws,rig,car}=f;
+      assert.equal(rig.kind,name);
+      assert.ok(Math.abs(rig.wheels[0].x-rig.wheels[2].x-wheelbase)<1e-6);
+      m.command(ws,{req:1,op:'enter',id});
+      assert.equal(car.driver,ws.pid);
+      assert.equal(m.seats.free(id),seats-1);
+      for(let n=1;n<seats;n++)assert.ok(m.seats.seat(id,{kind:'resident',id:n+100}));
+      assert.equal(m.seats.free(id),0);
+      assert.ok(!m.seats.seat(id,{kind:'resident',id:999}));
+      f.advance(120,{throttle:1});
+      assert.ok(car.v>4);
+      assert.equal(m.seats.of(id).length,seats-1);
+    } finally { f.close(); }
+  });
+}
+test('Summit: saved pickup drives on the same long wheelbase as the rendering, without resizing the Atlas',async()=>{
+ const f=await make({arena:true,cars:[{id:905,k:2,x:0,y:0,z:0,yaw:0,col:0xad2737,mode:2,v:0,s:0}]});
+ try{
+  const {manager:m,ws,car,rig}=f;
+  assert.equal(rig.halfLength,2.85);
+  assert.equal(rig.halfWidth,1.05);
+  assert.equal(rig.type,'suv');
+  assert.ok(m.rig({k:2,id:904}).halfLength<2.4);
+  assert.ok(m.rig({k:0,id:901}).halfLength<2.4);
+  assert.ok(Math.abs(m.kinematic.get(car.id).collider.halfExtents().x-2.85)<1e-6);
+  m.command(ws,{req:1,op:'enter',id:car.id});
+  const vehicle=m.body(car);
+  assert.equal(vehicle.radius,.46);
+  assert.deepEqual(vehicle.wheels.map(w=>[w.x,w.z]),[[1.94,.88],[1.94,-.88],[-1.684,.88],[-1.684,-.88]]);
+  f.advance(90,{brake:1});
+  assert.ok(car.wheels.every(w=>w.contact));
+  const yaw=car.yaw;
+  f.advance(120,{throttle:1,steer:.42});
+  assert.ok(car.v>2 && Math.abs(car.yaw-yaw)>.02);
+  f.advance(240,{brake:1});
+  m.command(ws,{req:2,op:'exit'});
+  assert.equal(car.driver,0);
+ }finally{f.close();}
+});
 test('the real classic Rapier controller accelerates, steers, brakes and reverses in an unobstructed test arena',async()=>{const f=await make({arena:true});try{
  f.manager.command(f.ws,{req:1,op:'enter',id:f.car.id});f.advance(90,{throttle:0,brake:1});const start={x:f.car.x,z:f.car.z};
  f.advance(180,{throttle:1,steer:0,brake:0});assert.ok(Math.abs(f.car.v)>2,`speed ${f.car.v}`);assert.ok(Math.hypot(f.car.x-start.x,f.car.z-start.z)>2);
@@ -294,4 +346,23 @@ test('the cars run on at what the old boost gave, with no button, and a burnout 
   const reverse = run({ controls: () => ({ throttle: -1, steer: 0, brake: 0, handbrake: false }), seconds: 8 });
   const reverseRef = run({ power: false, controls: () => ({ throttle: -1, steer: 0, brake: 0, handbrake: false }), seconds: 8 });
   assert.ok(Math.abs(reverse.at.at(-1) - reverseRef.at.at(-1)) < 0.05, 'reversing is the reference engine alone');
+});
+
+test('player rides in a shared seat, never owns the car, and exits independently or with the driver',async()=>{
+ const f=await make({arena:true}),{manager:M,ws,car,p,players}=f;
+ try{
+  M.command(ws,{req:1,op:'enter',id:car.id});f.advance(90,{brake:1});
+  const r={pid:2,P:{account:{id:2}},readyState:1,bufferedAmount:0,send(){}};
+  const other={...p,id:2,vehicleId:null,flags:0,z:car.z+f.rig.halfWidth+.5};players.byId.set(2,other);
+  const ok=()=>f.messages.findLast(x=>x.ws===r&&x.m.t==='drive_result').m.ok;
+  M.seats.seat(car.id,{kind:'resident',id:2});
+  M.command(r,{req:1,op:'ride',id:car.id});assert.ok(ok());assert.equal(other.vehicleId,car.id);
+  assert.deepEqual(M.seats.of(car.id).map(s=>[s.kind,s.seat]),[['resident',1],['player',2]]);
+  M.seats.sync([]);assert.equal(M.seats.of(car.id)[0].seat,2);
+  const seq=car.seq;M.controls(r,{seq:seq+1,throttle:1});M.physicsMode(r,{id:car.id,mode:'client'});assert.equal(car.seq,seq);assert.equal(car.physics,'server');
+  f.advance(120,{throttle:1});assert.equal(other.x,car.x);M.command(r,{req:2,op:'exit'});assert.equal(ok(),false);
+  f.advance(240,{brake:1});M.command(r,{req:3,op:'exit'});assert.ok(ok());assert.equal(other.vehicleId,null);assert.equal(car.owner,ws);
+  M.command(r,{req:4,op:'ride',id:car.id});assert.ok(ok());M.detach(r);const next={...r};M.attach(next);
+  assert.equal(M.riders.get(2).ws,next);M.command(ws,{req:2,op:'exit'});assert.equal(other.vehicleId,null);assert.equal(M.riders.size,0);assert.equal(M.seats.free(car.id),3);
+ }finally{f.close();}
 });

@@ -16,7 +16,8 @@ import { pointAt } from '/shared/roads.js';
 import { profileAt, DRAW_LIFT } from '/shared/island-roads.js';
 import { sectionOf, CURB_RISE } from '/shared/road-kit.js';
 import { RoadSignals } from './road-signals.js';
-import { FB, treeRound, treeColumn } from './furniture.js';
+import { Plantings } from './urban-plants.js';
+import { FB } from './furniture.js';
 import { makeFurnMat } from './mats.js';
 import { GU } from './scene.js';
 import { extraLampHeads, onLampHeadsChanged, offLampHeadsChanged } from './lamp-light.js';
@@ -91,7 +92,7 @@ export class IslandRoadsLayer {
     tex.colorSpace = THREE.NoColorSpace; tex.minFilter = THREE.LinearFilter; tex.magFilter = THREE.LinearFilter; tex.generateMipmaps = false; tex.unpackAlignment = 1; tex.needsUpdate = true;
     GU.uLightMap2.value = tex; GU.uLightRect2.value.set(x0, z0, W / s, H / s);
   }
-  dispose() { if (this.rebake) offLampHeadsChanged(this.rebake); this.signals?.dispose(); for (const m of [this.surface, this.markings, this.bridges, ...(this.extras || [])]) if (m) { m.geometry.dispose(); m.material.dispose?.(); } }
+  dispose() { this.plants?.dispose(); if (this.rebake) offLampHeadsChanged(this.rebake); this.signals?.dispose(); for (const m of [this.surface, this.markings, this.bridges, ...(this.extras || [])]) if (m) { m.geometry.dispose(); m.material.dispose?.(); } }
   /**
    * Street furniture (the design review 2026-10-03: the drawn roads should look and work like the city's): roads with
    * sidewalks get the city's street lamps every 30 m on alternate sides, their light pooling on the road at night, and
@@ -157,11 +158,11 @@ export class IslandRoadsLayer {
     this.rebake = () => this.bakeLamps(); onLampHeadsChanged(this.rebake);
     this.bakeLamps();   // (none: the map cleared)
     if (trees.length) {
-      // street trees in their pits, as in the city: round-headed and columnar, their leaves each a shade of their own
-      for (const [k, build] of [[0, f => treeRound(f, 6.8, 1, 3)], [1, f => treeColumn(f, 8, 0.95, 5)]]) {
-        const f = new FB(); f.col('#33363a'); f.box(-0.62, 0, -0.62, 0.62, 0.014, 0.62); f.col('#4a3a2a'); f.box(-0.48, 0, -0.48, 0.48, 0.02, 0.48); build(f);
-        const list = trees.filter(t => (t.k < 0.7 ? 0 : 1) === k).map(t => ({ ...t, yaw: t.k * 40 }));
-        inst(f.build().geo, list, t => 0.85 + t.k * 0.3, t => new THREE.Color(['#4f8a3c', '#3f7a35', '#5a9142', '#477f3a'][Math.floor(t.k * 4) % 4]).multiplyScalar(0.88 + t.k * 0.24));
+      this.plants = new Plantings(this.group);
+      const hues = ['#4f8a3c', '#3f7a35', '#5a9142', '#477f3a'];
+      for (const { x, y, z, k } of trees) {
+        const kind = k < 0.37 ? 'plane' : k < 0.7 ? 'linden' : 'column';
+        this.plants.add(kind, x, y, z, k * 40, hues[Math.floor(k * 4) % 4], 0.85 + k * 0.3);
       }
     }
     if (poles.length) {

@@ -724,6 +724,46 @@
     "car-stop-2"
    ]
   },
+  "impact-bark": {
+   "takes": [
+    "impact-bark"
+   ]
+  },
+  "impact-bin": {
+   "takes": [
+    "impact-bin"
+   ]
+  },
+  "impact-pole": {
+   "takes": [
+    "impact-pole"
+   ]
+  },
+  "impact-scrape": {
+   "takes": [
+    "impact-scrape"
+   ]
+  },
+  "impact-snap": {
+   "takes": [
+    "impact-snap"
+   ]
+  },
+  "impact-fall": {
+   "takes": [
+    "impact-fall"
+   ]
+  },
+  "impact-soft": {
+   "takes": [
+    "impact-soft"
+   ]
+  },
+  "impact-tap": {
+   "takes": [
+    "impact-tap"
+   ]
+  },
   "crash-light": {
    "takes": [
     "crash-light-1",
@@ -787,6 +827,24 @@
    "loop": true,
    "takes": [
     "tyre-grass"
+   ]
+  },
+  "tyre-brush": {
+   "loop": true,
+   "takes": [
+    "tyre-brush"
+   ]
+  },
+  "tyre-stalks": {
+   "loop": true,
+   "takes": [
+    "tyre-stalks"
+   ]
+  },
+  "tyre-spray": {
+   "loop": true,
+   "takes": [
+    "tyre-spray"
    ]
   },
   "skid": {

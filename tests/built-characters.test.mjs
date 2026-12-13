@@ -8,6 +8,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
+import { brotliDecompressSync, gunzipSync } from 'node:zlib';
+import { partLevels } from '../tools/chars/mesh-detail.mjs';
 import path from 'node:path';
 import { isCustomChar, isCharacter, femaleLook, sanitizeAppearance, appToArr, arrToAppFull, CHARACTERS } from '../shared/appearance.js';
 import { encodeKit, decodeKit } from '../shared/char-kit.js';
@@ -94,6 +96,21 @@ test('baked: every clip a ready-made character has, its grips, head and seats, w
     assert.deepEqual(Object.keys(man.seated).sort(), Object.keys(venue.seated[man.custom.ref]).sort(), 'seat data for every seated clip its reference has');
     assert.deepEqual(Object.keys(man.grips).sort(), Object.keys(extra.grips[man.custom.ref]).sort(), 'a grip wherever its reference holds something');
     assert.equal(man.lods.length, 3);
+    assert.equal(man.close.file, a.id + '.close-v1.bin');
+    const file = path.join(out, man.close.file), raw = fs.readFileSync(file);
+    assert.equal(raw.length, man.close.bytes);
+    assert.deepEqual(brotliDecompressSync(fs.readFileSync(file + '.br')), raw);
+    assert.deepEqual(gunzipSync(fs.readFileSync(file + '.gz')), raw);
+    const size = raw.readUInt32LE(), start = 4 + Math.ceil(size / 4) * 4;
+    const { v, id, level } = JSON.parse(raw.toString('utf8', 4, 4 + size));
+    assert.equal(v, 1); assert.equal(id, a.id);
+    assert.ok(level.verts >= man.lods[0].verts && level.tris > 0);
+    for (const k of ['pos', 'nrm', 'uv', 'j', 'w', 'col', 'mask', 'idx', 'limb', 'info', 'cov']) {
+      const e = level[k];
+      assert.ok(e.off >= 0 && e.len > 0 && start + e.off + e.len <= raw.length, k);
+    }
+    const source = JSON.parse(fs.readFileSync(path.join(ROOT, 'client/assets/crowd/female.json')));
+    assert.equal(man.close.error, source.made.bake?.close ?? 0.000283);
     man.lods.forEach((L, i) => assert.ok(L.verts <= [24500, 6400, 2400][i] && L.tris <= [44000, 9200, 2700][i], `level ${i}: ${L.verts} v / ${L.tris} t`));
     // asked again later: there already, not baked again
     const again = await chars.bake(buf);
@@ -119,7 +136,12 @@ test('over the API: baked for a signed-in player, refused to the signed-out, ser
     assert.equal((await owner.get('/api/characters/preset?id=c_ffffffffffffffff')).status, 404);
     const man = await fetch(`${s.url}/assets/chars/custom/${j.id}.json`);
     assert.equal(man.status, 200); assert.match(man.headers.get('cache-control') || '', /immutable/);
-    assert.equal((await man.json()).kind, j.id);
+    const m = await man.json();
+    assert.equal(m.kind, j.id);
+    const detail = await fetch(s.url + '/assets/chars/custom/' + m.close.file, { headers: { 'accept-encoding': 'br' } });
+    assert.equal(detail.status, 200); assert.equal(detail.headers.get('content-encoding'), 'br');
+    assert.match(detail.headers.get('cache-control') || '', /immutable/);
+    assert.equal((await detail.arrayBuffer()).byteLength, m.close.bytes);
     const bin = await fetch(`${s.url}/assets/chars/custom/${j.id}.bin`, { headers: { 'accept-encoding': 'br' } });
     assert.equal(bin.status, 200); assert.equal(bin.headers.get('content-encoding'), 'br');
     assert.equal((await fetch(`${s.url}/assets/chars/custom/..%2f..%2fsettings.json`)).status >= 400, true, 'nothing outside its folder');
@@ -129,4 +151,26 @@ test('over the API: baked for a signed-in player, refused to the signed-out, ser
     const yes = await owner.post('/api/edit', { ops: [{ op: 'person.set', i: 0, app: { char: j.id, body: 0 } }], who: 'web' });
     assert.ok(yes.status === 200 && yes.json?.ok !== false, `a baked one is worn (${yes.status} ${yes.text?.slice(0, 120)})`);
   } finally { await s.stop(); }
+});
+
+test('the highest detail preserves the original front layers of each eye, independent of the face simplification', async () => {
+  // Dense, coplanar patches: the ordinary reducer could reduce each to two triangles.
+  const points = [], tags = [], index = [];
+  for (const tag of [0, 6, 7]) {
+    const base = points.length / 3;
+    for (let y = 0; y <= 32; y++) for (let x = 0; x <= 32; x++) {
+      points.push(tag * .06 + x * .001, y * .001, 0); tags.push(tag);
+      const a = base + y * 33 + x;
+      if (x < 32 && y < 32) index.push(a, a + 1, a + 33, a + 33, a + 1, a + 34);
+    }
+  }
+  const n = tags.length;
+  const { L, CL } = await partLevels({ n, pos: Float32Array.from(points), idx: Uint32Array.from(index),
+    face: Uint8Array.from(tags), col: new Uint8Array(n * 4), nrm: new Float32Array(n * 3) }, 'head', { close: .000283 });
+  for (const tag of [6, 7]) {
+    const count = ix => ix.filter(v => tags[v] === tag).length;
+    assert.equal(count(CL), count(index));
+    assert.ok(count(L[0]) > 0 && count(L[1]) === count(L[0]) && count(L[0]) < count(CL));
+    assert.equal(count(L[2]), 0);
+  }
 });

@@ -135,11 +135,29 @@ export function buildCountryside(island, x0, z0, S, hAt, blocked0 = null) {
   // a quick reject: no farm cluster anywhere near this tile
   const dCity = island.cityDist(x0 + S / 2, z0 + S / 2);
   if (dCity < 520 - S || dCity > 2000 + S) return null;
-  // tall things (crops, hedges, walls, fences, bales) stand within the full reach; small ones (cabbages, sunflower heads,
-  // tulips) within half of it (render/countryside.js)
-  const Mt = new Mesh(x0, z0, hAt), Ms = new Mesh(x0, z0, hAt), trees = [];
+  // Small row crops travel as instance roots instead of per-tile solid meshes.
+  const Mt = new Mesh(x0, z0, hAt), trees = [];
   let M = Mt;
-  const blocked = blocked0 || blockedGrid(island, hAt);
+  const exclude = blocked0 || blockedGrid(island, hAt);
+  // The field descriptor stays stable, but cut rows where strokes have made the soil unsuited.
+  const editedOut = (x, z) => {
+    if (!island.edits?.at(x, z)) return false;
+    if (island.edits.cover(x, z) === 'plant') return true;
+    const h = hAt(x, z), dx = hAt(x+2, z)-h, dz = hAt(x, z+2)-h;
+    return dx*dx + dz*dz > 1.41 || h < island.p.seaLevel + 1;
+  };
+  const blocked = (x, z) => exclude(x, z) || editedOut(x, z);
+  const plants = { maize: [], sunflower: [], ears: [], grass: [], cabbage: [], tulip: [], lavender: [], bush: [] };
+  const stalk = (kind, x, z, angle, scale, color) => {
+    const y = hAt(x, z);
+    plants[kind].push(x, y, z, angle, scale, ...color);
+    // Low volunteer grass at the foot of a few broadleaf crops. Tie it to
+    // existing, unblocked roots so it disappears with them on a brush edit.
+    if (kind === 'sunflower' || kind === 'maize') {
+      const weed = hashf(x * 32, z * 32, 712);
+      if (weed < 0.46) plants.grass.push(x, y, z, weed * 13, scale * (0.48 + weed), 0.14, 0.22, 0.036);
+    }
+  };
   const inTile = (x, z) => x >= x0 && x < x0 + S && z >= z0 && z < z0 + S;
   /**
    * How far (m, up to 3) a point is from ground the crops keep off (blockedGrid's rules, measured exactly): a standing
@@ -147,9 +165,10 @@ export function buildCountryside(island, x0, z0, S, hAt, blocked0 = null) {
    */
   const IP = island.p, roadsI = island.roads;
   const clear = (x, z) => {
+    if (editedOut(x, z)) return -1;
     // no blocked 3 m cell within two cells: at least 2.5 m clear (everything kept off is wider than a cell's diagonal)
     let near = false;
-    for (let di = -2; di <= 2 && !near; di++) for (let dj = -2; dj <= 2; dj++) if (blocked(x + di * 3, z + dj * 3)) { near = true; break; }
+    for (let di = -2; di <= 2 && !near; di++) for (let dj = -2; dj <= 2; dj++) if (exclude(x + di * 3, z + dj * 3)) { near = true; break; }
     if (!near) return 3;
     let c = Math.min(3, island.cityDist(x, z) - IP.plainMargin);
     if (roadsI) { const nr = roadsI.net.nearest(x, z, 18); if (nr) c = Math.min(c, nr.dist - roadsI.half.get(nr.id) - 3.5); }
@@ -215,6 +234,17 @@ export function buildCountryside(island, x0, z0, S, hAt, blocked0 = null) {
     if (kind === 0) {
       // hedgerow: lumpy and rounded, some stretches in flower; a tree in it every few dozen metres
       const blossom = hashf(seed, 3, 980) < 0.3;
+      // Break up the smooth swept hedge with the same branching foliage used in woodland.
+      // Use half-open segments and the gate test so both sides of a tile agree.
+      const count = Math.ceil(L/1.78);
+      for (let s = 0; s < count; s++) {
+        const t = (s+0.5)/count, j = hashf(s,seed,973);
+        if (!okG(t) || (gate >= 0 && Math.abs(t*L - gate) < 3.2)) continue;
+        const [x,z] = fromFarm(u0 + (u1-u0)*t, v0 + (v1-v0)*t);
+        if (!inTile(x,z) || blocked(x,z)) continue;
+        const h = 1.82 + 0.74*n1(t*L/3.2,seed) + 0.34*j;
+        stalk('bush', x, z, 6.283*j, h, [0.7+j*0.18,0.76+j*0.24,0.75]);
+      }
       line(u0, v0, u1, v1, 1.25, (i, p) => {
         const s = p.t, lump = n1(s / 3.2, seed), lump2 = n1(s / 1.3, seed + 7), H = 1.9 + 1.0 * lump + 0.3 * lump2, W = 1.15 + 0.35 * n1(s / 4.1, seed + 3);
         // each side bulges on its own (bushes of different sizes), so the outline is never smooth
@@ -292,10 +322,20 @@ export function buildCountryside(island, x0, z0, S, hAt, blocked0 = null) {
     };
     if (crop === CROP.corn) {
       const c0 = mixc(COL.corn, COL.cornTop, ripe * 0.6);
-      rows(1.5, 0.75, (a0, b0, a1, b1, across, k) => line(a0, b0, a1, b1, 1.2, (i, p) => {
+      rows(1.5, 0.75, (a0, b0, a1, b1, across, k) => {
+        const count = Math.floor(Math.hypot(a1-a0, b1-b0) / 0.82);
+        for (let i = 0; i < count; i++) {
+          const t = (i+0.42+0.16*hashf(i, k+seed, 731))/count;
+          const [x, z] = fromFarm(a0+(a1-a0)*t, b0+(b1-b0)*t);
+          if (!inTile(x, z) || blocked(x, z)) continue;
+          const j = hashf(i, k+seed, 732);
+          stalk('maize', x, z, j*6.283, (0.89+j*0.18)*taper({x, z}), [0.92+j*0.25, 1, 0.88]);
+        }
+        line(a0, b0, a1, b1, 1.2, (i, p) => {
         const j = hashf(i, k + seed, 985), f = taper(p), H = (2.05 + 0.45 * n1(p.t / 1.7, seed + k) + (j - 0.5) * 0.3) * f, W = (0.42 + (j - 0.5) * 0.14) * (0.4 + 0.6 * f);
         return [[-0.3, 0, -1, 0.2, COL.cornBase, 0], [-W - 0.04, 1.0 * f, -0.9, 0.45, c0, 0.35], [0, H, 0, 1, mixc(COL.cornTop, COL.tassel, 0.55), 1], [W + 0.04, 1.0 * f, 0.9, 0.45, c0, 0.35], [0.3, 0, 1, 0.2, COL.cornBase, 0]];
-      }, CK.corn));
+        }, CK.corn);
+      });
     } else if (crop === CROP.sunflower) {
       rows(1.2, 0.6, (a0, b0, a1, b1, across, k) => {
         line(a0, b0, a1, b1, 1.2, (i, p) => {
@@ -303,12 +343,16 @@ export function buildCountryside(island, x0, z0, S, hAt, blocked0 = null) {
           return [[-0.28, 0, -1, 0.2, COL.cornBase, 0], [-0.46, 0.85 * f, -0.9, 0.4, COL.sunLeaf, 0.3], [0, H, 0, 1, shade(COL.sunLeaf, 1.15), 0.7], [0.46, 0.85 * f, 0.9, 0.4, COL.sunLeaf, 0.3], [0.28, 0, 1, 0.2, COL.cornBase, 0]];
         }, CK.leaf);
         // the heads, all turned to the morning sun (east, a little south)
-        const L = Math.hypot(a1 - a0, b1 - b0), n = Math.floor(L / 1.1);
+        const L = Math.hypot(a1 - a0, b1 - b0), n = Math.floor(L / 0.92);
         for (let s = 0; s < n; s++) {
-          const f = (s + 0.5) / n, [x, z] = fromFarm(a0 + (a1 - a0) * f, b0 + (b1 - b0) * f);
+          const f = (s + 0.35 + hashf(s, k + seed, 983)*0.3) / n;
+          const side = (hashf(s, k + seed, 984) - 0.5) * 0.29;
+          const [x, z] = fromFarm(a0 + (a1 - a0) * f + (along ? 0 : side), b0 + (b1 - b0) * f + (along ? side : 0));
           if (!inTile(x, z) || blocked(x, z)) continue;
-          const tf = taper({ x, z }); if (tf < 0.6) continue;   // (none on the dwindling end of a row)
-          head(x, z, (1.75 + 0.3 * hashf(s, k + seed, 986)) * tf, 0.3 + 0.06 * hashf(s, k + seed, 987));
+          const tf = taper({ x, z }); if (tf < 0.6) continue;
+          const yaw = -0.32 + (hashf(s, k + seed, 987) - 0.5) * 1.16;
+          const size = (0.83 + 0.34 * hashf(s, k + seed, 986)) * tf;
+          stalk('sunflower', x, z, yaw, size, [0.81 + 0.32 * hashf(s, k + seed, 985), 0.92, 0.78]);
         }
       });
     } else if (crop === CROP.wheat || crop === CROP.barley) {
@@ -323,26 +367,25 @@ export function buildCountryside(island, x0, z0, S, hAt, blocked0 = null) {
           if (a1 - a0 >= 0.4) canopy(R, along, a0, a1, L0, L1, H, top, seed);
         }
       }
-    } else if (crop === CROP.veg) {
-      // cabbages, a head every 75 cm along rows 90 cm apart
-      rows(0.9, 0.45, (a0, b0, a1, b1, across, k) => {
-        const L = Math.hypot(a1 - a0, b1 - b0), n = Math.floor(L / 0.9);
+    } else if (crop === CROP.veg || crop === CROP.tulip || crop === CROP.lavender) {
+      const veg = crop === CROP.veg, flowers = crop === CROP.tulip;
+      const period = veg ? 0.9 : flowers ? 0.7 : 1.6;
+      const kind = veg ? 'cabbage' : flowers ? 'tulip' : 'lavender';
+      rows(period, period/2, (a0, b0, a1, b1, across, k) => {
+        const L = Math.hypot(a1 - a0, b1 - b0), n = Math.floor(L / (veg ? 0.9 : flowers ? 0.87 : 0.58));
+        const [x0,z0] = fromFarm(a0,b0), [x1,z1] = fromFarm(a1,b1);
+        const yaw = Math.atan2(z1-z0, x1-x0);
         for (let s = 0; s < n; s++) {
-          const f = (s + 0.5) / n, [x, z] = fromFarm(a0 + (a1 - a0) * f, b0 + (b1 - b0) * f);
-          if (!inTile(x, z) || blocked(x, z)) continue;
-          dome(x, z, 0.24 + 0.06 * hashf(s, k + seed, 988), 0.3, mixc(COL.cabbage, COL.cabbageIn, 0.3 * hashf(s, k, 989)), COL.cabbageIn, CK.veg);
+          const j = hashf(s, k + seed, 988), f = (s + 0.42 + j*0.16) / n;
+          const u = a0 + (a1-a0)*f, v = b0 + (b1-b0)*f, [x,z] = fromFarm(u,v);
+          if (!inTile(x,z) || blocked(x,z)) continue;
+          const r = hashf(s, k + seed, 989);
+          const band = Math.floor((along ? u - R.u0 : v - R.v0) / 3.5);
+          const tint = veg ? [0.78 + 0.42*r, 0.79 + 0.28*r, 0.88] :
+            flowers ? TULIPS[Math.floor(hashf(band, fx, 4280)*5)].map(v => v*v) : [0.20+0.12*j, 0.058+0.046*r, 0.48+0.12*r];
+          stalk(kind, x, z, flowers ? -yaw + (r - 0.5)*0.39 : r * 6.283, 0.84 + 0.29*j, tint);
         }
       });
-    } else if (crop === CROP.lavender) {
-      rows(1.6, 0.8, (a0, b0, a1, b1, across, k) => line(a0, b0, a1, b1, 0.5, (i, p) => {
-        const b = Math.abs(Math.sin(p.t * Math.PI / 1.0)), H = 0.32 + 0.38 * Math.sqrt(b), W = 0.3 + 0.22 * Math.sqrt(b);
-        return [[-0.3, 0, -1, 0.3, COL.lavBase, 0], [-W, H * 0.55, -0.9, 0.5, mixc(COL.lavBase, COL.lav, 0.5), 0.2], [0, H, 0, 1, COL.lav, 0.5], [W, H * 0.55, 0.9, 0.5, mixc(COL.lavBase, COL.lav, 0.5), 0.2], [0.3, 0, 1, 0.3, COL.lavBase, 0]];
-      }, CK.lavender));
-    } else if (crop === CROP.tulip) {
-      rows(0.7, 0.35, (a0, b0, a1, b1, across, k) => line(a0, b0, a1, b1, 1.0, (i, p) => {
-        const alongC = (along ? a0 : b0) - (along ? R.u0 : R.v0) + p.t, band = Math.floor(alongC / 3.5), tc = TULIPS[Math.min(4, Math.floor(hashf(band, fx, 4280) * 5))];
-        return [[-0.22, 0, -1, 0.3, COL.tulipLeaf, 0], [0, 0.42, 0, 1, tc, 0.6], [0.22, 0, 1, 0.3, COL.tulipLeaf, 0]];
-      }, CK.tulip, null, Ms));
     } else if (crop === CROP.hay && ripe >= 0.5) {
       // raked into windrows (the ground shader's lines)
       rows(10, 2.5, (a0, b0, a1, b1) => line(a0, b0, a1, b1, 1.2, (i, p) => {
@@ -376,6 +419,14 @@ export function buildCountryside(island, x0, z0, S, hAt, blocked0 = null) {
    * the field's edge) a wall of stalks with ears along its top. Cells are this tile's when their middles are.
    */
   function canopy(R, along, a0, a1, l0, l1, H, top, seed) {
+    // A sparse crown of seed heads for the near view. Sample in field space so wheel tracks stay open.
+    for (let a = a0+0.42; a < a1-0.35; a += 1.04) for (let l = l0+0.36; l < l1-0.35; l += 1.16) {
+      const j = hashf(a*20, l*20, seed), k = hashf(a*20, l*20, seed+20);
+      const ac = a+0.53*(j-0.5), da = l+0.54*(k-0.5);
+      const [x, z] = along ? fromFarm(R.u0+da, R.v0+ac) : fromFarm(R.u0+ac, R.v0+da);
+      if (!inTile(x, z) || blocked(x, z)) continue;
+      stalk('ears', x, z, k*6.283, (H+0.06+j*0.09)*taper({x, z}), top.map(v => v*v));
+    }
     // the crop's height above the ground at a point: full, or thinning into the ground near what it keeps off
     const htAt = (x, z) => { const cov = sstep(-0.6, 2.2, clear(x, z)); return cov > 0.999 ? H + 0.06 * n1(x * 0.21 + z * 0.13, seed) : H * cov - 0.35 * (1 - cov); };
     const nA = Math.max(1, Math.ceil((a1 - a0) / 2.5)), nL = Math.max(1, Math.ceil((l1 - l0) / 3));
@@ -458,41 +509,6 @@ export function buildCountryside(island, x0, z0, S, hAt, blocked0 = null) {
   }
 
   // ---------------------------------------------------------------- pieces
-  // a low dome (a cabbage): a ring of leaves round a paler heart
-  function dome(x, z, r, h, c, cIn, kind) {
-    const M = Ms, g = hAt(x, z), N = 5, ring0 = [], ring1 = [];
-    for (let k = 0; k < N; k++) {
-      const a = k / N * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a), rr = r * (0.92 + 0.16 * ((k * 37) % 5) / 5);
-      ring0.push(M.v(x + ca * rr * 1.15, z + sa * rr * 1.15, 0.02, ca, 0.3, sa, shade(c, 0.75), kind, 0, g));
-      ring1.push(M.v(x + ca * rr, z + sa * rr, h * 0.55, ca, 0.7, sa, c, kind, 0.2, g));
-    }
-    const top = M.v(x, z, h, 0, 1, 0, cIn, kind, 0.3, g);
-    for (let k = 0; k < N; k++) { const k1 = (k + 1) % N; M.quad(ring0[k], ring0[k1], ring1[k1], ring1[k]); M.tri(ring1[k], ring1[k1], top); }
-  }
-  // a sunflower head on its stalk top: petals round a dark disc, facing east-south-east and a little up
-  function head(x, z, y, r) {
-    const M = Ms, g = hAt(x, z), fx = 0.85, fz = 0.3, fy = 0.45, l = Math.hypot(fx, fy, fz), nx = fx / l, ny = fy / l, nz = fz / l;
-    // two axes in the head's plane
-    let ux = -nz, uz = nx; const ul = Math.hypot(ux, uz); ux /= ul; uz /= ul;
-    const vx = ny * uz, vy = nz * ux - nx * uz, vz = -ny * ux;
-    const cx = x, cz = z, N = 7, inner = [], outer = [], back = [];
-    for (let k = 0; k < N; k++) {
-      const a = k / N * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a);
-      const ix = (ux * ca + vx * sa) * r * 0.55, iy = vy * sa * r * 0.55, iz = (uz * ca + vz * sa) * r * 0.55;
-      const ox = (ux * ca + vx * sa) * r * 1.25, oy = vy * sa * r * 1.25, oz = (uz * ca + vz * sa) * r * 1.25;
-      inner.push(M.v(cx + ix, cz + iz, y + iy, nx, ny, nz, COL.disc, CK.head, 0.6, g));
-      outer.push(M.v(cx + ox, cz + oz, y + oy, nx, ny + 0.2, nz, COL.petal, CK.head, 0.7, g));
-      back.push(M.v(cx + ix - nx * 0.12, cz + iz - nz * 0.12, y + iy - ny * 0.12, -nx, -ny, -nz, COL.sunLeaf, CK.leaf, 0.6, g));
-    }
-    const c = M.v(cx + nx * 0.04, cz + nz * 0.04, y + ny * 0.04, nx, ny, nz, shade(COL.disc, 0.8), CK.head, 0.6, g);
-    const b = M.v(cx - nx * 0.2, cz - nz * 0.2, y - ny * 0.2, -nx, -ny, -nz, COL.sunLeaf, CK.leaf, 0.6, g);
-    for (let k = 0; k < N; k++) {
-      const k1 = (k + 1) % N;
-      M.tri(c, inner[k], inner[k1]);
-      M.tri(inner[k], outer[k], inner[k1]);   // a pointed petal
-      M.tri(b, back[k1], back[k]);
-    }
-  }
   // a round bale lying on its side: straw rolled in a spiral (the rings on its flat ends, the straw running round its
   // curve), its edges rounded; or wrapped in plastic film, wound on in overlapping bands. Texture coordinates: along
   // the axis and round the curve on its side, across the face on its ends.
@@ -535,9 +551,9 @@ export function buildCountryside(island, x0, z0, S, hAt, blocked0 = null) {
     for (let i = -1; i <= 1; i++) for (let j = 0; j < 2; j++) box(i * (bl + 0.02), j * (bw + 0.02) - bw / 2, 0);
     for (let i = -0.5; i <= 0.5; i++) for (let j = 0; j < 2; j++) box(i * (bl + 0.02), j * (bw + 0.02) - bw / 2, bh);
   }
-  const mesh = Mt.build(), small = Ms.build();
+  const mesh = Mt.build();
   void M;
-  return mesh || small || trees.length ? { mesh, small, trees } : null;
+  return mesh || trees.length || Object.values(plants).some(a => a.length) ? { mesh, trees, plants } : null;
 }
 
 // ---------------------------------------------------------------- farmsteads
@@ -563,6 +579,9 @@ export function buildLandmarks(island, x0, z0, S, hAt, detail = true) {
       // the yard must be clear: no road, building, water within it
       const ca = Math.cos(yaw), sa = Math.sin(yaw), at = (a, b) => [cx + ca * a - sa * b, cz + sa * a + ca * b];
       if ([[0, 0], [-16, -12], [16, -12], [-16, 12], [16, 12]].some(([a, b]) => { const [x, z] = at(a, b); return blocked(x, z); })) continue;
+      // Generated farm buildings must not overlap a new wood, even a small brush between yard probes.
+      if (island.edits?.list.some(e => e.kind === 'plant' && Math.hypot(e.x - cx, e.z - cz) < e.r + 24 &&
+        island.edits.cover(e.x, e.z) === 'plant')) continue;
       stead(M, at, yaw, hashf(fx, row, 4301), detail, hAt);
       if (detail) for (const [a, b] of [[20, -14], [24, -2], [-22, 15], [6, 18]]) { const [x, z] = at(a + hashf(fx, a, 4302) * 3, b); if (!blocked(x, z)) trees.push(x, hAt(x, z) - 0.1, z, hashf(fx, b, 4303)); }
     }

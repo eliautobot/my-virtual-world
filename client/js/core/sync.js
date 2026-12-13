@@ -2,6 +2,7 @@
 // World sync: applies server patches (levels, buildings, people), presence + speech events, and reloads when the
 // world changed while this client was disconnected.
 import { S, bus, setFocus, selectBuilding } from './state.js';
+import { isExpression } from '/shared/expressions.js';
 import { overlayAt } from './agents.js';
 
 let app;
@@ -15,11 +16,19 @@ function retiredBody(i, person) {
 export function init(a) {
   app = a;
   S.says = new Map();
+  S.expressions = new Map();
+  bus.on('msg:expression', m => {
+    if (!Number.isInteger(m.i) || !S.people?.[m.i] || !isExpression(m.name)) return;
+    const now = performance.now() / 1000;
+    for (const [i, v] of S.expressions) if (v.until <= now) S.expressions.delete(i);
+    S.expressions.set(m.i, { name: m.name, until: now + 3.6 });
+  });
   bus.on('msg:patch', m => applyPatches(m.patches || [], m.version));
   bus.on('msg:person', m => { if (m.person) { S.people[m.i] = m.person; overlayAt(m.i); app.agents.setAppearance(m.i, m.person.a); retiredBody(m.i, m.person); bus.emit('people'); } });
   bus.on('msg:presence', m => { if (m.id) { S.presence[m.id] = m.info; bus.emit('presence'); } });
   bus.on('msg:say', m => { S.says.set(m.i, { text: m.text, until: m.until }); bus.emit('say', m); });
   bus.on('hello', m => {
+    S.expressions.clear();
     if (S.version && m.version && m.version !== S.version) {
       app.toast?.('The city changed while you were away — reloading…');
       setTimeout(() => location.reload(), 1500);

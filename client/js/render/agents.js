@@ -1,12 +1,16 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+import { onRoof } from '/shared/constants.js';
 // Agents: evaluates every server motion plan each frame (piecewise-linear segments in absolute sim time), decides who
 // is visible (outdoors, parks, the focused floor), animates them (gait phase locked to distance travelled, clip
 // cross-fades, yaw smoothing, error smoothing when a plan is replaced) and draws them through the instanced character
 // renderer (distance LOD + frustum culling). Also: screen-space picking and a selection ring.
 import * as THREE from 'three';
 import { S } from '../core/state.js';
+import { InteractionPoses } from './interaction-pose.js';
 import { Characters } from './characters.js';
-import { CLIP, CLIP_DUR, CLIP_STRIDE } from './anim.js';
+import { bubbleClip } from './charClips.js';
+import { FACE_SHIFT, FaceDirector } from './face-director.js';
+import { CLIP, CLIP_NAMES, CLIP_DUR, CLIP_STRIDE } from './anim.js';
 import { holdClip, eatClip } from './char-props.js';
 import { FoodTable, sideDrink } from './food-table.js';
 import { ContactShadows } from './contact-shadows.js';
@@ -37,6 +41,7 @@ export { evalPlan };
 export class Agents {
   constructor(net, stage) {
     this.net = net; this.stage = stage;
+    this.faces = new FaceDirector();
     this.orders = []; this.bartenders = []; this.serve = new Map();   // (drinks ordered at bars: made by the nearest bartender)
     this.forced = new Map();   // (lab checks only: pose(i, …) puts someone somewhere doing something, at a moment of it)
     // Phones (2026-10-04, the phone slowed right down after loading): characters' colour maps at most 1024 square (a
@@ -50,6 +55,9 @@ export class Agents {
     this.frustum = new THREE.Frustum(); this.pv = new THREE.Matrix4();
     this.stats = { out: 0, inside: 0, moving: 0, under: 0, drawn: 0 };
     this.extra = [];
+    this.chars.gestures = new InteractionPoses();
+    this.panelReach = new Map(); // visual-only front-panel stance (furniture-motion.js)
+    this.operators = [];   // stationary people on visible levels, even just behind the close-up camera
     this.parkB = new Uint8Array(0);
     this.nDrawn = 0;
     const ringMat = new THREE.MeshBasicMaterial({ color: 0xf0f0f0, transparent: true, opacity: 0.9, depthWrite: false, side: THREE.DoubleSide });
@@ -140,8 +148,10 @@ export class Agents {
     else { this.ox[i] = this.oy[i] = this.oz[i] = 0; this.last[i] = -9; }
   }
   update(dt, now) {
+    this.operators.length = 0;
     const net = this.net, plans = net.plans, pver = net.planVer;
     const chars = this.chars;
+    chars.gestures?.begin();
     chars.begin(); this.food.begin(); this.blobs.begin();
     if (!net.clock) { chars.end(); this.food.end(); this.blobs.end(0, 0); return; }
     // the shade under people (render/light.js LIGHT): always on the floor looked into, out of doors after dark (or with no
@@ -164,8 +174,15 @@ export class Agents {
     if (!(this.frame & 63) || this.closePx == null) { const v = localStorage.getItem('mvw.charDetail') || 'auto'; this.closePx = v === 'standard' ? 0 : v === 'close' ? q.pxCloseAsked : q.pxClose; }
     this.closeM = at(this.closePx);
     const LC = this.closeM * this.closeM;
+    // The player's own body, visitors and vehicle occupants use the same
+    // close-up threshold as residents, even outside the main plan loop.
+    chars.closeCamera = LC > 0 ? cp : null;
+    chars.closeRange2 = LC;
     const ky = 1 - Math.exp(-dt * 12), ko = Math.exp(-dt * 4.5);
     const frame = ++this.frame;
+    this.faces.begin(now, t, chars.faceUniforms().uExpression.value, S.world);
+    // the people in cars, in their seats (render/car-occupants.js): after the cars' poses for this frame are known
+    if (this.carSeats) { try { this.carSeats.draw(this, { t: S.simT ?? t, frame, cp, PL, L0, L1, L2, now }); } catch (e) { if (!this.seatErr) { this.seatErr = 1; console.error('[mvw] car occupants', e); } } }
     let out = 0, inside = 0, moving = 0, under = 0, nd = 0;
     for (let i = 0; i < N; i++) {
       const p = plans[i];
@@ -174,8 +191,11 @@ export class Agents {
       // keeping its last position and counts meanwhile; anyone drawn, selected, hovered or with a new plan every frame.
       if (this.last[i] !== frame - 1 && pver[i] === this.ver[i] && i !== sel && i !== hov && ((i + frame) & this.stagger)) {
         const c0 = this.ctx[i];
-        if (c0 === -1) out++; else if (c0 < -1) under++; else inside++;
+        if (c0 === -1 || onRoof(c0)) out++; else if (c0 < -1) under++; else inside++;
         if (this.mov[i]) moving++;
+        // Retain a stationary operator on staggered offscreen frames too. The
+        // machine can still be in the shot when its user is just outside it.
+        else if (c0 >= 0 && this.vis[i] && !onRoof(c0) && !this.forced.has(i) && p.anim[this.k[i]] !== CLIP.idle) this.operators.push(i);
         continue;
       }
       if (pver[i] !== this.ver[i]) this.onNewPlan(i, p, t);
@@ -205,6 +225,7 @@ export class Agents {
         this.ox[i] = ox; this.oy[i] = oy; this.oz[i] = oz;
         x += ox; y += oy; z += oz;
       }
+      if (this.carSeats?.replacing.has(i)) { this.fl[i] = fl; this.vis[i] = 0; under++; continue; }
       this.rx[i] = x; this.ry[i] = y; this.rz[i] = z;
       this.ctx[i] = c; this.use[i] = p.use[k]; this.fl[i] = fl;
       const segLen = p.d0[k + 1] - p.d0[k];
@@ -212,7 +233,7 @@ export class Agents {
       this.mov[i] = mv ? 1 : 0;
       if (mv) moving++;
       let vis = 0, indoor = 0;
-      if (c === -1) { out++; if (!(fl & F_HIDDEN)) vis = 1; }
+      if (c === -1 || (onRoof(c) && (c >> 6) !== fb)) { out++; if (!(fl & F_HIDDEN)) vis = 1; }
       else if (c < -1) under++;
       else {
         inside++;
@@ -224,11 +245,20 @@ export class Agents {
       }
       this.vis[i] = vis;
       if (!vis) continue;
+      if (c >= 0 && !mv && !F && !onRoof(c) && p.anim[k] !== CLIP.idle) this.operators.push(i);
       if (c === -1 && this.surfaceAt) { y = this.feet(i, x, y, z); this.ry[i] = y; }
       const cy = y + 0.9;
       let inF = true;
       for (let pl = 0; pl < 6; pl++) { const P = PL[pl], nn = P.normal; if (nn.x * x + nn.y * cy + nn.z * z + P.constant < -1.3) { inF = false; break; } }
-      if (!inF) continue;
+      // The listener can see a face even when the camera cannot. Keep
+      // off-camera speakers light: no geometry, clip blending or GPU row.
+      if (!inF) {
+        if (Math.abs(x - cp.x) < 21 && Math.abs(z - cp.z) < 21 && Math.abs(cy - cp.y) < 21) {
+          this.faces.track(i, !!S.people?.[i]?.v, x, y, z, F ? F.yaw : p.yaw[k], c,
+            CLIP_NAMES[F ? F.clip : p.anim[k]], S.says?.get(i), S.expressions?.get(i), true);
+        }
+        continue;
+      }
       const dx = x - cp.x, dy = cy - cp.y, dz = z - cp.z, d2 = dx * dx + dy * dy + dz * dz;
       const lod = d2 < (chars.crowdOf[i] === undefined ? L0own : L0) ? 0 : d2 < L1 ? 1 : d2 < L2 ? 2 : -1;
       if (lod < 0) continue;
@@ -250,6 +280,7 @@ export class Agents {
       if (a === CLIP.use && p.use[k] === USE_ID.work) a = CLIP.stand_work;   // standing desk: type while standing
       else if (a === CLIP.use && p.use[k] === USE_ID.prep) a = CLIP.prep;   // making something cold on a counter's board: chopping
       else a = eatClip(holdClip(a, prop, p.use[k], i, LOOK_AT_PHONE), item);   // holding something: walk or stand holding it, look at a phone, sip, read; a dish at a table: eaten its way
+      if (!F && !prop && !item && S.says?.size) a = bubbleClip(a, S.says.get(i), t);
       if (a === CLIP.sit && S.radioTalk?.size && S.radioTalk.has(i)) a = CLIP.sit_talk;   // a radio host at the studio desk, their line on air (audio/radio.js)
       else if (a === CLIP.dj && S.radioTalk?.size && S.radioTalk.has(i)) a = CLIP.talk;   // the studio's DJ at the decks, their line on air (2026-10-28)
       let ph;
@@ -263,15 +294,28 @@ export class Agents {
         this.clip[i] = a;
       }
       this.lph[i] = ph;
-      const w = Math.max(0, 1 - (now - this.fadeT[i]) / FADE);
+      let w = Math.max(0, 1 - (now - this.fadeT[i]) / FADE);
+      // A contact step is a render offset only. Keep rx/rz, plan, clip
+      // history, player input and seat anchors at their canonical positions.
+      const step = c === -1 && this.hitSteps?.size && this.hitSteps.get(i);
+      let blend = w > 0 ? this.pclip[i] : a, blendPhase = this.pph[i];
+      if (step) {
+        x += step.x; z += step.z;
+        yw += Math.atan2(Math.sin(step.face - yw), Math.cos(step.face - yw)) * step.weight;
+        blend = a; blendPhase = ph; a = CLIP.run; ph = step.phase; w = 1 - step.weight;
+      }
       // (someone between the camera and a screen the person is using — ui/pc-onscreen.js: the body isn't drawn meanwhile,
       // what is on the table in front of it is)
+      const reach = !F && !mv && a === CLIP.use && !chars.gestures?.targets.has(i) && this.panelReach.get(i);
+      if (reach) { x += reach.dx * reach.w; z += reach.dz * reach.w; yw -= reach.turn * reach.w; }
       const ghost = this.hideFn ? this.hideFn(i, x, y, z) : false;
+      const row = !ghost && lod < 2 && d2 < 16 * 16
+        ? this.faces.track(i, !!S.people?.[i]?.v, x, y, z, yw, c, CLIP_NAMES[a], S.says?.get(i), S.expressions?.get(i)) : 0;
       chars.close = d2 < LC;
-      chars.push(lod, x, y, z, yw, a, ph, w > 0 ? this.pclip[i] : a, this.pph[i], w, i, prop, (i === sel ? 2 : i === hov ? 1 : 0) | (indoor ? 4 : 0), item, ghost);
+      const stationTools = chars.push(lod, x, y, z, yw, a, ph, blend, blendPhase, w, i, prop, (i === sel ? 2 : i === hov ? 1 : 0) | (indoor ? 4 : 0) | (row << FACE_SHIFT), item, ghost);
       chars.close = false;
       if (lod < 2 && !ghost && (indoor ? blobIn : blobOut)) this.blobs.add(x, y, z, indoor);
-      if (item && lod < 2) {
+      if (!stationTools && item && lod < 2) {
         // (typing at a table, the drink by the laptop stands on the same top as the laptop: a bar's counter is higher)
         const fy = p.anim[k] === CLIP.sit_type ? y + chars.deskLift(chars.kindOf[i] ?? 0, i, x, y, z, p.yaw[k]) : y;
         this.food.place(x, fy, z, p.yaw[k], p.anim[k], a, item, sideDrink(p, k), p.use[k] === USE_ID.cook ? 'cook' : p.use[k] === USE_ID.prep ? 'prep' : '');
@@ -279,16 +323,23 @@ export class Agents {
       this.drawn[nd++] = i;
     }
     this.assignOrders();
-    for (const e of this.extra) {
+    for (let e of this.extra) {
+      if (this.carSeats?.replacing.has(e.app)) continue;
+      const step = this.hitSteps?.size && this.hitSteps.get(e.app);
+      if (step && !(e.flags & 4)) e = { ...e, x: e.x + step.x, z: e.z + step.z,
+        yaw: e.yaw + Math.atan2(Math.sin(step.face - e.yaw), Math.cos(step.face - e.yaw)) * step.weight,
+        clip: CLIP.run, ph: step.phase, pclip: e.clip, pph: e.ph, w: 1 - step.weight };
+      const reach = e.clip === CLIP.use && !chars.gestures?.targets.has(e.app) && this.panelReach.get(e.app);
+      if (reach) e = { ...e, x: e.x + reach.dx * reach.w, z: e.z + reach.dz * reach.w, yaw: e.yaw - reach.turn * reach.w };
       const dx = e.x - cp.x, dy = e.y + 0.9 - cp.y, dz = e.z - cp.z, d2 = dx * dx + dy * dy + dz * dz;
       const lod = d2 < L0own ? 0 : d2 < L1 ? 1 : 2;   // (a player: a model of their own)
-      chars.push(lod, e.x, e.y, e.z, e.yaw, e.clip, e.ph, e.pclip ?? e.clip, e.pph ?? 0, e.w ?? 0, e.app, e.prop || 0, e.flags || 0, e.item || 0);
+      const stationTools = chars.push(lod, e.x, e.y, e.z, e.yaw, e.clip, e.ph, e.pclip ?? e.clip, e.pph ?? 0, e.w ?? 0, e.app, e.prop || 0, e.flags || 0, e.item || 0);
       if (lod < 2 && ((e.flags & 4) ? blobIn : blobOut)) this.blobs.add(e.x, e.y, e.z, !!(e.flags & 4));
       // (a player's meal at their seat — player/meals.js: the plate in front of them, as a resident's)
-      if (e.food && lod < 2) this.food.place(e.x, e.y, e.z, e.yaw, e.raw ?? e.clip, e.clip, e.food, e.food2 || 0);
+      if (!stationTools && e.food && lod < 2) this.food.place(e.x, e.y, e.z, e.yaw, e.raw ?? e.clip, e.clip, e.food, e.food2 || 0);
     }
-    // the people in cars, in their seats (render/car-occupants.js): after the cars' poses for this frame are known
     if (this.seated) { try { this.seated.draw(this, { t: S.simT ?? t, frame, cp, PL, L0, L1, L2, now }); } catch (e) { if (!this.seatErr) { this.seatErr = 1; console.error('[mvw] car occupants', e); } } }
+    this.faces.end();
     chars.end(); this.food.end(); this.blobs.end(blobIn, blobOut);
     this.nDrawn = nd;
     Object.assign(this.stats, { out, inside, moving, under, drawn: nd, t });

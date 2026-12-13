@@ -1,17 +1,18 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
 // Driving collision world and pose wire format, shared by the server and by a driver's browser (decision A20:
 // the driver's browser simulates its own car; the server validates and relays).
+import {streetItems} from './street-items.js';
 import { moduleBoxes } from './world-modules.js';
 import {makeGrid,blockRect,lampPositions} from './city.js';
 import {GROUND_Y,baseOf} from './constants.js';
 import {apronRects} from './city-edge.js';
 import {PHYSICS_GROUPS} from './driving-classic/physics-collision-groups.mjs';
 
-/** Fixed colliders for ground, kerbed blocks, buildings, city walls, lamps, trees and stations. `solid` holds the
+/** Fixed colliders for ground, kerbed blocks, buildings, city walls, trees and stations. `solid` holds the
  *  handles a car may never overlap (everything except the ground and the blocks it drives up onto). */
-export function buildVehicleStatics(RAPIER,physics,world){
+export function buildVehicleStatics(RAPIER,physics,world,legacy=false){
  const g=makeGrid(world.grid),bodies=[],solid=new Set();
- const box=(x,y,z,hw,hh,hd,yaw=0,isSolid=true)=>{const body=physics.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(x,y,z).setRotation({x:0,y:Math.sin(yaw/2),z:0,w:Math.cos(yaw/2)}));const collider=physics.createCollider(RAPIER.ColliderDesc.cuboid(hw,hh,hd).setFriction(.9).setCollisionGroups(PHYSICS_GROUPS.ground),body);bodies.push(body);if(isSolid)solid.add(collider.handle);};
+ const box=(x,y,z,hw,hh,hd,yaw=0,isSolid=true)=>{const body=physics.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(x,y,z).setRotation({x:0,y:Math.sin(yaw/2),z:0,w:Math.cos(yaw/2)}));const collider=physics.createCollider(RAPIER.ColliderDesc.cuboid(hw,hh,hd).setFriction(.9).setCollisionGroups(PHYSICS_GROUPS.ground),body);bodies.push(body);if(isSolid)solid.add(collider.handle);else collider.hitKind="floor";return collider;};
  // On an island (WP4.2/4.3) the city's slab ends at its apron and the terrain's heightfields (shared/terrain-physics.js) take over.
  const pad=world.terrain?12:100;
  if(!g.empty)box(0,-.15,0,Math.max(Math.abs(g.minX),Math.abs(g.maxX))+pad,.15,Math.max(Math.abs(g.minZ),Math.abs(g.maxZ))+pad,0,false);   // (no city: the terrain's heightfields only)
@@ -22,11 +23,14 @@ export function buildVehicleStatics(RAPIER,physics,world){
  // The fence around the city: only on a world without an island (on an island the roads lead on).
  if(!world.terrain&&!g.empty){const x0=g.minX-35,x1=g.maxX+35,z0=g.minZ-35,z1=g.maxZ+35;
  box(x0,2,(z0+z1)/2,.3,2,(z1-z0)/2);box(x1,2,(z0+z1)/2,.3,2,(z1-z0)/2);box((x0+x1)/2,2,z0,(x1-x0)/2,2,.3);box((x0+x1)/2,2,z1,(x1-x0)/2,2,.3);}
- for(const p of lampPositions(g))box(p.x,2.4,p.z,.12,2.4,.12);
- for(const t of world.trees||[])box(t[0],1.8,t[1],.2,1.8,.2);
+ // Old servers still validate their original posts. Only keep those for a
+ // rolling update; current servers share the exact street layout with the renderer.
+ const street={...streetItems(world),colliders:[],fallen:new Set()};
+ if(legacy)for(const p of lampPositions(g)){const c=box(p.x,2.4,p.z,.12,2.4,.12);c.hitKind='wall';}
+ for(const [i,t] of street.trees.entries()){const c=box(t[0],1.8,t[1],.2,1.8,.2);c.hitKind='tree';c.hitId=i;street.colliders[i]=c;}
  for(const st of world.stations||[])box(st.x,(Number.isFinite(st.y)?st.y:0)+1.1,st.z,.66,1.1,1.92,st.rot||0);   // kiosks (beyond the city: on their pad)
  for(const b of moduleBoxes(world))box(b.x,(b.y0+b.y1)/2,b.z,b.hw,(b.y1-b.y0)/2,b.hd,b.rot);   // world modules' buildings (an airport's terminal, tower, hangar)
- return{g,bodies,solid};
+ return{g,bodies,solid,street,legacy};
 }
 
 /** The physics body sits `lift` up the chassis' own up axis from the render root. */

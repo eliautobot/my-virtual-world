@@ -1,4 +1,5 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+import { onRoof } from '../../shared/constants.js';
 // Where a body is, exactly, in words (docs/features/awareness.md §2): the place, its floor and whether it is home; the
 // street corner outside; the car and the seat it sits in (who drives, how fast, which way, along which street); its own
 // car on the way somewhere; the ferry, the subway, a lift. Read from the same plan and seats the pages draw it from, so
@@ -125,7 +126,11 @@ function groundOn(I, G, x, z) {
   const rv = I.riverAt(x, z);
   if (rv && rv.d < rv.width / 2 + 6) return { kind: 'riverbank', words: 'on the riverbank' };
   const hx = ht(x + 2, z) - h, hz = ht(x, z + 2) - h, ny = 1 / Math.sqrt((hx / 2) ** 2 + 1 + (hz / 2) ** 2);
-  const kind = biome(I, x, z, h, ny).kind;
+  const b = biome(I, x, z, h, ny), kind = b.kind;
+  if (b.ice) return { kind: 'ice', words: 'on a frozen mountain lake' };
+  if (b.cover === 'clear' && kind === 'meadow') return { kind, words: 'in a grassy clearing' };
+  if (b.cover === 'plant' && b.forest > 0.5) return { kind, words: kind === 'conifer' ? 'in a planted pine grove' : 'in planted woodland' };
+  if (b.bank > 0.5 && kind === 'meadow') return { kind, words: 'in a damp meadow beside the water' };
   if (kind === 'shore') return { kind: 'lakeshore', words: 'at the lake\'s edge' };
   if (kind === 'beach' || h < I.p.seaLevel + 1.5) {
     for (let k = 0; k < 8; k++) {
@@ -213,6 +218,10 @@ export function whereOf(env, i, t = env.sim.now()) {
   if (e.ctx >= 0) {
     const b = ctxB(e.ctx), f = ctxF(e.ctx), Bd = B.W.buildings[b];
     out.b = b; out.f = f; out.place = clean(B.placeName(b, f), 80);
+    if (onRoof(e.ctx)) {
+      out.outside = true; out.placeWords = 'the roof of ' + q(Bd?.name || 'a building', 60);
+      out.text = out.short = 'on ' + out.placeWords; return out;
+    }
     out.home = !!(p.home && p.home.b === b);
     // (a park is out in the open: its lawns and paths)
     if (Bd?.type === 'park') {

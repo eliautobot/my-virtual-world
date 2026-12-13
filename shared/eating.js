@@ -13,6 +13,9 @@ export const EAT_CLIPS = Object.freeze(['eat_hands', 'eat_hand', 'eat_knife', 'e
 /** Held in both hands (a burger, a sandwich): its middle this far out of either palm, the palms facing across it, the
  *  fingers BOTH_LIFT (radians) up from level over its top — it stands upright between them, seen from the front. */
 export const BOTH_R = 0.06, BOTH_LIFT = 0.75;
+// Keep the food toward the pads of the fingers instead of the heel of the hand.
+// The rig solver and the prop mesh must use the exact same local anchor.
+export const BOTH_CENTER = Object.freeze([0, .028, BOTH_R]);
 /** The held foods are drawn this much larger than life (the characters' hands are; render/char-props.js). */
 export const HELD_SCALE = 1.2;
 /** Held in one hand between the thumb and the curled fingers (a slice, a fry, a cookie), pointing out past the index

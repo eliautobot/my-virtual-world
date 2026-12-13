@@ -1,4 +1,5 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+import { levelKey, validFloor } from '../../shared/roof-access.js';
 // World index: per-level slot tables (building-local coords), public venue lists, apartment unit contents.
 import { CATALOG, USE_ID } from '../../shared/catalog.js';
 import { itemToLocal } from '../../shared/geom.js';
@@ -19,15 +20,16 @@ export class WorldIndex {
   }
   /** Map itemId -> { it, slots: [{ k, lx, lz, ax, az, yaw, anim, use, uid, y, prop, dur, seated, moveIn }] } */
   slots(lv) {
-    let m = this.cache.get(lv);
+    const cache = lv?.roof ? (this.decks ??= new WeakMap()) : this.cache;
+    let m = cache.get(lv);
     if (m) return m;
     m = new Map();
-    const L = this.world.levels[lv];
+    const L = lv?.roof ? lv : this.world.levels[lv];
     const restaurant = L.venue === 'restaurant';
     for (const it of L.items) {
       const def = CATALOG[it.t];
       if (!def || !def.slots.length) continue;
-      const slots = def.slots.map((s, k) => {
+      const slots = (it.slots || def.slots).map((s, k) => {
         const p = itemToLocal(it, s.x, s.z), q = itemToLocal(it, s.ax ?? s.x, s.az ?? s.z);
         const anim = animId(s.anim);
         let use = s.use;
@@ -40,13 +42,13 @@ export class WorldIndex {
       });
       m.set(it.id, { it, slots });
     }
-    this.cache.set(lv, m);
+    cache.set(lv, m);
     return m;
   }
   entry(b, f, id) {
     const B = this.world.buildings[b];
-    if (!B || B.gone || f < 0 || f >= B.floors) return null;
-    return this.slots(B.lv[f]).get(id) || null;
+    if (!validFloor(B, f)) return null;
+    return this.slots(levelKey(B, f)).get(id) || null;
   }
   isPublicFloor(b, f) {
     const B = this.world.buildings[b];

@@ -168,7 +168,7 @@ export class FlightCrew {
   /** Gets into aircraft A (its owner at the controls) when it can now: → { ok, why, text }. */
   tryBoard(a, rec, A, L) {
     const F = this.fleet, sim = this.sim, e = evalPlan(a.plan, sim.now()), pose = F.place(A), owner = L?.name || this.nameOf(A.pilot), craft = craftOf(A.type), name = clean(rec.name, 40);
-    if (e.ctx !== CTX_OUT) return { ok: false, why: 'far', text: `${name} is indoors — not near the ${craft}` };
+    if (e.ctx !== (F.boardCtx?.(A) ?? CTX_OUT)) return { ok: false, why: 'far', text: `${name} is indoors — not near the ${craft}` };
     if (!pose.g || (pose.v || 0) >= STOP_V) return { ok: false, why: 'moving', text: `${owner}'s ${craft} is ${pose.g ? 'rolling already' : 'in the air'} — too late to get in` };
     const d = Math.hypot(e.x - pose.x, e.z - pose.z);
     if (d > BOARD_M) return { ok: false, why: 'far', text: `${name} is too far from ${owner}'s ${craft} (${Math.round(d)} m)` };
@@ -213,9 +213,13 @@ export class FlightCrew {
     const sim = this.sim, F = this.fleet, p = this.players.byId.get(owner), craft = craftOf(A?.type), name = L?.name || m?.ownerName || this.nameOf(owner);
     F.seats.unseat({ kind: 'resident', id: a.i });
     this.riders.delete(rec.id);
-    const crew = !!m?.air;   // (out while it was in the air: a crash, or its pilot left — the ground crew)
-    const at = p && !p.aircraftId ? { x: p.x, z: p.z } : A ? (crew ? F.besideStand(A) : F.exitPoint(A, F.place(A))) : (() => { const e = evalPlan(a.plan, sim.now()); return { x: e.x, z: e.z }; })();
-    sim.brain.alight(a, at.x, at.z);
+    // An exit can arrive between two crew ticks: the pilot's authoritative
+    // landing beats the passenger's old 'in the air' bit.
+    const roof = A?.deck && F.landing(A);
+    const crew = !!m?.air && !roof;
+    const at = p && !p.aircraftId ? { x: p.x, z: p.z, ctx: p.ctx }
+      : roof || (A ? (crew ? F.besideStand(A) : F.exitPoint(A, F.place(A))) : evalPlan(a.plan, sim.now()));
+    sim.brain.alight(a, at.x, at.z, at.ctx);
     a.ride = null;
     this.stats.alighted++;
     this.note(rec.id, 'move', crew ? `Out of ${name}'s ${craft}: the ground crew brought it back to its stand` : `Got out of ${name}'s ${craft} with them`, { key: 'air' });
@@ -422,7 +426,7 @@ export class FlightCrew {
     if (!a?.plan) return;
     if (a.ride?.pilot) {
       const e = evalPlan(a.plan, sim.now()), at = point || { x: e.x, z: e.z };
-      sim.brain.alight(a, at.x, at.z);
+      sim.brain.alight(a, at.x, at.z, at.ctx);
       a.ride = null;
       if (!crashed) this.note(f.agent, 'move', `Got out of the ${craft}${why === 'landed' ? ' after landing' : ''}`, { key: 'air' });
     }
@@ -474,7 +478,7 @@ export class FlightCrew {
     const e = evalPlan(a.plan, sim.now()), lead = ctx.leader?.account ?? null, A = lead != null ? F.byPilot.get(lead) : null;
     if (A && !A.agent) {
       const p = F.place(A), d = Math.hypot(e.x - p.x, e.z - p.z), n = passengerSeats(A.type);
-      if (p.g && (p.v || 0) < STOP_V && d <= OFFER_M && e.ctx === CTX_OUT && n > 0 && F.seats.free(A.id) > 0) {   // (full: nothing to choose — 'board' would only be refused)
+      if (p.g && (p.v || 0) < STOP_V && d <= OFFER_M && e.ctx === (F.boardCtx?.(A) ?? CTX_OUT) && n > 0 && F.seats.free(A.id) > 0) {   // (full: nothing to choose — 'board' would only be refused)
         const owner = this.nameOf(lead), craft = craftOf(A.type);
         out.push({ key: `board:${A.id}`, kind: 'board', label: `Get into ${owner}'s ${craft} with them and fly along (${F.seats.free(A.id)} of ${n} passenger seat${n === 1 ? '' : 's'} free)`, where: { x: p.x, z: p.z, ctx: CTX_OUT, place: `${owner}'s ${craft}` }, cost: null, effects: { fun: USES.fly?.rate?.fun ?? 0 }, withLeader: true, d: Math.round(d) });
       }

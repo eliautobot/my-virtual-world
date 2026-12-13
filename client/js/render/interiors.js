@@ -1,8 +1,11 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+import { roofAccess } from '/shared/roof-access.js';
 // Interiors: parks (always drawn: finishes, hedges, gates, name arch, instanced objects) and the focused building
 // floor (slab, floor finishes, perimeter walls whose openings line up with the facade windows, partitions, elevator
 // core, instanced furniture). Walls mode: cut (1.2 m cutaway), up (full height), down (stubs).
 import * as THREE from 'three';
+import { FurnitureMotion } from './furniture-motion.js';
+import { Plantings } from './urban-plants.js';
 import { WALL_T, floorAt } from '/shared/constants.js';
 import { toWorld, bRot, footprint, square, itemRect, inItemRect } from '/shared/geom.js';
 import { CATALOG, FINISHES } from '/shared/catalog.js';
@@ -83,6 +86,7 @@ export class Interiors {
     this.shellMat = makeFurnMat({ lit: true, indoor: true });
     this.shellGlass = makeFurnMat({ glass: true });
     this.parkShellMat = makeFurnMat({ lit: true });
+    this.motion = new FurnitureMotion(this);
     this.park = { meshes: [], entries: [] };
     this.foc = { meshes: [], entries: [] };
     this.focus = { b: -1, f: 0, mode: 'cut' };
@@ -101,6 +105,9 @@ export class Interiors {
     return out;
   }
   clear(set) {
+    this.motion.clear(set);
+    set.plants?.dispose();
+    set.plants = new Plantings(this.group);
     for (const m of set.meshes) { this.group.remove(m); if (m.isInstancedMesh) m.dispose(); else m.geometry.dispose(); }
     set.meshes = []; set.entries = []; set.anim = [];
     for (const id of set.aboHeld || []) aboRelease(id);   // (the Amazon models it showed: render/abo-models.js)
@@ -120,7 +127,10 @@ export class Interiors {
     for (const e of list) {
       if (CATALOG[e.t]?.goods) continue;   // (a goods item standing on the floor: drawn with the things on pieces, addOn)
       const L = aboLook(e.t, e.it);
-      if (!L?.parts.length) { (hasFill(e.t) ? fills : plain).push(e); continue; }
+      if (!L?.parts.length) {
+        if (!set.plants.item(e.t, e.x, e.y, e.z, e.yaw, e.c, e)) (hasFill(e.t) ? fills : plain).push(e);
+        continue;
+      }
       e.look = L; abo.push(e);
       for (const p of L.parts) if (!held.has(p.id)) { held.add(p.id); aboHold(p.id); }
     }
@@ -135,6 +145,7 @@ export class Interiors {
   /** A set's pieces with shelves MVW draws full, drawn again (bare where things stand on them: their own or their dressing). */
   addFill(set) {
     const gone = new Set(set.fillMeshes || []);
+    if (gone.size) for (const e of set.fillEnts || []) this.motion.release(e);
     for (const m of gone) { this.group.remove(m); m.dispose(); const i = set.meshes.indexOf(m); if (i >= 0) set.meshes.splice(i, 1); }
     if (gone.size && set.anim) set.anim = set.anim.filter(a => !gone.has(a.im));
     for (const e of set.fillEnts || []) if (gone.size && e.ims) e.ims = e.ims.filter(([im]) => !gone.has(im));
@@ -238,6 +249,7 @@ export class Interiors {
     for (const [gk, arr] of by) {
       const G = gk.startsWith('#props:') ? propsGeometry(gk.slice(7)) : gk.startsWith('#box:') ? boxGeometry(gk.slice(5)) : furnitureGeometry(gk);
       if (!G) continue;
+      if (!fallback && !props && !G.parts) for (const e of arr) e.nativeKey = gk;
       const flat = mat === this.furnMat && (CATALOG[arr[0].t]?.h ?? 1) <= 0.13;   // (rugs, light strips, dance floors: floor-hugging)
       for (const [geo, m2, cast] of [[G.geo, flat ? this.flatMat : mat, !flat], [G.glass, this.glassMat, false]]) {
         if (!geo) continue;
@@ -317,17 +329,16 @@ export class Interiors {
   parkEdge(f, sq, B) {
     const hw = B.w / 2, hd = B.d / 2, e = 0.35, gap = 1.7, th = 0.28, hh = 0.85;
     f.push(B.x, floorAt(B, 0), B.z, bRot(B));
-    const hedge = (x0, z0, x1, z1) => {
-      if (x1 - x0 < 0.05 || z1 - z0 < 0.05) return;
-      f.col('#3d7336'); f.box(x0, 0, z0, x1, hh, z1);
-      f.col('#4a8541'); f.box(x0 + 0.05, hh, z0 + 0.05, x1 - 0.05, hh + 0.12, z1 - 0.05);
-    };
+    const plants = this.park.plants;
+    plants.frame = { x: B.x, y: floorAt(B, 0), z: B.z, rot: bRot(B) };
+    const hedge = (x0, z0, x1, z1) => plants.hedge(x0, z0, x1, z1, 0, hh + 0.12);
     for (const s of [1, -1]) { const z = s * (hd - e); hedge(-hw + e - th, z - th, -gap, z + th); hedge(gap, z - th, hw - e + th, z + th); }
     for (const s of [1, -1]) { const x = s * (hw - e); hedge(x - th, -hd + e + th, x + th, -gap); hedge(x - th, gap, x + th, hd - e - th); }
     for (const [x, z] of [[-gap, hd - e], [gap, hd - e], [-gap, -hd + e], [gap, -hd + e], [hw - e, -gap], [hw - e, gap], [-hw + e, -gap], [-hw + e, gap]]) {
       f.col('#bdb5a8'); f.box(x - 0.24, 0, z - 0.24, x + 0.24, 1.25, z + 0.24);
       f.col('#a39b8e'); f.box(x - 0.29, 1.25, z - 0.29, x + 0.29, 1.35, z + 0.29);
     }
+    plants.frame = null;
     const az = hd - e;
     f.col('#2f3a33');
     f.box(-gap - 0.1, 1.35, az - 0.1, -gap + 0.1, 3.3, az + 0.1); f.box(gap - 0.1, 1.35, az - 0.1, gap + 0.1, 3.3, az + 0.1);
@@ -365,6 +376,16 @@ export class Interiors {
     const ib = interiorBounds(B);
     fb.col('#8d8a84'); fb.box(ib.x0, -0.25, ib.z0, ib.x1, 0.002, ib.z1, 'b');
     if (!custom) this.perimeter(fb, B, f, H);
+    if (!B.core && this.world.roofAccess && roofAccess(B)) {
+      const x = B.door.x + (B.door.x > 0 ? -1 : 1) * (B.door.w / 2 + .21), z = B.d / 2 - WALL_T;
+      fb.col('#24313b'); fb.box(x - .105, 1.04, z - .056, x + .105, 1.46, z + .01);
+      fb.col('#70efc9');
+      for (let i = -2; i <= 2; i++) {
+        const y = 1.34 - .026 * Math.abs(i), a = x + .025 * i;
+        fb.box(a - .013, y, z - .065, a + .013, y + .031, z - .055);
+      }
+      fb.box(x - .042, 1.12, z - .072, x + .042, 1.20, z - .055);
+    }
     if (mode === 'fp' && !custom) { fb.col('#eceae4'); fb.box(ib.x0, H, ib.z0, ib.x1, H + 0.12, ib.z1, 't'); }   // the ceiling over the eyes
     this.partitions(fb, L, H);
     const items = [];
@@ -694,6 +715,7 @@ export class Interiors {
   setHidden(e, hidden) {
     if (!e || !e.ims) return;
     if (hidden && e._hid) return;
+    if (hidden) this.motion?.release(e);
     e._hid = hidden;
     if (hidden) e._ms = [];
     e.ims.forEach(([im, k], n) => {   // (each part its own matrix: an Amazon set's chairs)

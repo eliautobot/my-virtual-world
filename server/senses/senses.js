@@ -8,6 +8,7 @@
 // and its owner's choice of how much its brain is told (mode(), Studio → Awareness): off, only when it asks ('ask'), when
 // its owner is with it ('together': the full picture together, the line apart) or always. pack() puts it together for one
 // message and says what it did, so every answer can show what the agent knew.
+import { EXPRESSIONS, FACE_RANGE } from '../../shared/expressions.js';
 import { evalPlan } from '../sim/plan.js';
 import { F_HIDDEN } from '../../shared/proto.js';
 import { formatClock, EYES_M } from '../../shared/constants.js';
@@ -384,6 +385,7 @@ export class Senses {
     try { for (const r of life?.relations?.(rec?.id, 60) || []) known.set(r.name, r); } catch { /* no relations */ }
     const ownerId = rec ? this.ownerOf(rec) : null;
     const carMates = w.car?.id != null ? new Set((env.vehicles?.seats?.of(w.car.id) || []).filter(r => r.kind === 'resident').map(r => r.id)) : null;
+    const viewer = sim.faces?.at(i);
     const facing = w.yaw, mySpace = spaceOf(sim.world, w.x, w.z, w.ctx);
     for (let j = 0; j < sim.agents.length; j++) {
       if (j === i) continue;
@@ -408,7 +410,9 @@ export class Senses {
       // (and what they are eating or drinking, as anyone at the next seat sees it)
       const meal = !inCar && !walking ? mealSeen(o, t) : '';
       const doing = inCar ? 'in the car with you' : walking ? (o.act?.label && Number.isFinite(o.act.travelEnd) && o.act.travelEnd > t ? `walking (next: ${clean(o.act.label, 40).toLowerCase()})` : 'walking') : `${o.act?.label ? clean(o.act.label, 60).toLowerCase() : 'standing'}${meal ? ` — ${meal}` : ''}`;
-      out.push({ name: clean(p.name, 40), kind: ag ? 'agent' : 'resident', rel, d, x, z, side: inCar ? 'in the car with you' : sideOf(facing, x - w.x, z - w.z), doing });
+      const expression = !inCar && viewer && d <= FACE_RANGE && sim.faces.observe(i, j, viewer, e);
+      out.push({ name: clean(p.name, 40), kind: ag ? 'agent' : 'resident', rel, d, x, z,
+        ...(expression ? { expression } : {}), side: inCar ? 'in the car with you' : sideOf(facing, x - w.x, z - w.z), doing });
     }
     for (const p of this.players?.byId?.values() || []) {
       const flying = env.fleet?.byPilot?.has(p.id), boating = env.harbour?.bySkipper?.has(p.id);
@@ -426,7 +430,7 @@ export class Senses {
       out.push({ name: clean(p.name, 40), kind: 'player', rel, d, x: p.x, z: p.z, side: driving ? 'beside you, at the wheel' : sideOf(facing, p.x - w.x, p.z - w.z), doing: doing2, writer: isWriter });
     }
     out.sort((a, b) => (b.writer ? 1 : 0) - (a.writer ? 1 : 0) || a.d - b.d);
-    const people = out.slice(0, AROUND_MAX).map(x => ({ ...x, words: `${x.name}${x.rel ? ` (${x.rel})` : ''} — ${x.doing}, ${x.side === 'in the car with you' || x.side === 'beside you, at the wheel' ? x.side : `${metres(x.d)}${x.d >= 1.5 ? `, ${x.side}` : ''}`}` }));
+    const people = out.slice(0, AROUND_MAX).map(x => ({ ...x, words: `${x.name}${x.rel ? ` (${x.rel})` : ''} — ${x.doing}${x.expression ? `, showing ${EXPRESSIONS[x.expression].description}` : ''}, ${x.side === 'in the car with you' || x.side === 'beside you, at the wheel' ? x.side : `${metres(x.d)}${x.d >= 1.5 ? `, ${x.side}` : ''}`}` }));
     // the animals out there with it (the shared wildlife: deer, horses, a bear by the falls), after the people
     const animals = w.outside && !w.transit ? this.herdsNear(w.x, w.z, ANIMAL_M).slice(0, ANIMALS_MAX) : [];
     for (const H of animals) {

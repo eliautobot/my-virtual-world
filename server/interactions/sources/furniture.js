@@ -1,4 +1,5 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+import { levelKey, validFloor } from '../../../shared/roof-access.js';
 // The furniture's interaction points (docs/features/interactions.md): every piece the world declares with slots
 // (shared/catalog.js: its slots and their use — an arcade cabinet, the pool table, the piano, the dance floor, a bench, a
 // treadmill, a shop's shelves and checkout …), today's and any added later, offered to an AI agent as a player would find
@@ -50,8 +51,9 @@ export function spaceAt(brain, x, z, ctx) {
  *  home's (its flat's, not the neighbours'), its workplace's — Map id → { it, slots }, or null. */
 export function piecesOn(brain, p, sp) {
   const B = brain.W.buildings[sp.b];
-  if (!B || B.gone || sp.f < 0 || sp.f >= B.floors) return null;
-  const m = brain.index.slots(B.lv[sp.f]);
+  if (!validFloor(B, sp.f)) return null;
+  const lv = levelKey(B, sp.f), m = brain.index.slots(lv);
+  if (lv?.roof) return m;
   if (sp.park || brain.index.isPublicFloor(sp.b, sp.f)) return m;
   if (p.home && p.home.b === sp.b && p.home.f === sp.f) { const mine = new Set(brain.index.unitItems(B.lv[sp.f], p.home.u)); return new Map([...m].filter(([id]) => mine.has(id))); }
   if (p.job && p.job.b === sp.b && p.job.f === sp.f) return m;

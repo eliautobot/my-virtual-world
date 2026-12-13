@@ -31,6 +31,9 @@ import { CLIP, CLIP_DUR, CLIP_STRIDE } from '../render/anim.js';
 import { BOATS, newBoat, stepBoat, hullOf, boatQuat, boatPoint, knots, walkDeck, spotNear } from '/shared/boat-model.js';
 import { moduleDecks, moduleBoxes, modulesOf, WORLD_KINDS } from '/shared/world-modules.js';
 import { WORLD_HALF } from '/shared/island-chain.js';
+import { MarineBatch } from '../render/marine-batch.js';
+import { marinePaint } from '../render/marine-paint.js';
+import { helmScreen } from '../render/boat-helm.js';
 import { boatParts, boatGeometry, HULL_FORM } from '../render/boat-models.js';
 import { hullAt } from '../render/water-marks.js';
 import { heights, waterUnder, probeFrames, surfPush } from '../render/sea-probe.js';
@@ -39,7 +42,7 @@ import { BoatFx } from '../render/boat-fx.js';
 const DT = 1 / 60, SEND_MS = 100, BOARD_D = 6, WALK = 1.35, REACH = 0.8;
 const CAM = { coastal: { dist: 15, pitch: 0.22 }, skiff: { dist: 11, pitch: 0.24 } };
 const DECK_CAM = { coastal: { dist: 6.5, pitch: 0.34 }, skiff: { dist: 5.5, pitch: 0.36 } };
-const B = { active: false, guest: null, rb: null, s: null, id: null, type: null, module: null, mesh: null, motors: [], acc: 0, sentAt: 0, keys: new Set(), pending: false, leaving: false, ending: false,
+const B = { active: false, guest: null, rb: null, s: null, id: null, type: null, module: null, mesh: null, motors: [], wheel: null, acc: 0, sentAt: 0, keys: new Set(), pending: false, leaving: false, ending: false,
   touch: { steer: 0, lever: null, neutral: false, anchor: false }, lastT: 0, real: 0, water: null, solids: [], solidsAt: -1e9,
   walk: null,   // on deck, off the wheel: { x, y, z (boat frame), yaw (0 the bow), fish (the spot fished from, or -1), dist (walked), moving, pose (a clip the fishing game asks for) }
   clip: CLIP.helm, pclip: CLIP.helm, pph: 0, fadeT: 0, ph: 0, camH: null, rings: null };
@@ -193,12 +196,16 @@ function start(m) {
   B.render = { p: B.prev.p.clone(), q: new THREE.Quaternion() };
   B.keys.clear();
   app.marinas?.hide(m.id, true);
-  mat ||= app.airports?.material || new THREE.MeshStandardMaterial({ vertexColors: true });
+  mat ||= marinePaint();
   const parts = boatParts(m.type);
   B.mesh = new THREE.Mesh(parts.body, mat); B.mesh.castShadow = true; B.mesh.frustumCulled = false; B.mesh.name = 'my-boat';
   B.motors = parts.motors.map(mt => { const o = new THREE.Mesh(parts.motor, mat); o.position.set(...mt.at); o.castShadow = true; B.mesh.add(o); return o; });
+  B.wheel = new THREE.Mesh(parts.wheel, mat);
+  B.wheel.name = 'helm-wheel'; B.wheel.position.set(...parts.wheelAt); B.mesh.add(B.wheel);
   B.top = parts.top ? new THREE.Mesh(parts.top, mat) : null; B.topBox = parts.topBox;
   if (B.top) { B.top.castShadow = true; B.mesh.add(B.top); }
+  B.screen = helmScreen(B.type);
+  B.mesh.add(B.screen.mesh);
   app.stage.scene.add(B.mesh);
   if (P?.active) {
     P.onVehicleEnter?.({ keys: B.guest ? `Aboard ${B.guest.name}'s ${Sx.label}: WASD walk the deck · E fish from a spot / step off when stopped alongside · Esc back to the dock` : matchMedia('(pointer: coarse)').matches ? `${Sx.label}: the lever (right) ahead or astern · the wheel (left) steers · ⚓ anchor · stop alongside a dock to step off` : `${Sx.label}: W/S throttle lever (through neutral to reverse) · A/D wheel · Space neutral · Q anchor · E step off when stopped alongside` });
@@ -221,10 +228,12 @@ function start(m) {
 function end(m) {
   if (!B.active) return;
   E.leave?.classList.add('hidden');
+  if (B.helmView) toggleHelm(false);
+  B.screen?.dispose(); B.screen = null;
   const P = app.player;
   B.active = false; B.ending = false; B.leaving = false; B.walk = null; B.guest = null; B.rb = null; B.crew = null;
   releaseView('Boat');
-  if (B.mesh) { app.stage.scene.remove(B.mesh); B.mesh = null; B.motors = []; }   // (the geometry is shared: kept)
+  if (B.mesh) { app.stage.scene.remove(B.mesh); B.mesh = null; B.motors = []; B.wheel = null; }   // (the geometry is shared: kept)
   if (B.rings) B.rings.visible = false;
   document.body.classList.remove('boating', 'boat-walk', 'boat-guest');
   E.hud.classList.add('hidden'); E.touch.classList.add('hidden');
@@ -317,7 +326,10 @@ function frame(P, dt, t) {
   R.p.copy(B.prev.p).lerp(_pv.set(s.x, s.y, s.z), al);
   R.q.copy(B.prev.q).slerp(_qv.set(q.x, q.y, q.z, q.w), al);
   B.mesh.position.copy(R.p); B.mesh.quaternion.copy(R.q);
-  for (const o of B.motors) { o.rotation.y = -s.wheel * Sx.turn.lock * 0.8; o.rotation.x = -0.05 * s.planing; }   // the outboards swing with the wheel
+  // From astern (+z forward), right helm is clockwise. The aft end of
+  // each lower unit sweeps to starboard. Simulation and trim are unchanged.
+  B.wheel.rotation.z = s.wheel * 1.43;
+  for (const o of B.motors) { o.rotation.y = s.wheel * Sx.turn.lock * 0.8; o.rotation.x = -0.05 * s.planing; }
   // you: at the wheel, or wherever you've walked on deck (the boat's heave, pitch and roll carry you)
   const W = B.walk;
   if (W && !B.leaving) walkStep(dt, s);
@@ -337,6 +349,7 @@ function frame(P, dt, t) {
     B.camY = B.camY == null ? R.p.y : B.camY + (R.p.y - B.camY) * (1 - Math.exp(-(B.real || 1 / 60) * 2.2));
     cam.follow = () => ({ x: R.p.x + fx * 2, y: B.camY + 1.6, z: R.p.z + fz * 2 });
     cam.goalYaw = cam.yaw + angDiff(cam.yaw, s.heading + Math.PI);
+    if (B.helmView) B.screen.place(B.mesh, app.stage.camera.aspect);
   } else {   // on deck: following you, free to look about — and swinging round with the boat as it turns
     cam.follow = () => ({ x: hm.x, y: hm.y + 1.15, z: hm.z });
     const dh = angDiff(B.camH ?? s.heading, s.heading); cam.goalYaw += dh; cam.yaw += dh;
@@ -411,9 +424,32 @@ function askLeave(open) {
   E.leave.classList.remove('hidden');   // (no focus moved: Enter and Esc answer it, the game keeps the keys)
 }
 function goLeave() { E.leave.classList.add('hidden'); if (!B.active) return; leave(); releaseView('Boat'); app.setMode?.('explore'); }
+// The bow moves with the boat. Hide only the local skipper so the camera
+// does not look through their head; passengers and remote poses are unaffected.
+function toggleHelm(on) {
+  if (on && (B.guest || B.walk || !B.active || B.leaving)) return;
+  const cam = app.cam, extra = app.agents.extra, body = app.player.extra;
+  if (on) {
+    B.chaseFov = app.stage.camera.fov;
+    cam.cabinView = B.screen.place(B.mesh, app.stage.camera.aspect);
+    const i = extra.indexOf(body);
+    if (i >= 0) extra.splice(i, 1);
+  } else {
+    cam.cabinView = null; app.stage.camera.fov = B.chaseFov;
+    if (app.player.active && !extra.includes(body)) extra.push(body);
+  }
+  cam.cockpit = B.helmView = on;
+  E.hud.classList.toggle('helm-view', on);
+  E.view.textContent = on ? 'Chase' : 'View';
+  E.view.setAttribute('aria-pressed', String(on));
+}
 function onKey(e) {
   if (!B.active) return false;
   const c = e.code;
+  if (c === 'KeyB' && !B.walk && !B.guest && !typing(e) && !e.metaKey && !e.altKey && !e.ctrlKey) {
+    if (!e.repeat) toggleHelm(!B.helmView);
+    return true;
+  }
   if (c === 'KeyE') { if (!e.repeat) exit(); return true; }
   if (c === 'KeyF') { if (!e.repeat) { if (B.guest) app.toast(`${B.guest.name} is at the wheel`, '', 2000); else setWalk(!B.walk); } return true; }
   // Esc asks first (2026-11-20, the product owner: Esc "automatically takes me and the companions off the fishing game"):
@@ -429,6 +465,7 @@ function setWalk(on) {
   if (!B.active || !B.s || B.leaving || !!B.walk === !!on || B.guest) return;
   const Sx = B.s.S, narrow = innerWidth < 760;
   if (on) {
+    if (B.helmView) toggleHelm(false);
     // the lever to neutral (and the phone's slider with it — but only if the slider was in use: a slider value overrides
     // the keys, so a computer's W/S would do nothing back at the wheel)
     B.s.lever = 0; if (B.touch.lever !== null) B.touch.lever = 0; E.setLever?.(0); B.cruise = null;
@@ -536,7 +573,7 @@ function modeUi() {
     ? '<kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> walk · <kbd>E</kbd> fish / step off (stopped alongside) · <kbd>Esc</kbd> back to the dock'
     : W
     ? '<kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> walk · <kbd>E</kbd> fish / wheel · <kbd>Q</kbd> anchor · <kbd>F</kbd> back to the wheel'
-    : '<kbd>W</kbd><kbd>S</kbd> throttle · <kbd>A</kbd><kbd>D</kbd> wheel · <kbd>Space</kbd> neutral · <kbd>Q</kbd> anchor · <kbd>F</kbd> walk the deck · <kbd>E</kbd> step off';
+    : '<kbd>W</kbd><kbd>S</kbd> throttle · <kbd>A</kbd><kbd>D</kbd> wheel · <kbd>Space</kbd> neutral · <kbd>Q</kbd> anchor · <kbd>B</kbd> helm view · <kbd>F</kbd> walk the deck · <kbd>E</kbd> step off';
 }
 
 // ------------------------------------------------------------------ the wake and the spray (every boat out near you)
@@ -560,7 +597,7 @@ function buildTouch(root) {
     <div class="bt-wheel"><i></i><small>wheel</small></div>
     <div class="bt-right">
       <div class="bt-lever"><span class="bt-n">N</span><i></i><small class="bt-f">AHEAD</small><small class="bt-r">ASTERN</small></div>
-      <div class="bt-btns bt-helm"><button type="button" class="btn bt-b" data-a="neutral">Neutral</button><button type="button" class="btn bt-b" data-a="anchor">⚓</button><button type="button" class="btn bt-b" data-a="walk">🚶 Walk</button><button type="button" class="btn bt-b" data-a="exit">Off</button></div>
+      <div class="bt-btns bt-helm"><button type="button" class="btn bt-b" data-a="view" aria-pressed="false">View</button><button type="button" class="btn bt-b" data-a="neutral">Neutral</button><button type="button" class="btn bt-b" data-a="anchor">⚓</button><button type="button" class="btn bt-b" data-a="walk">🚶 Walk</button><button type="button" class="btn bt-b" data-a="exit">Off</button></div>
       <div class="bt-btns bt-deck"><button type="button" class="btn bt-b bt-act" data-a="act">E</button><button type="button" class="btn bt-b" data-a="anchor2">⚓</button><button type="button" class="btn bt-b" data-a="wheel">🛞 Wheel</button></div>
     </div></div>`));
   const T = B.touch, wheelEl = E.touch.querySelector('.bt-wheel'), knob = wheelEl.querySelector('i'), lever = E.touch.querySelector('.bt-lever'), handle = lever.querySelector('i');
@@ -573,6 +610,8 @@ function buildTouch(root) {
   lever.addEventListener('pointerdown', e => { lp = e.pointerId; try { lever.setPointerCapture?.(lp); } catch { /* lifted already */ } lmove(e); e.preventDefault(); });
   lever.addEventListener('pointermove', e => { if (e.pointerId === lp) lmove(e); });
   for (const ev of ['pointerup', 'pointercancel']) lever.addEventListener(ev, e => { if (e.pointerId === lp) lp = null; });   // (the lever stays where it was left)
+  E.view = E.touch.querySelector('[data-a="view"]');
+  E.view.addEventListener('click', () => toggleHelm(!B.helmView));
   E.touch.querySelector('[data-a="neutral"]').addEventListener('click', () => { T.neutral = true; T.lever = 0; setLever(0); });
   E.touch.querySelector('[data-a="anchor"]').addEventListener('click', () => { T.anchor = true; });
   E.touch.querySelector('[data-a="exit"]').addEventListener('click', () => exit());
@@ -615,6 +654,7 @@ function hud(s, t) {
   const T = app.terrain, w = B.water; E.dep.textContent = w && T ? Math.max(0, w.level - T.pointHeight(s.x, s.z)).toFixed(1) : '–';
   E.fwd.style.width = `${Math.round(Math.max(0, s.lever) * 100)}%`; E.rev.style.width = `${Math.round(Math.max(0, -s.lever) * 100)}%`;
   E.gear.textContent = s.anchor ? '⚓' : s.lever > 0.02 ? 'F' : s.lever < -0.02 ? 'R' : 'N';
+  B.screen.draw(E.spd.textContent, E.hdg.textContent, E.dep.textContent, s.anchor ? 'A' : E.gear.textContent);
   const warn = s.aground ? 'AGROUND' : s.anchor ? 'ANCHORED' : B.cruise ? `CRUISE ▶ ${Math.round(Math.hypot(B.cruise.x - s.x, B.cruise.z - s.z))} m` : s.planing > 0.6 ? 'ON THE PLANE' : '';
   E.warn.textContent = warn; E.warn.classList.toggle('hidden', !warn);
   // on deck: what E does from here (and the phone's button for it)
@@ -653,19 +693,16 @@ function follow(b, row, now) {
 }
 function drawRemote(dt) {
   if (!remote.size && !Object.keys(rmesh).length) return;
-  mat ||= app.airports?.material || new THREE.MeshStandardMaterial({ vertexColors: true });
-  const n = {}, k = 1 - Math.exp(-dt * 8);
+  const k = 1 - Math.exp(-dt * 8);
   for (const b of remote.values()) {
-    let im = rmesh[b.type];
-    if (!im) { im = rmesh[b.type] = new THREE.InstancedMesh(boatGeometry(b.type), mat, 12); im.count = 0; im.frustumCulled = false; im.castShadow = true; im.name = `boats-${b.type}`; app.stage.scene.add(im); }
+    const batch = rmesh[b.type] ||= new MarineBatch(app.stage.scene, `boats-${b.type}`, far => boatGeometry(b.type, far), 105, 12);
     const ahead = Math.min(0.5, (performance.now() - b.at) / 1000);
     b.x += (b.tx + b.vx * ahead - b.x) * k; b.z += (b.tz + b.vz * ahead - b.z) * k; b.y += (b.ty - b.y) * k;
     b.h += angDiff(b.h, b.th) * k; b.p += (b.tp - b.p) * k; b.r += (b.tr - b.r) * k;
-    if ((n[b.type] ||= 0) >= 12) continue;
     const q = boatQuat({ heading: b.h, pitch: b.p, roll: b.r });
-    im.setMatrixAt(n[b.type]++, _m.compose(_p.set(b.x, b.y, b.z), _q.set(q.x, q.y, q.z, q.w), _s1));
+    batch.place(_m.compose(_p.set(b.x, b.y, b.z), _q.set(q.x, q.y, q.z, q.w), _s1), app.stage.camera.position);
     hullAt(`boat-${b.id}`, HULL_FORM[b.type], { m: _m });
   }
-  for (const [type, im] of Object.entries(rmesh)) { im.count = n[type] || 0; im.instanceMatrix.needsUpdate = true; }
+  for (const batch of Object.values(rmesh)) batch.finish();
 }
 void modulesOf; void WORLD_KINDS;

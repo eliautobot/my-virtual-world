@@ -1,4 +1,5 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+import { onRoof, ROOF, floorAt } from '/shared/constants.js';
 // Online players, friends, status and proximity chat (PLAN WP1.10, owner request 2026-09-28, DECISIONS C118).
 // - The Online players section of the info dock: your status (Online or Appear offline), who is online (friends first,
 //   then by name; click to fly there), friend requests to answer, requests you sent, and your friends who are offline.
@@ -58,7 +59,7 @@ function buildPanel(slot) {
   E.add.onsubmit = e => { e.preventDefault(); const i = E.add.querySelector('.name'); addFriend(i.value).then(ok => { if (ok) i.value = ''; }); };
   slot.addEventListener('click', onPanelClick);
 }
-const where = w => (!w ? '' : w.outside ? 'outside' : `${w.name}${Number.isInteger(w.f) ? `, floor ${w.f + 1}` : ''}`);
+const where = w => (!w ? '' : w.outside ? 'outside' : `${w.name}${w.f === ROOF ? ', roof' : Number.isInteger(w.f) ? `, floor ${w.f + 1}` : ''}`);
 function renderPanel() {
   if (!E.in) return;
   const can = auth.can('players.online');
@@ -132,7 +133,8 @@ function goTo(pid) {
   if (S.mode === 'play') return app.toast('Leave Play mode to fly the camera', '', 2200);
   const x = near ? near.extra.x : p.where.x, z = near ? near.extra.z : p.where.z;
   const ctx = near ? near.ctx : p.where.outside ? -1 : p.where.b * 64 + p.where.f;
-  if (ctx >= 0 && app.lookInside) { app.lookInside(ctx >> 6, ctx & 63); setTimeout(() => app.cam.flyTo(x, 0, z, 26), 350); }
+  if (onRoof(ctx)) { app.exitFocus?.(); app.cam.flyTo(x, floorAt(S.world.buildings[ctx >> 6], ROOF), z, 20); }
+  else if (ctx >= 0 && app.lookInside) { app.lookInside(ctx >> 6, ctx & 63); setTimeout(() => app.cam.flyTo(x, 0, z, 26), 350); }
   else { app.exitFocus?.(); app.cam.flyTo(x, 0, z, 34); }
 }
 

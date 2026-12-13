@@ -11,6 +11,7 @@
 // Which detail applies comes from the terrain worker per vertex (aSurfA: farm, rock, snow, forest; aSurfB: sand, wet),
 // from shared/biome.js.
 import * as THREE from 'three';
+import { wearUniforms, wearGLSL } from './tyre-wear.js';
 import { GU } from './scene.js';
 import { rf } from '../core/render-flags.js';
 import { noiseBytes } from './ground-noise.js';
@@ -86,7 +87,7 @@ float gNoise(vec2 p) {
 float gStripe(float x, float period, float fill, float px) {
   px = max(px * 0.35, fwidth(x));   // the coordinate's own footprint: no moiré where the rows run away from the eye
   float d = abs(fract(x / period) - 0.5) * period, hw = fill * period * 0.5, e = max(px, 1e-3);
-  return mix(fill, 1.0 - smoothstep(hw - e, hw + e, d), smoothstep(period * 0.7, period * 0.22, px));
+  return mix(fill, 1.0 - smoothstep(hw - e, hw + e, d), (1.0 - smoothstep(period * 0.22, period * 0.7, px)));
 }
 // Rows of plants seen from above: rows period apart whose width wanders along them (fill ± wob) — never ruled lines.
 float gRows(float x, float along, float period, float fill, float wob, float px) {
@@ -103,7 +104,7 @@ float gPlants(float x, float along, float period, float gap, float r, float px, 
   vec2 j = (vec2(gH21(vec2(pi, ri + seed)), gH21(vec2(ri, pi - seed))) - 0.5) * vec2(0.2, 0.3);
   float m = min(period, gap), rr = r * m * (0.75 + 0.5 * id), d = length(vec2((fa - j.x) * period, (fb - j.y) * gap)), e = max(px, 1e-3);
   rd = clamp(d / rr, 0.0, 1.0);
-  return mix(3.14 * rr * rr / (period * gap), 1.0 - smoothstep(rr - e, rr + e, d), smoothstep(m * 0.8, m * 0.25, px));
+  return mix(3.14 * rr * rr / (period * gap), 1.0 - smoothstep(rr - e, rr + e, d), (1.0 - smoothstep(m * 0.25, m * 0.8, px)));
 }
 // Round dots on a grid (cell size c, radius r as a fraction of the cell), jittered; fades to their coverage when tiny.
 float gDots(vec2 p, float c, float r, float px, float seed, out float id) {
@@ -111,7 +112,7 @@ float gDots(vec2 p, float c, float r, float px, float seed, out float id) {
   id = gH21(i + seed);
   vec2 j = (vec2(gH21(i + seed + 7.1), gH21(i + seed + 3.7)) - 0.5) * (1.0 - 2.0 * r);
   float d = length(f - j) * c, rr = r * c, e = max(px, 1e-3);
-  return mix(3.14 * r * r, 1.0 - smoothstep(rr - e, rr + e, d), smoothstep(c * 0.8, c * 0.25, px));
+  return mix(3.14 * r * r, 1.0 - smoothstep(rr - e, rr + e, d), (1.0 - smoothstep(c * 0.25, c * 0.8, px)));
 }
 // Cells of a jittered grid (size 1): (distance to the nearest point, distance to the cell's edge (≈ F2 − F1), the cell's
 // id); toC: from here to the nearest point (to tilt each cell as its own facet).
@@ -126,19 +127,34 @@ vec3 gVor(vec2 p, out vec2 toC) {
   d1 = sqrt(d1);
   return vec3(d1, (sqrt(d2) - d1) * 0.5, id);
 }
-// Smooth gradient noise (quintic fade: no creases along its grid when used as relief — value noise's showed as streaks
-// and lines in the lighting), about 0..1.
-float gSoft(vec2 p) {
-  vec2 i = floor(p), f = fract(p), u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-  float a0 = gH21(i) * 6.2832, a1 = gH21(i + vec2(1.0, 0.0)) * 6.2832, a2 = gH21(i + vec2(0.0, 1.0)) * 6.2832, a3 = gH21(i + vec2(1.0, 1.0)) * 6.2832;
-  float v = mix(mix(dot(vec2(cos(a0), sin(a0)), f), dot(vec2(cos(a1), sin(a1)), f - vec2(1.0, 0.0)), u.x),
-                mix(dot(vec2(cos(a2), sin(a2)), f - vec2(0.0, 1.0)), dot(vec2(cos(a3), sin(a3)), f - vec2(1.0, 1.0)), u.x), u.y);
-  return 0.5 + 0.75 * v;
+// Smooth drifts: evaluate height and its two slopes together. Taking
+// screen derivatives of an 8-bit height sample creates a lattice of dark
+// steps close to the snow. Corners are random; interpolation is highp.
+vec2 gDriftCorner(vec2 cell) {
+  #ifdef GD_NTEX
+    return texelFetch(uGNoise, ivec2(mod(cell, 256.0)), 0).zw * 2.0 - 1.0;
+  #else
+    float a = gH21(cell) * 6.2831853;
+    return vec2(cos(a), sin(a));
+  #endif
+}
+vec3 gDrift(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  vec2 a = gDriftCorner(i), b = gDriftCorner(i + vec2(1, 0));
+  vec2 c = gDriftCorner(i + vec2(0, 1)), d = gDriftCorner(i + vec2(1));
+  vec4 h = vec4(dot(a, f), dot(b, f - vec2(1, 0)), dot(c, f - vec2(0, 1)), dot(d, f - 1.0));
+  vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+  vec2 du = 30.0 * f * f * (f - 1.0) * (f - 1.0);
+  vec2 row = mix(h.xz, h.yw, u.x);
+  vec2 slope = mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+  slope += du * vec2(mix(h.y - h.x, h.w - h.z, u.y), row.y - row.x);
+  return vec3(mix(row.x, row.y, u.y), slope);
 }
 vec3 gLin(vec3 c) { return c * c * (0.8 + 0.2 * c); }   // sRGB → linear, close enough for ground colours
+// Shoreline fades use ordered smoothstep edges: reversed edges are undefined on mobile GLSL ES drivers.
 // A noise layer of f cycles per metre: at full strength while it spans several pixels, fading to its middle before it
 // would shimmer.
-float gO(float n, float f, float px) { return 0.5 + (n - 0.5) * smoothstep(0.5, 0.15, px * f); }
+float gO(float n, float f, float px) { return 0.5 + (n - 0.5) * (1.0 - smoothstep(0.15, 0.5, px * f)); }
 // Rock in one plane (q in metres; s: the joints' spacing): bedrock split by two sets of joints, each set roughly
 // parallel and wavy, its cracks opening in runs and closing again; the blocks between them each tilted a little and a
 // shade of their own; mottled weathering and grain. Returns (tone around 0.5, crack 0..1, height m).
@@ -150,7 +166,7 @@ vec3 gRockPlane(vec2 q, float s, float px) {
   float ea = max(fwidth(ja), 1e-4), eb = max(fwidth(jb), 1e-4), cw = 0.018, wa = max(cw, ea * 0.8), wb = max(cw, eb * 0.8);
   float ca = smoothstep(0.5 - wa - ea * 0.5, 0.5 - wa + ea * 0.5, abs(fract(ja) - 0.5)) * (cw / wa) * smoothstep(0.52, 0.72, gNoise(vec2(floor(ja + 0.5) * 3.7, dot(w, vec2(-0.56, 0.83)) * 0.7)));
   float cb = smoothstep(0.5 - wb - eb * 0.5, 0.5 - wb + eb * 0.5, abs(fract(jb) - 0.5)) * (cw / wb) * smoothstep(0.58, 0.76, gNoise(vec2(floor(jb + 0.5) * 5.1, dot(w, vec2(0.88, 0.48)) * 0.7)));
-  float vis = smoothstep(0.35, 0.12, max(ea, eb));
+  float vis = (1.0 - smoothstep(0.12, 0.35, max(ea, eb)));
   float crack = max(ca, cb) * vis;
   float mott = gNoise(w * 1.7) * 0.5 + gNoise(w * 4.1 + 5.0) * 0.3 + gNoise(w * 9.0 + 9.0) * 0.2;
   float grain = (gO(gNoise(q * 2.3), 2.3, px) * 0.5 + gO(gNoise(q * 6.1 + 4.0), 6.1, px) * 0.3) / 0.8 * 0.75 + 0.5 * 0.25;
@@ -166,7 +182,7 @@ vec3 gStones(vec2 p, float c, float fill, float px) {
   vec2 toC; vec3 v = gVor(p / c, toC);
   float rr = 0.24 + 0.17 * fract(v.z * 7.13), e = max(px / c, 0.01);
   float on = step(v.z, fill) * (1.0 - smoothstep(rr - e, rr + e, v.x));
-  float vis = smoothstep(c * 0.8, c * 0.2, px);
+  float vis = (1.0 - smoothstep(c * 0.2, c * 0.8, px));
   return vec3(mix(fill * 0.55, on, vis), sqrt(clamp(1.0 - v.x * v.x / (rr * rr), 0.0, 1.0)) * on * vis, v.z);
 }
 #ifdef GD_BAKE
@@ -190,7 +206,7 @@ vec3 gRockBaked(float L, vec2 q, vec2 dx, vec2 dy, float T, float s) {
 // gStones from the baked layer (64 cells a tile): (cover, dome, id)
 vec3 gStonesBaked(vec2 q, vec2 dx, vec2 dy, float c, float fill, float px) {
   vec4 t = gBake2(2.0, q, dx, dy, c * 64.0, 0.03);
-  float on = step(t.b, fill) * t.r, vis = smoothstep(c * 0.8, c * 0.2, px);
+  float on = (1.0 - smoothstep(fill-0.08, fill+0.08, t.b)) * t.r, vis = (1.0 - smoothstep(c * 0.2, c * 0.8, px));
   return vec3(mix(fill * 0.55, on, vis), t.g * on * vis, t.b);
 }
 #endif
@@ -201,7 +217,8 @@ vec3 gStonesBaked(vec2 q, vec2 dx, vec2 dy, float c, float fill, float px) {
  *  over tens of metres and is the same at every distance (no ring where close detail fades, no tile's edge), quiet
  *  close detail, the mountains' rock and snow worked out per pixel, sunlight dancing on the shallow sea floor. */
 const DETAIL_MAIN = /* glsl */`
-  float gBump = 0.0, gBumpL = 0.0, gSnowH = 0.0;   // fine relief (fades out soon), large relief (rock, swells), snow's swells
+  float gGloss = 0.0, gBump = 0.0, gBumpL = 0.0;
+  vec2 gSnowSlope = vec2(0.0);
   vec3 gGlow = vec3(0.0);
   {
     vec2 P = vGPos.xz;
@@ -209,13 +226,14 @@ const DETAIL_MAIN = /* glsl */`
     #ifdef GD_BAKE
     vec3 gDX = dFdx(vGPos), gDY = dFdy(vGPos);   // (for the baked layers' mip levels: here, outside every branch)
     #endif
+    float snowOffset = 0.0;
     float farm = vSurfA.x, forest = vSurfA.w, sand = vSurfB.x, wet = vSurfB.y;
     #ifdef GD_MAP
     {
       // the tile's ground map (render/terrain.worker.js): colour and kinds of ground per texel, not per mesh corner
       vec2 uv = ((P - uGMR.xy) / uGMR.z * uGMR.w + 0.5) / (uGMR.w + 1.0);
       vec4 ma = texture2D(uGMA, uv), mb = texture2D(uGMB, uv);
-      diffuseColor.rgb = ma.rgb * diffuse; forest = ma.a; farm = mb.r; sand = mb.g; wet = mb.b;
+      diffuseColor.rgb = ma.rgb * diffuse; forest = ma.a; farm = mb.r; sand = mb.g; wet = mb.b; snowOffset = (mb.a - 0.5) * 80.0;
     }
     #endif
     vec3 base = diffuseColor.rgb, col = base;
@@ -225,52 +243,45 @@ const DETAIL_MAIN = /* glsl */`
     // ---------- soft colour over the land, the same at every distance: lush and sunny patches tens of metres across,
     // gentle swells of tone (the grass tufts follow the same, render/terrain.worker.js)
     float v1 = gNoise(P * 0.012 + vec2(3.0, -7.0)), v2 = gNoise(P * 0.05 + vec2(1.0, 2.0)), v3 = gNoise(P * 0.021 - 9.0);
-    col *= mix(1.0, 0.93 + 0.12 * v1 + 0.06 * v2, land);
-    col = mix(col, col * vec3(1.08, 1.05, 0.8), smoothstep(0.62, 0.9, v3) * 0.3 * land * (1.0 - forest));
+    col *= mix(1.0, 0.53 + 0.40 * v1 + 0.23 * v2, land);
+    col = mix(col, col * vec3(1.38, 1.05, 0.67), smoothstep(0.35, 0.85, v3) * land * (1.0 - forest));
     // ---------- the mountains, per pixel: bare rock on the steep ground and high up, snow above the snowline on all but
     // the steepest faces — from the height and the smooth normal, never from a coarse tile's corners
     float mtn = clamp(1.0 - farm - sand - wet, 0.0, 1.0);
-    float L = ${SNOW_LINE.toFixed(1)} + (gNoise(P * 0.004 + 5.0) - 0.5) * 80.0, edgeN = gNoise(P * 0.045) * 0.6 + gNoise(P * 0.19) * 0.4;
+    float L = ${SNOW_LINE.toFixed(1)} + snowOffset, edgeN = gNoise(P * 0.045) * 0.6 + gNoise(P * 0.19) * 0.4;
     float rockP = max(smoothstep(0.34, 0.5, slopeP + (v2 - 0.5) * 0.06), smoothstep(L - 90.0, L - 30.0, vGPos.y)) * mtn;
-    float snowP = smoothstep(L - 12.0, L + 12.0, vGPos.y + (edgeN - 0.5) * 18.0) * (1.0 - smoothstep(0.5, 0.64, slopeP + (edgeN - 0.5) * 0.12)) * mtn;
+    // Wind scours exposed facets; pockets in the lee keep a deeper, broken snow lip.
+    float lee = dot(wn.xz, vec2(0.81, 0.58));
+    float snowP = smoothstep(L - 10.0, L + 15.0, vGPos.y + (edgeN - 0.5) * 24.0 + lee * 7.0) * (1.0 - smoothstep(0.5, 0.64, slopeP + (edgeN - 0.5) * 0.12)) * mtn;
     if (px < 1.1) {
-      float other = land * (1.0 - forest);
-      // ---------- meadows and woodland floor: quiet close detail (blades too small to draw singly), wild flowers
-      if (land > 0.02) {
-        #ifdef GD_BAKE
-        vec4 mA = gBake2(4.0, P, gDX.xz, gDY.xz, 10.0, 0.03);
-        float fine = mA.r, clump = gO(gNoise(P * 0.33), 0.33, px);
-        #else
-        float fine = gO(gNoise(P * 1.7 + 13.0), 1.7, px), clump = gO(gNoise(P * 0.33), 0.33, px);
-        #endif
-        vec3 g = col * (0.97 + 0.06 * (fine - 0.5) + 0.06 * (clump - 0.5));
-        // woodland floor: moss and leaf litter under the trees, darker and warmer, its edge uneven
-        float fo = smoothstep(0.3, 0.75, forest + (clump - 0.5) * 0.5 + (v3 - 0.5) * 0.3) * 0.45;
-        g = mix(g, col * mix(vec3(0.78, 0.72, 0.58), vec3(0.85, 1.0, 0.8), v2), fo);
-        // wild flowers in drifts that colour the meadow from afar (the 3D clumps stand in them close by)
+      float other = land * (1.0 - forest) * (1.0 - rockP);
+      // The ground carries only continuous, uneven changes of colour.
+      // Real grass and flowers stand above it; no painted leaves, discs
+      // or raised stamps on a cell grid, even at the closest zoom.
+      if (land > 0.02 && rockP < 0.999) {
+        const mat2 turn = mat2(0.8, -0.6, 0.6, 0.8);
+        float clump = gO(gNoise(P * 0.33 + vec2(v2, v3)), 0.33, px);
+        float fine = gO(gNoise(turn * P * 1.53 + 2.0 * clump), 1.53, px);
+        float fleck = gO(gNoise(P * 4.6 + vec2(fine, clump)), 4.6, px);
+        // Break up the sunny sward with ochre dry grass and shaded root pockets.
+        // Fade the fine bands with pixel size rather than adding relief to the mesh.
+        float fibre = gO(gNoise(turn * P * 13.2 + vec2(clump, fleck)), 13.2, px);
+        vec3 g = col * (0.91 + 0.39 * (clump - 0.5) + 0.32 * (fine - 0.5) + 0.28 * (fleck - 0.5) + 0.25 * (fibre - 0.5));
+        float hay = smoothstep(0.51, 0.85, 0.48 * v2 + 0.34 * fine + 0.18 * fleck);
+        g *= mix(vec3(0.91, 0.98, 0.92), vec3(1.59, 1.12, 0.71), hay * other);
+        float fo = smoothstep(0.3, 0.75, forest + (clump - 0.5) * 0.5 + (v3 - 0.5) * 0.3);
+        float moss = smoothstep(0.22, 0.78, clump + 0.24 * (fine - 0.5));
+        g *= mix(vec3(1.0), mix(vec3(1.82, 0.62, 0.55), vec3(0.93, 1.09, 0.72), moss), fo);
+        // Preserve the colour of the worker's wildflower patches at a
+        // distance, rather than drawing a field of regularly spaced dots.
         float patchN = gNoise(P * 0.035 + vec2(17.0, -9.0)) * 0.7 + gNoise(P * 0.11 + 3.0) * 0.3;
         float drift = smoothstep(0.58, 0.8, patchN) * other;
         if (drift > 0.01) {
-          float k1 = gNoise(P * 0.009 + 5.0), k2 = gNoise(P * 0.013 - 11.0);
-          vec3 fc = mix(mix(vec3(0.95, 0.3, 0.25), vec3(1.0, 0.85, 0.3), smoothstep(0.35, 0.65, k1)), mix(vec3(0.5, 0.6, 0.98), vec3(0.8, 0.5, 0.9), smoothstep(0.35, 0.65, k1)), smoothstep(0.4, 0.7, k2));
-          float id1, id2;
-          #ifdef GD_BAKE
-          id1 = mA.b;
-          float cov = mA.g * step(id1, 0.15 + 0.7 * drift);
-          #ifndef GD_LITE
-          { const mat2 R2 = mat2(0.8, -0.6, 0.6, 0.8); vec4 mB = gBake2(5.0, R2 * P + 7.3, R2 * gDX.xz, R2 * gDY.xz, 10.0, 0.03); cov += mB.r * step(mB.g, 0.1 + 0.5 * drift) * 0.9; }
-          #endif
-          #else
-          float cov = gDots(P, 0.31, 0.17, px, 1.0, id1) * step(id1, 0.15 + 0.7 * drift);
-          #ifndef GD_LITE
-          cov += gDots(P * mat2(0.8, 0.6, -0.6, 0.8) + 7.3, 0.47, 0.13, px, 2.0, id2) * step(id2, 0.1 + 0.5 * drift) * 0.9;
-          #endif
-          #endif
-          vec3 fcol = mix(gLin(fc), gLin(vec3(0.98, 0.97, 0.92)), step(0.85, id1));
-          g = mix(g, fcol, clamp(cov * drift * 1.3, 0.0, 0.6));
+          float k = smoothstep(0.4, 0.7, gNoise(P * 0.013 - 11.0));
+          vec3 hue = mix(vec3(1.22, 1.02, 0.79), vec3(1.03, 0.95, 1.35), k);
+          g *= mix(vec3(1.0), hue, drift * (0.25 + 0.75 * clump));
         }
         col = mix(col, g, land * near);
-        gBump += (fine - 0.5) * 0.02 * other;
       }
       // ---------- sand: warm cream, soft swells, the faintest wind ripples close by, a shell here and there
       if (sand > 0.02) {
@@ -281,11 +292,15 @@ const DETAIL_MAIN = /* glsl */`
         #else
         float warp = gNoise(P * 0.08) * 4.0 + gNoise(P * 0.31) * 0.8;
         float ph = dot(P, vec2(0.62, 0.78)) * 7.0 + warp * 3.0;
-        float ripA = smoothstep(0.35, 0.7, gNoise(P * 0.045 + 4.0)) * smoothstep(1.2, 0.4, fwidth(ph));
+        float ripA = smoothstep(0.35, 0.7, gNoise(P * 0.045 + 4.0)) * (1.0 - smoothstep(0.4, 1.2, fwidth(ph)));
         float rip = (sin(ph) + 0.3 * sin(ph * 2.0 + 1.0)) * 0.4 + 0.5, big = gNoise(P * 0.02 + 7.0);
         float id; float shell = gDots(P, 0.7, 0.06, px, 71.0, id) * step(id, 0.05);
         #endif
-        vec3 sc = col * (0.98 + 0.02 * (rip - 0.5) * ripA + 0.06 * (big - 0.5)) + shell * 0.08;
+        vec3 sc = col * (0.96 + 0.15 * (rip - 0.5) * ripA + 0.1 * (big - 0.5)) + shell * 0.08;
+        #ifdef GD_BAKE
+        sc *= 1.0 + 0.17 * (sd.b - 0.5);
+        gBump += 0.003 * sd.b * sand;
+        #endif
         col = mix(col, sc, sand * near);
         gBump += rip * ripA * 0.015 * sand; gBumpL += big * 0.15 * sand * near;
       }
@@ -299,17 +314,22 @@ const DETAIL_MAIN = /* glsl */`
         #endif
         vec3 sandy = gLin(vec3(0.7, 0.64, 0.5)) * (0.92 + 0.12 * en), mud = gLin(vec3(0.5, 0.45, 0.35));
         vec3 pc = gLin(mix(vec3(0.58, 0.56, 0.52), vec3(0.68, 0.65, 0.59), pb.z)) * (0.9 + 0.12 * pb.y);
-        vec3 bank = mix(mix(sandy, mud, smoothstep(0.5, 0.9, wet)), pc, pb.x * 0.4 * (1.0 - 0.7 * smoothstep(0.8, 1.0, wet)));   // pebbles a quiet part of the bank, fewer in the bed
+        vec3 silt = mix(sandy, mud, smoothstep(0.5, 0.9, wet));
+        silt = mix(silt, base * (0.79 + en * 0.39), smoothstep(0.58, 0.98, wet) * 0.94);
+        vec3 bank = mix(silt, pc, pb.x * 0.72 * (1.0 - 0.84 * smoothstep(0.8, 1.0, wet)));   // pebbles a quiet part of the bank, fewer in the bed
         gBump += pb.y * 0.03 * m;
-        col = mix(col, bank, m * near + (1.0 - near) * m * 0.0);
+        col = mix(col, bank, m * near);
       }
     }
     // ---------- rock: soft greys, cooler and darker on the cliffs and warmer on the ledges, broad gentle mottling;
     // close up faint joints and grain (plates of stone with cracks between, seen in the face's own plane)
-    if (rockP > 0.01) {
+    if (rockP > 0.01 && snowP < 0.999) {
       float m1 = gNoise(P * 0.018 + vGPos.y * 0.012), m2 = gNoise(P * 0.07 + 4.0);
-      vec3 rc = gLin(mix(vec3(0.5, 0.5, 0.49), vec3(0.66, 0.64, 0.6), m1 * 0.7 + m2 * 0.3));
-      rc *= mix(1.04, 0.86, smoothstep(0.4, 0.9, slopeP));
+      vec3 rc = gLin(mix(vec3(0.36, 0.385, 0.405), vec3(0.67, 0.60, 0.51), m1 * 0.7 + m2 * 0.3));
+      // Long, fractured scree fans and cooler buttresses read at flying height, too.
+      float outcrop = smoothstep(0.32, 0.77, v2 * 0.38 + m1 * 0.44 + edgeN * 0.18 + lee * 0.16);
+      rc *= mix(vec3(0.68,0.74,0.86), vec3(1.14,1.08,0.98), outcrop);
+      rc *= mix(1.04, 0.76, smoothstep(0.4, 0.9, slopeP));
       if (px < 1.1) {
         vec3 rk = vec3(0.0);
         #if defined(GD_BAKE) && defined(GD_LITE)
@@ -333,20 +353,24 @@ const DETAIL_MAIN = /* glsl */`
         if (aw.x > 0.03) rk += gRockPlane(vec2(vGPos.z, vGPos.y * 1.4), 3.2, px) * aw.x;
         if (aw.z > 0.03) rk += gRockPlane(vec2(vGPos.x, vGPos.y * 1.4), 3.2, px) * aw.z;
         #endif
-        rc *= mix(1.0, (0.95 + 0.22 * (rk.x - 0.5)) * (1.0 - 0.25 * rk.y), near);
+        rc *= mix(1.0, (0.95 + 0.54 * (rk.x - 0.5)) * (1.0 - 0.47 * rk.y), near);
         // loose stones on the gentler slopes
-        float scr = smoothstep(0.42, 0.3, slopeP) * near * (1.0 - snowP);
+        float scr = (1.0 - smoothstep(0.3, 0.42, slopeP)) * near * (1.0 - snowP);
         #ifdef GD_LITE
-        scr *= smoothstep(0.3, 0.12, px);   // (phones: the loose stones only close by — farther off they are under a pixel)
+        scr *= (1.0 - smoothstep(0.12, 0.3, px));   // (phones: the loose stones only close by — farther off they are under a pixel)
         #endif   // (under the snow: none — their relief showed through it as rings)
         if (scr > 0.01) {
           #ifdef GD_BAKE
-          vec3 st = gStonesBaked(P, gDX.xz, gDY.xz, 0.6, 0.55, px);
+          vec3 st = gStonesBaked(P, gDX.xz, gDY.xz, 0.46, 0.39, px);
           #else
-          vec3 st = gStones(P, 0.6, 0.55, px);
+          vec3 st = gStones(P, 0.46, 0.39, px);
           #endif
-          rc = mix(rc, gLin(mix(vec3(0.6, 0.59, 0.56), vec3(0.74, 0.72, 0.67), st.z)) * (0.9 + 0.15 * st.y), st.x * scr * 0.7);
-          gBump += st.y * 0.04 * scr;
+          // Talus takes the local bed colour. Break up continuous polka-dot fields into
+          // sparse debris fans with varied, darker fragments in the same geological family.
+          float fan = scr * smoothstep(0.28, 0.74, m2);
+          vec3 chip = rc * mix(vec3(0.48,0.47,0.45), vec3(1.23,1.21,1.18), fract(st.z*6.7));
+          rc = mix(rc, chip * (0.84 + 0.31*st.y), st.x * fan);
+          gBump += st.y * 0.035 * fan;
         }
         rc = mix(rc, rc * vec3(0.96, 1.05, 0.84), smoothstep(0.7, 0.88, gNoise(P * 0.3 + 31.0)) * 0.35 * (1.0 - slopeP) * near);   // lichen
         gBumpL += rk.z * 0.6 * near * (1.0 - snowP);
@@ -375,22 +399,19 @@ const DETAIL_MAIN = /* glsl */`
       }
       col = mix(col, rc, rockP);
     }
-    // ---------- snow: soft pillows and drifts, blue in its hollows, lit through (2026-10-03, phone: "smooth fluffy
-    // snow", not harsh). Big rounded swells of a few metres to tens, no fine pattern; their relief is drawn at every
-    // quality (cheap: three noise layers and the pixel's derivatives), the snow a little off pure white so it shades.
+    // ---------- snow: broad soft drifts and blue hollows. No sand
+    // texture, view-dependent square sparkles or quantised height grid.
     if (snowP > 0.01) {
-      float p1 = gSoft(P * 0.05 + 3.0), p2 = gSoft(P * mat2(0.8, 0.6, -0.6, 0.8) * 0.15 - 5.0), p3 = gO(gSoft(P * mat2(0.6, -0.8, 0.8, 0.6) * 0.42 + 9.0), 0.42, px);
-      float pil = p1 * 0.55 + p2 * 0.3 + p3 * 0.15;
-      vec3 sc = gLin(vec3(0.9, 0.92, 0.96)) * (0.95 + 0.06 * pil);
-      sc = mix(sc * vec3(0.8, 0.87, 1.0), sc, smoothstep(0.22, 0.62, pil));   // blue in the hollows
-      float glint = 0.0;
-      #ifndef GD_LITE
-      vec3 vd = normalize(vGPos - cameraPosition);
-      glint = step(0.996, gH21(floor(P * 7.0) + floor(vd.xz * 9.0) * 31.0)) * smoothstep(0.06, 0.02, px) * uGDay;
-      #endif
-      col = mix(col, sc + glint * 0.5, snowP);
-      gGlow += sc * 0.05 * snowP * uGDay;
-      gSnowH = (p1 * 2.2 + p2 * 0.8 + p3 * 0.2) * snowP;
+      const mat2 wind = mat2(0.8, 0.6, -0.6, 0.8);
+      vec3 wide = gDrift(P * 0.041 + 3.0);
+      vec3 soft = gDrift(wind * P * 0.147 - 5.0);
+      float pil = 0.5 + 0.42 * wide.x + 0.21 * soft.x;
+      vec3 sc = gLin(vec3(0.79, 0.842, 0.917)) * (0.80 + 0.23 * pil);
+      sc = mix(sc * vec3(0.65, 0.79, 0.98), sc, smoothstep(0.22, 0.68, pil));
+      col = mix(col, sc, snowP);
+      gGlow += sc * 0.018 * snowP * uGDay;
+      // Rotate slopes back into world XZ and filter beyond their footprint.
+      gSnowSlope = (wide.yz * 0.071 + (soft.yz * wind) * 0.052 * (1.0 - smoothstep(1.0, 3.0, px))) * snowP;
       gBumpL = mix(gBumpL, 0.0, snowP);   // (nothing of the ground under it shows through)
       gBump *= 1.0 - snowP;
     }
@@ -406,7 +427,7 @@ const DETAIL_MAIN = /* glsl */`
       vec3 cb = gVor(q * 1.3 * mat2(0.8, 0.6, -0.6, 0.8) - vec2(t * 0.05, -t * 0.04) + 7.0, toC);
       cs = cs * 0.6 + (1.0 - smoothstep(0.0, 0.05 + e, cb.y)) * 0.4;
       #endif
-      float k = smoothstep(0.05, 0.5, dw) * (1.0 - smoothstep(1.5, 5.5, dw)) * smoothstep(0.3, 0.1, px) * (0.3 + 0.7 * uGDay);
+      float k = smoothstep(0.05, 0.5, dw) * (1.0 - smoothstep(1.5, 5.5, dw)) * (1.0 - smoothstep(0.1, 0.3, px)) * (0.3 + 0.7 * uGDay);
       col += gLin(vec3(0.85, 0.98, 0.92)) * cs * 0.16 * k;
     }
     // farmland at every distance: each field its own crop's colour with crisp, smoothed edges (2026-10-03: from
@@ -479,7 +500,7 @@ const DETAIL_MAIN = /* glsl */`
         fc = mix(soil, gLin(vec3(0.35, 0.52, 0.25)), r); fc = mix(fc, gLin(tc) * (0.85 + 0.2 * pid), r * (0.45 + 0.55 * fl));
       } else {               // ploughed: rounded furrows that wander a little, clods on their ridges
         float ph = rowsC * 13.96 + gNoise(vec2(rowsA * 0.15, rowsC * 0.05)) * 2.0;
-        float fa = smoothstep(1.4, 0.4, fwidth(ph)), ridge = (sin(ph) * 0.5 + 0.5);
+        float fa = (1.0 - smoothstep(0.4, 1.4, fwidth(ph))), ridge = (sin(ph) * 0.5 + 0.5);
         float cl = gO(gNoise(P * 4.0), 4.0, px) * 0.6 + gO(gNoise(P * 11.0), 11.0, px) * 0.4;
         fc = soil * (0.86 + 0.22 * (ridge - 0.5) * fa + 0.25 * (cl - 0.5) * (0.6 + 0.4 * ridge)); gBump += (ridge * 0.06 * fa + cl * 0.05);
       }
@@ -488,6 +509,19 @@ const DETAIL_MAIN = /* glsl */`
       fc = mix(fc, base * (0.96 + 0.08 * v1), 0.28);   // softer rows: the field's own colour shows through
       // the field's edge: hedge bottom, dry-stone wall, or the grass margin
       vec3 edge = grass;
+      #ifdef GD_STANDING
+      // The birds-eye planting pattern is not painted under the individual stalks.
+      if (c == 0 || c == 7 || c == 1 || c == 8 || c == 9) {
+        float close = 1.0 - smoothstep(16.0, 36.0, length(vViewPosition));
+        float weedy = smoothstep(0.48, 0.78, sn * 0.45 + gNoise(P * 0.77) * 0.55);
+        float furrow = smoothstep(0.32, 0.86, sn*0.6 + nf*0.4);
+        float period = c == 0 ? 1.5 : c == 1 ? 0.9 : c == 7 ? 1.2 : c == 8 ? 1.6 : 0.7;
+        float roots = 1.0 - smoothstep(0.08, 0.48, abs(fract(rowsC/period) - 0.5));
+        vec3 earth = mix(soil * (0.32 + sn * 0.49 + furrow * 0.21), grass * 0.42, weedy * 0.68);
+        fc = mix(fc, earth * (1.0 - 0.52 * roots), close);
+        gBump *= 1.0 - close;
+      }
+      #endif
       float aw = max(0.25, px * 0.8);   // edges smoothed over the pixel's footprint
       float onEdge = 1.0 - smoothstep(edgeHalf(kmin) - aw, edgeHalf(kmin) + aw, dmin);
       if (kmin == 0) edge = mix(grass, gLin(vec3(0.16, 0.27, 0.11)) * (0.75 + 0.5 * n1), onEdge);
@@ -495,8 +529,19 @@ const DETAIL_MAIN = /* glsl */`
       float inside = smoothstep(-aw, aw, cropIn);
       col = mix(col, mix(edge, fc, inside), farm);
     }
-    gBump = gBump * smoothstep(0.4, 0.05, px) * 0.6 + gBumpL * 0.8 + gSnowH;
-    diffuseColor.rgb = col;
+    // Torn stubble, then darker twin ruts over the field/grass detail.
+    vec2 wheelPath = tireWear(P) * (1.0 - smoothstep(0.22, 0.65, px));
+    if (wheelPath.x + wheelPath.y > 0.001) {
+      float bits = gNoise(P * vec2(17.0, 9.0));
+      vec3 earth = mix(gLin(vec3(0.34, 0.235, 0.128)), col * 0.5, max(sand, snowP));
+      earth *= 0.69 + 0.62 * bits;
+      col = mix(col, mix(earth, base * vec3(1.05, 0.82, 0.62), bits), wheelPath.y * 0.95);
+      col = mix(col, earth, wheelPath.x * 0.86);
+      gBump += (bits * 0.17 - 0.38) * wheelPath.x;
+    }
+    gBump = gBump * (1.0 - smoothstep(0.05, 0.4, px)) * 0.6 + gBumpL * 0.8;
+    gGloss = max(wet * 0.32, max(rockP * 0.13, snowP * 0.24));
+    diffuseColor.rgb = mix(col, vec3(0.37, 0.52, 0.64), 0.13 * uGDay * smoothstep(175.0, 730.0, length(vViewPosition)) * (1.0 - snowP));
   }
 `;
 
@@ -504,12 +549,14 @@ const BUMP_MAIN = /* glsl */`
   {   // (phones: the snow's swells only; no branch round it — derivatives need every pixel of the quad)
     // bump from the detail's height (derivatives across the pixel), as three's bump map does
     #ifdef GD_LITE
-    float bH = gSnowH;
+    float bH = gBumpL * 0.37;
     #else
     float bH = gBump;
     #endif
     vec3 sp = -vViewPosition, sx = dFdx(sp), sy = dFdy(sp);
-    vec2 dH = vec2(dFdx(bH), dFdy(bH)) * 0.9;
+    vec2 dH = vec2(dFdx(bH), dFdy(bH));
+    dH += vec2(dot(gSnowSlope, dFdx(vGPos.xz)), dot(gSnowSlope, dFdy(vGPos.xz)));
+    dH *= 0.9;
     vec3 R1 = cross(sy, normal), R2 = cross(normal, sx);
     float det = dot(sx, R1) * faceDirection;
     vec3 grad = sign(det) * (dH.x * R1 + dH.y * R2);
@@ -532,7 +579,7 @@ export function groundNoise() {
   return noiseTex;
 }
 
-export function groundDetail(material, { lite = false, sea = -1e4, map = null, bake = null } = {}) {
+export function groundDetail(material, { lite = false, standing = false, sea = -1e4, map = null, bake = null } = {}) {
   const prev = material.onBeforeCompile, ntex = rf('noise');
   material.onBeforeCompile = (sh, r) => {
     prev?.call(material, sh, r);
@@ -541,14 +588,16 @@ export function groundDetail(material, { lite = false, sea = -1e4, map = null, b
     if (map) { sh.uniforms.uGMA = { value: map.A }; sh.uniforms.uGMB = { value: map.B }; sh.uniforms.uGMR = { value: map.rect }; }
     sh.uniforms.uGTime = GU.uTime; sh.uniforms.uGWind = GU.uWind; sh.uniforms.uGSway = GU.uSway; sh.uniforms.uGDay = GU.uDay; sh.uniforms.uGSea = { value: sea };
     sh.vertexShader = 'attribute vec4 aSurfA, aSurfB;\nvarying vec4 vSurfA, vSurfB;\nvarying vec3 vGPos;\n' + sh.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\n  vGPos = (modelMatrix * vec4(transformed, 1.0)).xyz; vSurfA = aSurfA; vSurfB = aSurfB;');
-    sh.fragmentShader = DETAIL_GLSL + sh.fragmentShader
+    Object.assign(sh.uniforms, wearUniforms);
+    sh.fragmentShader = wearGLSL + DETAIL_GLSL + sh.fragmentShader
       .replace('#include <color_fragment>', `#include <color_fragment>\n${DETAIL_MAIN}`)
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n  roughnessFactor *= 1.0 - gGloss;')
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>\n${BUMP_MAIN}`)
       .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n  totalEmissiveRadiance += gGlow;');
-    sh.fragmentShader = (lite ? '#define GD_LITE\n' : '') + (map ? '#define GD_MAP\n' : '') + (ntex ? '#define GD_NTEX\n' : '') + (bake ? '#define GD_BAKE\n' : '') + sh.fragmentShader;
+    sh.fragmentShader = (standing ? '#define GD_STANDING\n' : '') + (lite ? '#define GD_LITE\n' : '') + (map ? '#define GD_MAP\n' : '') + (ntex ? '#define GD_NTEX\n' : '') + (bake ? '#define GD_BAKE\n' : '') + sh.fragmentShader;
   };
   const key = material.customProgramCacheKey?.bind(material);
-  material.customProgramCacheKey = () => `${key ? key() : ''}|ground3${lite ? '-lite' : ''}${map ? '-map' : ''}${ntex ? '-nt' : ''}${bake ? '-bk' : ''}`;
+  material.customProgramCacheKey = () => `${key ? key() : ''}|ground6${standing ? '-standing' : ''}${lite ? '-lite' : ''}${map ? '-map' : ''}${ntex ? '-nt' : ''}${bake ? '-bk' : ''}`;
   if (map) material.userData.gm = map;
   return material;
 }

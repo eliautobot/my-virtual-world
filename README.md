@@ -10,8 +10,9 @@ make new ones on any AI model, with your own keys. Everything runs in the browse
 
 ![The starting city from above](docs/images/city.jpg)
 
-> **Release 2** is rebuilt from the ground up: a new engine, a new city and new agents. Coming from release 1 (the retro
-> pixel-art virtual office)? Your License Key works here too. What's new: [CHANGELOG.md](CHANGELOG.md).
+> **Version 4.0.0** adds shared taxi rides, real-time clocks, more detailed interiors and wildlife, and faster entry into the world.
+> Upgrading from 3.x? [Back up first and switch to the version 4 image](docs/INSTALL.md#updating).
+> See the [full release notes](CHANGELOG.md).
 
 ## What you get
 

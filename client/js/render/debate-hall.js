@@ -29,14 +29,16 @@
 //   folded back, a low wall with railings along the road. All of it the hall's (aB: its building): the cutaway cuts it
 //   like any building's walls.
 import * as THREE from 'three';
+import { Plantings } from './urban-plants.js';
 import { S, bus } from '../core/state.js';
-import { FB, treeRound } from './furniture.js';
+import { FB } from './furniture.js';
 import { makeFurnMat, SURFACE } from './mats.js';
 import { GU } from './scene.js';
 import { lettering } from './airport.js';
 import { setLampHeads } from './lamp-light.js';
 import { modulesOf } from '/shared/world-modules.js';
 import { toWorldAt } from '/shared/airport-layout.js';
+import { lancet, standard } from './debate-carving.js';
 import { poly, solid, archCurve, faceNormal } from './geom-kit.js';
 import { DEB_HALL, DEB_WALL, DEB_RIDGE, DEB_PORCH, DEB_TOWER, DEB_BAY, DEB_BAYS, DEB_LANTERN, DEB_LAWNS, DEB_PARKING, DEB_DRIVE, DEB_ROAD_END, DEB_BOARD, DEB_SURFACES,
   DEB_HEDGE, DEB_GATE, DEB_LAMPS, DEB_WALK, lawnPlan } from '/shared/debate-layout.js';
@@ -604,6 +606,54 @@ function corners(f) {
 }
 
 // ------------------------------------------------------------------ inside
+/** Tall carved bays on the end wall. Keep the centre free for the actual hanging screen
+ *  (and the aisle behind the dais clear); everything is batched into the hall's oak shell. */
+function chamberWall(f) {
+  f.push(si0 + .08, 0, 0, Math.PI / 2);
+  for (const y of [1.12, 2.422, 7.88, 8.17]) {
+    oak(f, C.oakD); f.box(-9.5, y, 0, 9.5, y + .113, .088);
+    f.col('#b77f44'); f.box(-9.5, y + .08, .088, 9.5, y + .11, .106);
+  }
+  for (let i = -8; i < 8; i++) {
+    const x = (i + .5) * 1.174;
+    oak(f, '#85492c'); f.box(x - .52, .298, 0, x + .52, 1.052, .038);
+    oak(f, '#54301e'); f.box(x - .446, .374, .038, x + .446, .979, .059);
+    lancet(f, x, 1.287, 0, .932, 1.079);
+  }
+  // Under the picture: a shallow fan of organ-pipe mouldings rising behind the chair.
+  for (let i = -7; i <= 7; i++) {
+    const x = .318 * i, h = 4.19 - .124 * Math.abs(i);
+    oak(f, '#50291a'); f.box(x - .133, 2.54, 0, x + .133, h, .069);
+    oak(f, C.oakL); f.box(x - .065, 2.54, .069, x + .065, h - .032, .102);
+    f.col(C.gold).box(x - .134, h - .031, .067, x + .134, h, .109);
+  }
+  for (const side of [-1, 1]) {
+    const x = side * 5.93;
+    // A tall textile between slender paired arches and two lanterns.
+    for (const u of [3.456, 4.531, 7.324, 8.398]) lancet(f, side * u, 2.664, 0, .957, 5.053, '#603320');
+    oak(f, C.oakD); f.box(x - .115, 7.281, 0, x + .115, 7.637, .215);
+    standard(f, x, 7.457, .195, 1.586, 4.609);
+    for (const offset of [2.77, 9.182]) {
+      f.push(side * offset);
+      oak(f, C.oakD); f.box(-.177, .18, 0, .177, 8.274, .175);
+      oak(f, C.oakL); f.box(-.089, .215, .175, .089, 8.18, .206);
+      for (const y of [.323, 2.377, 7.822]) {
+        oak(f); f.box(-.239, y, 0, .239, y + .195, .247);
+        f.col(C.gold).box(-.243, y + .195, 0, .243, y + .23, .25);
+      }
+      f.col(C.iron).box(-.046, 3.681, .202, .046, 3.773, .434);
+      f.col(C.gold).lathe(0, .438, [[0, 3.496], [.084, 3.628], [.064, 3.734], [.19, 3.889], [.19, 3.95]], 8);
+      f.col(C.glow, 0, 2).cyl(0, .438, .153, 3.948, 4.479, 8, .179, false);
+      f.col(C.iron);
+      for (const s of [-1, 1]) f.box(.12 * s - .018, 3.923, .523, .12 * s + .018, 4.49, .577);
+      f.col(C.gold).lathe(0, .438, [[.216, 4.479], [.219, 4.551], [.056, 4.671], [0, 4.802]], 8);
+      f.pop();
+    }
+  }
+  f.pop();
+}
+
+
 function interior(f) {
   // dressed limestone over oak panelling with its grain (stiles, rails, a cornice), stone wall shafts
   f.col(C.plaster, 0, SURFACE.ashlar);
@@ -625,7 +675,7 @@ function interior(f) {
   const onPanel = (side, d) => [Math.min(side * (fi - 0.06), side * (fi - 0.06 - d)), Math.max(side * (fi - 0.06), side * (fi - 0.06 - d))];
   for (let s = si0 + 1.0; s < si1 - 0.5; s += 1.05) for (const side of [-1, 1]) { const [z0, z1] = onPanel(side, 0.035); f.box(s - 0.05, 0.25, z0, s + 0.05, 3.45, z1); }
   for (let s = si0 + 1.0; s < si1 - 0.5; s += 1.05) for (const side of [-1, 1]) for (const y of [1.2, 2.4]) { const [z0, z1] = onPanel(side, 0.025); f.box(s, y - 0.03, z0, s + 1.0, y + 0.03, z1); }
-  for (let z = -9.0; z <= 9.0; z += 1.2) f.box(si0 + 0.08, 0.25, z - 0.05, si0 + 0.115, 8.2, z + 0.05);
+  chamberWall(f);
   // stone wall shafts at each truss, a carved corbel at the top; a brass sconce on each
   for (const s of buttressS) for (const side of [-1, 1]) {
     if (s < si0 + 0.3 || s > si1 - 0.3) continue;
@@ -738,30 +788,15 @@ function lamp(g, s, fz, h = 3.6) {
   lampSpots.push([s, fz]);   // (its light on the ground after dark: build, render/lamp-light.js)
 }
 let lampSpots = [];
-/** A low box hedge, clipped, a rounded top. */
-function hedge(g, s0, f0, s1, f1) {
-  const h = DEB_HEDGE.h;
-  g.col(C.hedge, 0, SURFACE.foliage);
-  g.box(s0, G, f0, s1, G + h - 0.16, f1);
-  const ds = (s1 - s0) > (f1 - f0) ? 0 : 0.1, df = ds ? 0 : 0.1;
-  g.box(s0 + ds, G + h - 0.16, f0 + df, s1 - ds, G + h, f1 - df);
-}
-function flowers(g, s0, f0, s1, f1, seed) {
+// Repeated flower drifts fitted to each strip between the walks.
+function flowers(g, plants, s0, f0, s1, f1, seed) {
   g.col(C.soil); g.box(s0, G, f0, s1, G + 0.07, f1, 'b');
-  const n = Math.max(2, Math.round((s1 - s0) / 0.42)), m = Math.max(1, Math.round((f1 - f0) / 0.42));
-  for (let i = 0; i < n; i++) for (let j = 0; j < m; j++) {
-    const h = Math.sin((i * 12.9898 + j * 78.233 + seed) * 43758.5453) % 1, k = Math.abs(Math.round(h * 997)) % FLOWERS.length;
-    const s = s0 + (i + 0.5) * (s1 - s0) / n, fz = f0 + (j + 0.5) * (f1 - f0) / m;
-    g.col('#3f6b33'); g.sph(s, G + 0.16, fz, 0.17, 0.14, 0.17, 5, 3);
-    g.col(FLOWERS[k]); g.sph(s, G + 0.3, fz, 0.12, 0.08, 0.12, 5, 3);
+  const n = Math.max(1, Math.round((f1 - f0) / 1.8)), step = (f1 - f0) / n;
+  for (let i = 0; i < n; i++) {
+    const tint = FLOWERS[(Math.floor(Math.abs(seed)) + i) % FLOWERS.length];
+    plants.add('border', (s0 + s1) / 2, G + .07, f0 + step * (i + .5), Math.PI / 2, tint, [step / 2, 1, s1 - s0]);
   }
 }
-/** A clipped yew: a cone on a short trunk. */
-function yew(g, s, fz, h = 2.6, r = 0.85) {
-  g.col('#4b3424'); g.cyl(s, fz, 0.08, G, G + 0.3, 6);
-  g.col(C.yew, 0, SURFACE.foliage); g.cyl(s, fz, r, G + 0.25, G + h, 8, 0.04);
-}
-function boxBall(g, s, fz, r = 0.48) { g.col(C.hedge, 0, SURFACE.foliage); g.sph(s, G + r * 0.92, fz, r, r * 0.92, r, 8, 6); }
 /**
  * A lawn's walks and the gravel round where they meet (the product owner, 2026-12-04: the walks' edges ran on across the
  * round and its edge across the walks — "make sure those intersections are trimmed"): the round one surface; each walk
@@ -863,7 +898,8 @@ function gateway(g) {
   }
   return plates;
 }
-function grounds(g) {
+function grounds(g, plants) {
+  const hedge = (a, b, c, d) => plants.hedge(a, b, c, d, G, DEB_HEDGE.h, C.hedge);
   const P0 = G - 0.02, P1 = G + 0.015, M1 = G + 0.03;
   for (const [s0, f0, s1, f1, kind] of DEB_SURFACES) {
     if (kind === 'paving') g.col(C.paving, 0, SURFACE.flags); else if (kind === 'gravel') g.col(C.gravel, 0, SURFACE.gravel); else g.col(C.asphalt);
@@ -874,21 +910,21 @@ function grounds(g) {
     const plan = lawnPlan(L);
     g.col(C.grass, 0, SURFACE.lawn); g.box(L.s0, P1, L.f0, L.s1, M1, L.f1, 'b');
     walksAndRound(g, L, plan, M1);
-    for (const h of plan.hedges) hedge(g, ...h);
+    for (const h of plan.hedges) hedge(...h);
     // flower borders inside the long hedges, a quarter at a time (the walks cross them)
     const w = DEB_HEDGE.w, b = 0.9;
     for (const [fa, fb] of [[L.f0 + w, plan.mf - 1.0], [plan.mf + 1.0, L.f1 - w]]) {
       const lo = Math.min(fa, fb), hi = Math.max(fa, fb);
-      flowers(g, L.s0 + w, lo + 0.2, L.s0 + w + b, hi - 0.2, k * 31 + lo);
-      flowers(g, L.s1 - w - b, lo + 0.2, L.s1 - w, hi - 0.2, k * 17 + hi);
+      flowers(g, plants, L.s0 + w, lo + 0.2, L.s0 + w + b, hi - 0.2, k * 31 + lo);
+      flowers(g, plants, L.s1 - w - b, lo + 0.2, L.s1 - w, hi - 0.2, k * 17 + hi);
     }
     // a clipped yew in each corner, inside: clear of the hedges and of the flower borders along the long sides
     const yr = 0.72, ys = w + b + 0.25 + yr, yf = w + 0.3 + yr;
-    for (const [s, fz] of [[L.s0 + ys, L.f0 + yf], [L.s1 - ys, L.f0 + yf], [L.s0 + ys, L.f1 - yf], [L.s1 - ys, L.f1 - yf]]) yew(g, s, fz, 2.5, yr);
-    for (const [s, fz] of [[plan.ms - 1.65, L.f0 + 0.3], [plan.ms + 1.65, L.f0 + 0.3], [plan.ms - 1.65, L.f1 - 0.3], [plan.ms + 1.65, L.f1 - 0.3], [L.s0 + 0.3, plan.mf - 1.65], [L.s0 + 0.3, plan.mf + 1.65], [L.s1 - 0.3, plan.mf - 1.65], [L.s1 - 0.3, plan.mf + 1.65]]) boxBall(g, s, fz);
+    for (const [s, fz] of [[L.s0 + ys, L.f0 + yf], [L.s1 - ys, L.f0 + yf], [L.s0 + ys, L.f1 - yf], [L.s1 - ys, L.f1 - yf]]) plants.add('pine', s, M1, fz, s, C.yew, [yr / 1.8, .334, yr / 1.8]);
+    for (const [s, fz] of [[plan.ms - 1.65, L.f0 + 0.3], [plan.ms + 1.65, L.f0 + 0.3], [plan.ms - 1.65, L.f1 - 0.3], [plan.ms + 1.65, L.f1 - 0.3], [L.s0 + 0.3, plan.mf - 1.65], [L.s0 + 0.3, plan.mf + 1.65], [L.s1 - 0.3, plan.mf - 1.65], [L.s1 - 0.3, plan.mf + 1.65]]) plants.add('bush', s, M1, fz, fz, C.hedge, [.58, .81, .58]);
     // a tree in each quarter
     for (const [s, fz] of [[(L.s0 + plan.ms) / 2 + 0.4, (L.f0 + plan.mf) / 2], [(plan.ms + L.s1) / 2 - 0.4, (L.f0 + plan.mf) / 2], [(L.s0 + plan.ms) / 2 + 0.4, (plan.mf + L.f1) / 2], [(plan.ms + L.s1) / 2 - 0.4, (plan.mf + L.f1) / 2]]) {
-      g.push(s, M1, fz); treeRound(g, 8.2, 1.15, k * 7 + Math.round(fz * 3), '#4f7d3a'); g.pop();
+      plants.add('tree', s, M1, fz, k * 7 + fz * 3, '#4f7d3a', [1.15, 1.26, 1.15]);
     }
     // its piece at the round: the sundial ours; the fountain the parks' own, a decoration people sit on (debateDecor)
     if (plan.piece === 'sundial') sundial(g, plan.ms, plan.mf);
@@ -914,7 +950,7 @@ function grounds(g) {
   g.box(park.s0, P1, park.f0 - 0.25, park.s1, P1 + 0.12, park.f0); g.box(park.s0, P1, park.f1, park.s1, P1 + 0.12, park.f1 + 0.25);
   // a hedge along the car park's side of the quad, broken for the walks
   const breaks = [[-48, -40.6], ...DEB_LAWNS.map(L => { const p = lawnPlan(L); return [p.mf - 1.6, p.mf + 1.6]; }), [-5.6, 5.6], [40.6, 48]].sort((a, b) => a[0] - b[0]);
-  for (let i = 0; i + 1 < breaks.length; i++) { const a = breaks[i][1], b = breaks[i + 1][0]; if (b - a > 1) hedge(g, park.s0 - 1.1, a, park.s0 - 0.45, b); }
+  for (let i = 0; i + 1 < breaks.length; i++) { const a = breaks[i][1], b = breaks[i + 1][0]; if (b - a > 1) hedge(park.s0 - 1.1, a, park.s0 - 0.45, b); }
   return { board: noticeBoard(g), plates: gateway(g) };
 }
 
@@ -942,7 +978,8 @@ function build() {
     const clocks = tower(f); lantern(f); interior(f);
     f.pop();
     lampSpots = [];
-    g.push(m.x, m.y, m.z, m.rot); const signs = grounds(g); g.pop();
+    const plants = new Plantings(null, m);
+    g.push(m.x, m.y, m.z, m.rot); const signs = grounds(g, plants); g.pop();
     const lamps = lampSpots.map(([s, fz]) => { const p = toWorldAt(m, s, fz); return { x: p.x, z: p.z, r: 8, k: 0.75 }; });
     const F = f.build(), Gd = g.build();
     const mesh = new THREE.Mesh(F.geo, hallMat); mesh.castShadow = true; mesh.receiveShadow = true; mesh.name = `debate-${m.id}`;
@@ -965,9 +1002,11 @@ function build() {
     put('DEBATES · BOOK AT THE PORTER\'S DESK', signs.board.at2, signs.board.w, 0.2, Math.PI / 2, '#e8dcc0');
     for (const at of signs.plates) put(name, at, 0.78, 0.2, Math.PI / 2);
     built.set(key, { mesh, hands, b, at: { x: m.x, z: m.z }, last: -1, lamps });
+    plants.attach(mesh);
     group.add(mesh);
   }
   for (const [key, h] of built) if (!keep.has(key)) {
+    h.mesh.plants.dispose();
     group.remove(h.mesh);
     h.mesh.traverse(c => { c.geometry?.dispose(); if (c.material && ![hallMat, hallGlass, groundGlass, gmat, handMat].includes(c.material)) { c.material.map?.dispose(); c.material.dispose(); } });
     built.delete(key);
@@ -980,6 +1019,7 @@ function update() {
   const c = app.stage.camera.position, hour = GU.uHour?.value ?? 12, minute = Math.floor((hour % 1) * 60);
   for (const h of built.values()) {
     h.mesh.visible = Math.hypot(h.at.x - c.x, h.at.z - c.z) < FAR;
+    if (h.mesh.visible) h.mesh.plants.update(app.stage);
     if (!h.mesh.visible || h.last === minute) continue;
     h.last = minute;
     const hr = (hour % 12) / 12 * Math.PI * 2, mn = (hour % 1) * Math.PI * 2;

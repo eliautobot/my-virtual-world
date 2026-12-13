@@ -1,6 +1,7 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
 // Character builder (client/js/builder/): part of the character model library imported from the builder studio (2026-11-18).
 import * as THREE from "three";
+import { sleeveFit, sleeveStyle } from "/shared/sleeve-fit.js";
 import patterns from "/assets/builder/tailoring.js";
 import sculptedClothes from "/assets/builder/sculpt-clothes.js";
 import originalShoes from "/assets/builder/original-shoes.js";
@@ -170,6 +171,27 @@ function makeGeometry(packet, gender, fitPart) {
   });
   return g;
 }
+// Work on the rest garment before coverage, shape changes and textile
+// seams. Creator skin weights are floats; packed residents use bytes.
+function fitTopSleeves(body, top) {
+  if (!top || top.design?.cut === "armor") return;
+  const { position, skinIndex, skinWeight } = top.g.attributes;
+  if (!skinIndex || !skinWeight) return;
+  const style = sleeveStyle(wardrobeOptions[body.gender].top[top.style]);
+  if (!style) return;
+  const J = [];
+  for (const [index, name] of [[15, "LeftArm"], [16, "LeftForeArm"], [17, "LeftHand"],
+    [38, "Neck"], [42, "RightArm"], [43, "RightForeArm"], [44, "RightHand"]]) {
+    if (body.bones[index] !== body.boneMap.get(name)) return;
+    J[index] = body.restJointPosition(name).toArray();
+  }
+  const fit = sleeveFit(J, body.gender === "female", 1);
+  for (let i = 0; i < position.count; i++) {
+    fit(position.array, i * 3, skinIndex.array, skinWeight.array, i * 4, style);
+  }
+  position.needsUpdate = true;
+}
+
 export function buildWardrobe(body, selections = {}, colors = {}, originalHead = false) {
   const group = new THREE.Group(),
     gender = body.gender,
@@ -225,6 +247,7 @@ export function buildWardrobe(body, selections = {}, colors = {}, originalHead =
     });
   }
   fitGarments(body, items, originalHead);
+  fitTopSleeves(body, items.get("top"));
   // Coverage is defined on the fitted bind mesh. skinGeometry below applies
   // the current body proportions to these positions in place.
   const restore = coverFoundation(body, items, originalHead);

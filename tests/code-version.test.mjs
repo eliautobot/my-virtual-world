@@ -78,6 +78,16 @@ test('code version over HTTP: the page, its code kept a year at its version, any
     const map = JSON.parse(/<script type="importmap">([\s\S]*?)<\/script>/.exec(html)[1]);
     assert.equal(map.imports['/js/'], `/v/${v}/js/`);
     assert.equal(map.imports['/shared/'], `/v/${v}/shared/`);
+    // Passenger poses are shared with the offline tools. From a versioned
+    // render module the filesystem-relative import lands under /v/shared/.
+    const fromSeat = new URL('../../../shared/', `${s.url}/v/${v}/js/render/seat-fix.js`);
+    assert.equal(map.imports[fromSeat.pathname], map.imports['/shared/'], 'one versioned shared module for either spelling');
+    for (const module of ['crowd-tuning.js', 'anims.js']) {
+      const animation = await fetch(s.url + map.imports[fromSeat.pathname] + module);
+      assert.equal(animation.status, 200);
+      assert.match(animation.headers.get('cache-control'), /immutable/);
+      await animation.arrayBuffer();
+    }
     assert.equal(map.imports.three, '/vendor/three/build/three.module.js', 'the page\'s own entries kept');
     for (const css of html.match(/<link rel="stylesheet" href="[^"]+"/g)) assert.match(css, new RegExp(`/v/${v}/css/`));
     // the same page again: 304 by its ETag

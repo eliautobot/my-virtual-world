@@ -1,4 +1,6 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+import { deckRise, roofEntries, roofLevel } from '../../shared/roof-access.js';
+import { toLocal } from '../../shared/geom.js';
 // The multiplayer core (PLAN WP1.10, DECISIONS C62, C118): one player per signed-in account, shared by all of its
 // tabs; guests have none but see the players' characters and name tags.
 // - The browser predicts its own movement and sends compact states about 10 times a second; the server checks each one
@@ -15,7 +17,7 @@
 import { PlayerNav, RUN_SPEED, PLAYER_RADIUS } from '../../shared/playernav.js';
 import { encodePlayers, PF_OBSERVING, PF_USING, PF_DRIVING, PF_YOU, PF_OUT } from '../../shared/playerproto.js';
 import { sanitizeAppearance, randomAppearance } from '../../shared/appearance.js';
-import { floorAt } from '../../shared/constants.js';
+import { floorAt, onRoof } from '../../shared/constants.js';
 import { toWorld } from '../../shared/geom.js';
 import { Island, GroundQuery } from '../../shared/terrain.js';
 import { OutdoorGround } from '../../shared/city-edge.js';
@@ -80,6 +82,12 @@ export class Players {
   /** How high feet at y stand above the ground or floor at (x, z) (0 when unknown). */
   upOf(x, y, z, ctx) { try { const g = this.groundY(x, z, ctx); return Number.isFinite(y) && Number.isFinite(g) ? y - g : 0; } catch { return 0; } }
   groundY(x, z, ctx) {
+    if (onRoof(ctx)) {
+      const B = this.nav.building(ctx);
+      if (!B) return NaN;
+      const l = toLocal(B, x, z);
+      return floorAt(B, ctx & 63) + deckRise(roofLevel(B), l.x, l.z);
+    }
     if (ctx >= 0) return floorAt(this.world.buildings[ctx >> 6], ctx & 63);
     return this.outdoor.height(x, z);
   }
@@ -233,17 +241,23 @@ export class Players {
         if (!Bn || (ctx & 63) !== 0 || !nav.nearDoor(Bn, x, z) || !nav.nearDoor(Bn, p.x, p.z, 4)) return 'no_door';
       } else if (p.ctx >= 0 && ctx < 0) {   // out through the door
         const B = this.world.buildings[p.ctx >> 6];
+        if (Bo && onRoof(p.ctx)) return 'no_door';
         if (B && !B.gone && (p.ctx & 63) === 0 && !(nav.nearDoor(B, x, z) && nav.nearDoor(B, p.x, p.z, 4))) return 'no_door';
       } else {   // another floor: the same building, by its elevator
-        if (!Bn || !Bo || Bn !== Bo || !nav.nearElevator(Bn, x, z) || !nav.nearElevator(Bo, p.x, p.z, 3.5)) return 'no_elevator';
-        return nav.ok(x, z, ctx, up) || using ? null : 'blocked';
+        if (!Bn || !Bo || Bn !== Bo || !nav.nearElevator(Bn, x, z, 2.6, ctx & 63) || !nav.nearElevator(Bo, p.x, p.z, 3.5, p.ctx & 63)) return 'no_elevator';
+        return nav.ok(x, z, ctx, up) || (using && !onRoof(ctx)) ? null : 'blocked';
       }
     }
     const d = Math.hypot(x - p.x, z - p.z);
     if (d > RUN_SPEED * 1.35 * dt + 0.6) return 'too_fast';
     if (ctx < 0 && this.vehicles?.blockedMove(p, x, z)) return 'vehicle';
     if (this.mayBe && !this.mayBe(p.id, x, z, ctx, using) && this.mayBe(p.id, p.x, p.z, p.ctx, using)) return 'roped';   // (a Debate Hall's chamber in session: in only to a seat — server/debate/hall.js playerMay)
-    if (using) return null;   // seated: the body sits on the furniture, off the walkable grid
+    if (onRoof(ctx) && (using || (p.flags & PF_USING))) {
+      // A sitting/standing tween may cross the seat edge, never the parapet.
+      const B = nav.building(ctx);
+      if (B && roofEntries(B).some(s => Math.hypot(x - s.x, z - s.z) < 1.24) && (using || nav.ok(x, z, ctx))) return null;
+    }
+    if (using && !onRoof(ctx)) return null;   // seated: the body sits on the furniture, off the walkable grid
     if (!nav.ok(x, z, ctx, up)) return 'blocked';   // up > 0: on top of furniture or decorations (jumping, standable.js)
     if (ctx >= 0 && ctx === p.ctx && nav.wallCrossed(ctx, p.x, p.z, x, z)) return 'wall';
     return null;
@@ -417,15 +431,21 @@ export class Players {
     return true;
   }
   /** After a world edit: players left inside a wall or on a floor that went move to the nearest valid spot. */
-  worldChanged() {
+  worldChanged(patches) {
     if (!this.setGround()) this.nav.rebuild();
     for (const p of this.byId.values()) {
-      if (p.vehicleId || p.aircraftId || p.boatId || this.nav.ok(p.x, p.z, p.ctx, this.upOf(p.x, p.y, p.z, p.ctx))) continue;
+      if (p.vehicleId || p.aircraftId || p.boatId) continue;
+      if (onRoof(p.ctx)) {
+        if (patches && !patches.some(a => a.k === 'bld' && a.b === (p.ctx >> 6))) continue;
+        p.flags &= ~PF_USING; p.clip = 0;
+      } else if (this.nav.ok(p.x, p.z, p.ctx, this.upOf(p.x, p.y, p.z, p.ctx))) continue;
+      const wasRoof = onRoof(p.ctx);
       const v = this.nav.nearestValid(p.x, p.z, p.ctx) || this.spawnPoint();
       p.x = v.x; p.z = v.z; p.ctx = v.ctx; p.y = this.groundY(v.x, v.z, v.ctx);
       p.ver++; p.dirty = true; p.lastAt = this.now();
       this.toAccount(p.id, { t: 'pmoved', x: p.x, y: p.y, z: p.z, ctx: p.ctx, yaw: p.yaw, seq: p.seq,
-        text: 'The place you were standing changed, so you were moved to the nearest free spot' });
+        ...(wasRoof && onRoof(p.ctx) ? { placed: true } :
+          { text: 'The place you were standing changed, so you were moved to the nearest free spot' }) });
     }
   }
   // ---------------------------------------------------------------- the stream (area of interest)

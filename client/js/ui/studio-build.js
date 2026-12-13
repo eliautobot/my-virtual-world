@@ -105,7 +105,7 @@ export async function buildPanel(C, box, live, { look, st, save }) {
     const pupils = slot === 'eyes' && cur >= 0 ? `<div class="bd-sub"><h4>Pupils</h4>${Object.entries(M.pupilDials).map(([k, d]) => `<label class="bd-sl"><span>${esc(d.label)}</span><output>${Math.round(s().faceFit.pupils[k] * 100)}%</output><input type="range" min="${d.min}" max="${d.max}" step="0.01" value="${s().faceFit.pupils[k]}" data-pupil="${k}" aria-label="${esc(d.label)}"></label>`).join('')}</div>` : '';
     const title = (i, name) => { const p = B.piece(slot, i); return p ? `${p.source.toUpperCase()} · ${name}` : name; };
     return `<div class="bd-lib" data-lib="${slot}"><div class="bd-libh"><h4>${esc(heading || SLOT_NAMES[slot] || slot)} · ${styles.length} styles</h4>${slot === 'hair' || slot === 'eyes' ? '' : `<button type="button" class="btn small${cur === -1 ? ' on' : ''}" data-pick-style="-1">None</button>`}</div>
-      <div class="bd-grid">${styles.map(([i, name]) => `<button type="button" class="bd-item${cur === i ? ' on' : ''}" data-pick-style="${i}" title="${esc(title(i, name))}"${may ? '' : ' disabled'}><img src="/assets/builder/swatches/${g}-${slot}-${i}.png" alt="" loading="lazy" draggable="false"><span>${esc(name)}</span></button>`).join('')}</div>
+      <div class="bd-grid">${styles.map(([i, name]) => `<button type="button" class="bd-item${cur === i ? ' on' : ''}" data-pick-style="${i}" title="${esc(title(i, name))}"${may ? '' : ' disabled'}><img src="/assets/builder/swatches/${g}-${slot}-${i}.png${slot === 'hair' && i !== 24 ? '?v=groom1' : ''}" alt="" loading="lazy" draggable="false"><span>${esc(name)}</span></button>`).join('')}</div>
       ${swatches(slot, paletteOf(slot))}${dials}${lash}${pupils}</div>`;
   }
   function paint() {

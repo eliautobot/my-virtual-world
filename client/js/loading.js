@@ -10,6 +10,9 @@
   'use strict';
   const root = document.getElementById('loading');
   if (!root) return;
+  // Begin the account check without waiting for the hundreds of modules behind the city. The renderer awaits
+  // the same module's promises, including errors. Skip the downloads if the browser can't draw the world.
+  if (document.getElementById('gl')?.getContext('webgl2')) import('./core/startup.js').catch(() => {});
   let cv = root.querySelector('.ld-canvas');
   const msgEl = document.getElementById('load-msg');
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;

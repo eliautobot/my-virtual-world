@@ -1,4 +1,5 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+import { onRoof } from '/shared/constants.js';
 // People's sounds (2026-10-26, F2 of the sound effects plan; the product owner: "the characters need sounds like foot
 // steps, jumping, running", "walking on different surfaces, swimming"): played by the sound engine (audio/engine.js),
 // each from where it happens and heard through the walls the way it would be.
@@ -44,6 +45,7 @@ export function init(a) {
 
 /** What is underfoot at (x, z) with the feet at y, in context ctx (a building's floor, or -1 outside). */
 export function surfaceAt(x, y, z, ctx = -1) {
+  if (onRoof(ctx)) return 'tile';
   if (ctx >= 0) {
     const B = S.world?.buildings?.[ctx >> 6], f = ctx & 63; if (!B) return 'tile';
     const use = B.type === 'office' || B.type === 'hq' ? (f === 0 ? 'office-lobby' : 'office') : B.type === 'apartment' ? (f === 0 ? 'apartment-lobby' : 'apartment') : B.type;
@@ -75,7 +77,7 @@ function update(dt) {
 function you(dt) {
   const P = app.player, fx = app.sfx;
   if (!P?.active || P.state === 'drive' || P.state === 'fly' || P.state === 'boat') { was.on = false; return; }
-  const space = P.ctx >= 0 ? P.ctx >> 6 : P.diving ? 'water' : 'out', pos = { x: P.x, y: P.y + 0.05, z: P.z };
+  const space = P.ctx >= 0 && !onRoof(P.ctx) ? P.ctx >> 6 : P.diving ? 'water' : 'out', pos = { x: P.x, y: P.y + 0.05, z: P.z };
   if (!was.on) { Object.assign(was, { on: true, x: P.x, z: P.z, air: P.air, swim: !!P.swim, diving: !!P.diving, vy: P.vy }); return; }
   const moved = Math.hypot(P.x - was.x, P.z - was.z); was.x = P.x; was.z = P.z;
   const surf = () => P.wet && P.wet.level - P.y > 0.08 ? 'water' : surfaceAt(P.x, P.y, P.z, P.ctx);

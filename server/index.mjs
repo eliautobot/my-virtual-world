@@ -57,6 +57,7 @@ import { Music } from './music/music.js';
 import { Art } from './art/art.js';
 import { addArtRoutes } from './art/routes.js';
 import { artBrain } from './art/brain.js';
+import { venueBrief } from './mind/venue.js';
 import { DjBrain } from './music/dj.js';
 import { seedSoundtrack } from './music/soundtrack.js';
 import { addMusicRoutes } from './music/routes.js';
@@ -145,6 +146,7 @@ import { Store } from './store.js';
 import { WorldDb, fileHash } from './world/world-db.js';
 import { readStarter, STARTER_FILE } from './world/starter.js';
 import { worldSeconds, ctxB, ctxOf } from '../shared/constants.js';
+import { cleanReal } from '../shared/real-clock.js';
 import { readRelease } from './release.js';
 import { RNG } from '../shared/rng.js';
 import * as N from '../shared/names.js';
@@ -472,10 +474,17 @@ chat.onAnswer = (run, e) => {
   notifications.create(run.accountId, { kind: 'chat', title: a ? `${a.name} answered` : 'An answer came', body: String(e.text || '').replace(/[#*_`>|-]+/g, ' ').slice(0, 160), link: { agent: run.agentId, session: run.sessionId } });
 };
 
-const clock = Sim.defaultClock();
+let clock = Sim.defaultClock();
 if (Number.isFinite(meta.worldSeconds)) clock.dayBase = meta.worldSeconds;
 if (Number.isFinite(meta.dayScale) && meta.dayScale > 0) clock.dayScale = meta.dayScale;
 if (Number.isFinite(meta.rate)) clock.rate = Math.max(0, Math.min(60, meta.rate));
+// real time (shared/real-clock.js; an administrator's choice): the zone's time now, the world's own day length and
+// speed kept for when it goes back to its own time
+if (meta.clockMode === 'real') {
+  if (meta.worldClock && meta.worldClock.dayScale > 0) clock.world = { dayScale: meta.worldClock.dayScale, rate: Math.max(0, Math.min(60, Number(meta.worldClock.rate) || 1)) };
+  clock.mode = 'real';
+  clock = Sim.realClock(clock, meta.realClock);
+} else if (meta.realClock) clock.real = cleanReal(meta.realClock);   // (the zone chosen before: offered again)
 
 let sim = null;
 let activity = null;             // the activity log (WP1.8), set once the edit journal exists
@@ -599,7 +608,8 @@ function fishingContext(where, account) {
 function saveMeta() {
   try {
     const t = sim.now();
-    store.save('meta', { worldSeconds: worldSeconds(sim.clock, t), dayScale: sim.clock.dayScale, rate: sim.clock.rate, saved: new Date().toISOString(), version: world.version, worldId: world.worldId });
+    const c = sim.clock;
+    store.save('meta', { worldSeconds: worldSeconds(c, t), dayScale: c.dayScale, rate: c.rate, clockMode: c.mode === 'real' ? 'real' : 'world', ...(c.real ? { realClock: c.real } : {}), ...(c.mode === 'real' && c.world ? { worldClock: c.world } : {}), saved: new Date().toISOString(), version: world.version, worldId: world.worldId });
   } catch (e) { log.error('[store] meta save failed', e.message); }
 }
 /** Something changed. marks ({ buildings, levels, people, docs }) name it: those rows are written within 50 ms; without
@@ -642,6 +652,8 @@ flushWorld();
 if (worldFile || peopleFile || worldIdAdded || levelModesMarked || aboLooked || roadsJoined || lobbiesLaid || !fs.existsSync(store.file('world'))) { exportWorld(); saveMeta(); }
 else exportedRev = wdb.rev;
 setInterval(saveMeta, 30000).unref();
+// a world on real time keeps to its zone's clock (a daylight-saving change, a computer that slept: sim.syncReal)
+setInterval(() => { try { if (sim?.syncReal()) saveMeta(); } catch (e) { log.warn('[clock] real time:', e.message); } }, 30000).unref();
 setInterval(() => save(), 300000).unref();   // anything nobody named, every five minutes
 
 // ------------------------------------------------------------------ payload caches
@@ -654,7 +666,7 @@ function worldHomeView() {
 function worldPayload() {
   const home = worldHomeView();   // the installation's default home view (WP1.9, C44); the cache key includes it
   if (!worldCache || worldCache.version !== world.version || worldCache.home !== home) {
-    const body = JSON.stringify({ version: world.version, world: { ...world, home }, serverVersion: VERSION });
+    const body = JSON.stringify({ version: world.version, world: { ...world, home, roofAccess: true }, serverVersion: VERSION });
     worldCache = { version: world.version, home, body, gz: zlib.gzipSync(body, { level: 6 }) };
   }
   return worldCache;
@@ -692,8 +704,8 @@ const app = {
     if (patches.some(p => p.k === 'bld') && lotsChanged) lotsChanged();   // the lot map's built/vacant states
     if (economy && patches.some(p => p.k === 'bld' || p.k === 'lvl' || p.k === 'level')) economy.worldChanged();   // venues open and close with their floors
     if (vehicles) { try { vehicles.worldChanged(); } catch (e) { log.error('[vehicles] after an edit', e.message); } }
-    if (players) { try { players.worldChanged(); } catch (e) { log.error('[players] after an edit', e.message); } }   // move players out of new walls (C62)
-    if (fleet && patches.some(p => p.k === 'wmods')) { try { fleet.sync(); } catch (e) { log.error('[aircraft] after an edit', e.message); } }   // airports placed, moved, removed
+    if (players) { try { players.worldChanged(patches); } catch (e) { log.error('[players] after an edit', e.message); } }   // move players out of new walls (C62)
+    if (fleet && patches.some(p => p.k === 'wmods' || p.k === 'bld')) { try { fleet.sync(); } catch (e) { log.error('[aircraft] after an edit', e.message); } }   // airports placed, moved, removed
     if (harbour && patches.some(p => p.k === 'wmods')) { try { harbour.sync(); } catch (e) { log.error('[boats] after an edit', e.message); } }   // docks placed, moved, removed
     if (radioSync && patches.some(p => p.k === 'lvl' || p.k === 'level' || p.k === 'bld')) { try { radioSync(); } catch (e) { log.error('[radio] after an edit', e.message); } }   // (a studio placed or removed: its station at once)
     if (patches.some(p => p.k === 'person' && people[p.i]?.vip)) { try { settleSoon(1500); } catch { /* (before the settling exists: its first run places them) */ } }   // an agent's home or work changed: settled again
@@ -804,11 +816,11 @@ const savePlayRuns = () => {
   } catch (e) { log.warn('[play] saving the runs under way failed:', e.message); }
 };
 setInterval(savePlayRuns, 5000).unref();
-vehicles = await createVehicles({ world, worldId: dbs.worldId, players, store, perms, log,
+vehicles = await createVehicles({ routeNav: () => sim.nav, world, worldId: dbs.worldId, players, store, perms, log,
   clock: () => ({ rate: sim.clock.rate, time: sim.now(), hour: sim.hour() }),
   // (people a car may hit: not those hidden at the moment — riding in a car, a companion in its leader's car)
   actors: () => { const t = sim.now(), out = []; for (const a of sim.agents) { if (!a.plan || a.p.retired) continue; const e = evalPlan(a.plan, t); if (e.s && (e.s.flags & 1)) continue; out.push({ id: `n:${a.i}`, ...e }); } return out; },
-  residentCars: () => (sim ? sim.residentCarsNow() : []),   // (the traffic keeps clear of residents' cars: shared/car-route.js)
+  residentCars: (traffic, obstacles, t) => sim ? sim.residentCarsNow(traffic, obstacles, t) : [],
   announce: m => broadcast(m) });   // (who rides in which seat: server/world/car-seats.js, to every page)
 players.vehicles = vehicles;
 weather = new Weather({ worldId: dbs.worldId, store, clock: () => sim.clock, simNow: () => sim.now(), broadcast, audit });
@@ -1894,6 +1906,8 @@ if (sim) { sim.debateLeft = b => debateHall.leftAt(b); sim.eventUse = (p, b, f, 
 if (players) players.mayBe = (id, x, z, ctx, using) => debateHall.playerMay(id, x, z, ctx, using);
 // (a built-in brain's art tools in its owner's chat: server/art/brain.js — where its body is, for what hangs there)
 if (mind) mind.artFor = agent => { try { return artBrain({ art, agents, agent, here: () => { const i = agentLife?.byAgent?.get(agent.id), P = i === undefined ? null : sim?.agents?.[i]?.plan; if (!P) return null; const e = evalPlan(P, sim.now()); return e.ctx >= 0 ? { b: e.ctx >> 6, f: e.ctx & 63 } : null; } }); } catch { return null; } };
+// (an agent on post at a world module's desk knows its place's schedule, live, when visitors talk to it: server/mind/venue.js)
+if (mind) mind.venueFor = (agent, zone) => venueBrief({ world, people: sim?.people, residentOf: id => agentLife?.byAgent?.get(id), art, debate: debateHall, agent, zone, now: Date.now() });
 // Home Base (server/home-base/, docs/features/home-base.md): an owner keeps agents of their own in a building they own — the
 // rule is the world's (server/sim/agents.js: nothing outside offered while kept); this is the owner's side of it
 homeBase = new HomeBase({ sim: () => sim, world: () => world, agents, posts, rights: lotRights, log,

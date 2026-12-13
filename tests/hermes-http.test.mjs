@@ -514,3 +514,45 @@ test('signing in with a username and password: the password is used once and for
     await owner.post('/api/connections/remove', { id: c.json.id });
   } finally { await h2.stop(); }
 });
+
+test('a native authorize redirect keeps its prefix for login, code exchange, reload and renewal; chat still works', async () => {
+  const prefix = '/team/hermes';
+  const h = await startFakeHermes({ mode: 'password', username: 'member', password: 'pw-correct', authPrefix: prefix,
+    authorizeRedirect: u => u.pathname.startsWith(prefix + '/') ? null : prefix + '/auth/native/authorize?' + u.searchParams });
+  let id;
+  try {
+    h.accessTtl = 2;
+    const c = await owner.post('/api/connections', { kind: 'hermes', label: 'Redirected', scope: 'installation', config: { url: h.url, auth: 'password', username: 'member' }, secrets: { password: 'pw-correct' } });
+    assert.equal(c.status, 200, c.text); id = c.json.id;
+    let p = await until(owner, id, 'connected', { agents: 2 });
+    assert.equal((await owner.get('/api/connections')).json.connections.find(c => c.id === id).secrets.password, false);
+    // Reconnect destroys the adapter link: the canonical login base must be restored from the sealed tokens.
+    const reconnect = await owner.post('/api/agent-providers/reconnect', { id }); assert.equal(reconnect.status, 200, reconnect.text);
+    p = await until(owner, id, 'connected', { agents: 2 }); assert.ok(h.refreshed >= 1);
+    const ag = p.agents.find(a => a.nativeId === 'default').id, chat = await newChat(owner, ag);
+    assert.equal((await run(owner, chat.id, 'hello through the redirected login', { ag })).events.at(-1).status, 'ok');
+  } finally { if (id) await owner.post('/api/connections/remove', { id }); await h.stop(); }
+});
+
+test('another login origin needs explicit trust; once configured it signs in without moving the transport', async () => {
+  const login = await startFakeHermes({ mode: 'password', username: 'member', password: 'pw-correct', basePath: '/gateway' });
+  const transport = await startFakeHermes({ mode: 'password', username: 'member', password: 'pw-correct',
+    authorizeRedirect: u => login.url + '/auth/native/authorize?' + u.searchParams });
+  // Both listeners represent one Hermes backend, with one token issuer (as a reverse proxy does).
+  transport.tokens = login.tokens;
+  let id;
+  try {
+    const c = await owner.post('/api/connections', { kind: 'hermes', label: 'Separate login host', scope: 'installation', config: { url: transport.url, auth: 'password', username: 'member' }, secrets: { password: 'pw-correct' } });
+    assert.equal(c.status, 200, c.text); id = c.json.id;
+    let p = await until(owner, id, 'error'); assert.equal(p.status.code, 'signin_redirect_untrusted');
+    assert.ok(!transport.calls.some(c => c === 'POST /auth/password-login'));
+    assert.equal(login.calls.length, 0, 'an untrusted redirect did not even dial the other origin');
+    const update = await owner.post('/api/connections/update', { id, config: { loginUrl: login.url } });
+    assert.equal(update.status, 200, update.text);
+    p = await until(owner, id, 'connected', { agents: 2 });
+    assert.equal(p.config.url, transport.url + '/');
+    assert.ok(login.calls.includes('POST /auth/password-login'));
+    const ag = p.agents.find(a => a.nativeId === 'default').id, chat = await newChat(owner, ag);
+    assert.equal((await run(owner, chat.id, 'hello through the trusted login address', { ag })).events.at(-1).status, 'ok');
+  } finally { if (id) await owner.post('/api/connections/remove', { id }); await transport.stop(); await login.stop(); }
+});

@@ -101,7 +101,8 @@ function deepBitsOf(G, bitsAt, D) {
   }
   return out;
 }
-import { normalizeTuning, BAKE_LEVELS, BAKE_WEIGHTS, bakeFlags } from '../../shared/crowd-tuning.js';
+import { ROLES, key, partLevels } from './mesh-detail.mjs';
+import { normalizeTuning } from '../../shared/crowd-tuning.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url)), ROOT = path.resolve(HERE, '../..');
 const require = createRequire(import.meta.url);
@@ -120,15 +121,12 @@ fs.mkdirSync(OUT, { recursive: true });
 // ------------------------------------------------------------------ what the library holds
 /** How many of each, per body (the first of each list is the reference worn while the others are exported). */
 const COUNT = o.small ? { head: 3, hair: 3, beard: 2, top: 4, bottom: 3, shoes: 3 } : { head: 10, hair: 15, beard: 6, top: 18, bottom: 14, shoes: 10 };
-/** Each part's budget (vertices) at each level of detail; triangles may be about twice. */
-const BUDGET = { body: [5600, 1500, 550], head: [6000, 1900, 420], hair: [2600, 650, 180], beard: [1200, 300, 80], top: [3800, 950, 300], bottom: [2800, 700, 220], shoes: [1100, 280, 90] };
 /** At a distance (levels 1 and 2) a part is drawn as one of a few look-alikes of its kind (by shape and what it covers):
  *  fewer models to draw for a crowd seen from further away, with each resident's own colours still. */
 const FAR = { 1: { head: 3, hair: 6, beard: 2, top: 6, bottom: 5, shoes: 3 }, 2: { head: 1, hair: 3, beard: 1, top: 3, bottom: 3, shoes: 1 } };
 /** The residents' feet (the builder's foot size: 0.7–1.05, 1 its source's): 85%, each resident's within 80–90% by the
  *  shader (render/characters.js uFeet; 2026-11-19, the product owner: "some have huge feet"). */
 const FEET = 0.85;
-const ROLES = { body: ['body'], head: ['base', 'ears', 'eyes', 'lid', 'brows', 'nose', 'mouth', 'lashes'], hair: ['hair'], beard: ['beard'], top: ['top'], bottom: ['bottom'], shoes: ['shoes'] };
 /** Reference colours (sRGB) and the factor (linear) each key is darkened by in the second export. A part's vertex tinted
  *  by key k is drawn as its exported colour × resident's colour ÷ REF[k] (render/characters.js chTint). */
 const KEYS = ['skin', 'hair', 'eyes', 'top', 'bottom', 'shoes'];
@@ -206,90 +204,12 @@ function tints(A, B, cat) {
   }
   return out;
 }
-const key = (x, y, z) => `${Math.round(x * 1e5)},${Math.round(y * 1e5)},${Math.round(z * 1e5)}`;
 /** The positions of the vertices still used by the kit's triangles. */
 function usedPositions(M) {
   const used = new Uint8Array(M.n), out = new Set();
   for (const v of M.idx) used[v] = 1;
   for (let v = 0; v < M.n; v++) if (used[v]) out.add(key(M.pos[v * 3], M.pos[v * 3 + 1], M.pos[v * 3 + 2]));
   return out;
-}
-
-// ------------------------------------------------------------------ levels of detail
-let S = null;
-async function simplifier() { if (!S) { S = (await import('meshoptimizer')).MeshoptSimplifier; await S.ready; } return S; }
-/** Three levels within their budgets (vertices; triangles twice), each made from the one before; locked vertices stay
- *  (the seam between the body and the head). → [index runs] per level, into M's own vertices. */
-async function levels(M, budget, lock = null) {
-  const S = await simplifier(), attrs = new Float32Array(M.n * 6);
-  for (let v = 0; v < M.n; v++) { for (let q = 0; q < 3; q++) attrs[v * 6 + q] = M.col[v * 4 + q] / 255; for (let q = 0; q < 3; q++) attrs[v * 6 + 3 + q] = M.nrm[v * 3 + q]; }
-  const W = BAKE_WEIGHTS, mark = new Uint32Array(M.n);
-  let stamp = 0, cur = M.idx;
-  const out = [];
-  for (let L = 0; L < 3; L++) {
-    // (the owner's detail for this level: its error, the result within four times the budget — else the budget's search)
-    const err = BAKE?.[['near', 'middle', 'far'][L]], k = err != null ? 4 : 1;
-    const maxV = budget[L] * k, maxT = budget[L] * 2 * k;
-    const fits = ix => { stamp++; let v = 0; for (let i = 0; i < ix.length; i++) if (mark[ix[i]] !== stamp) { mark[ix[i]] = stamp; v++; } return v <= maxV && ix.length / 3 <= maxT; };
-    if (err != null) { const r = S.simplifyWithAttributes(cur, M.pos, 3, attrs, 6, W, lock, 3, err, bakeFlags(err))[0]; if (fits(r)) { out.push(r); cur = r; continue; } }
-    let best = cur;
-    if (!fits(cur)) {
-      for (const flags of [L === 0 ? ['ErrorAbsolute'] : ['ErrorAbsolute', 'Prune'], ['ErrorAbsolute', 'Prune', 'Permissive']]) {
-        const at = err => S.simplifyWithAttributes(cur, M.pos, 3, attrs, 6, W, lock, 3, err, flags)[0];
-        let lo = 1e-5, hi = 0.1, b = at(hi);
-        for (let k = 0; k < 12; k++) { const mid = Math.sqrt(lo * hi), r = at(mid); if (!fits(r)) lo = mid; else { hi = mid; b = r; } }
-        best = b; if (fits(b)) break;
-      }
-      if (!fits(best)) { let target = Math.floor(maxT * 3 / 3) * 3; for (let k = 0; k < 20 && !fits(best); k++) { best = S.simplifySloppy(cur, M.pos, 3, lock, target, 1)[0]; target = Math.floor(target * 0.85 / 3) * 3; } }
-    }
-    out.push(best); cur = best;
-  }
-  return out;
-}
-
-/** The close-up level (the owner's bake.close, an error in metres): from the full mesh, within four times the near level's
- *  budget (else the coarsest that fits) — only the few residents nearest the camera are drawn with it. → index run. */
-async function closeLevel(M, budget, lock = null) {
-  const S = await simplifier(), err = BAKE?.close;
-  if (err == null) return null;
-  const attrs = new Float32Array(M.n * 6);
-  for (let v = 0; v < M.n; v++) { for (let q = 0; q < 3; q++) attrs[v * 6 + q] = M.col[v * 4 + q] / 255; for (let q = 0; q < 3; q++) attrs[v * 6 + 3 + q] = M.nrm[v * 3 + q]; }
-  const mark = new Uint32Array(M.n), maxV = budget[0] * 4; let stamp = 0;
-  const fits = ix => { stamp++; let v = 0; for (let i = 0; i < ix.length; i++) if (mark[ix[i]] !== stamp) { mark[ix[i]] = stamp; v++; } return v <= maxV && ix.length / 3 <= maxV * 2; };
-  let e = err, r = S.simplifyWithAttributes(M.idx, M.pos, 3, attrs, 6, BAKE_WEIGHTS, lock, 3, e, bakeFlags(e))[0];
-  for (let k = 0; !fits(r) && k < 14; k++) { e *= 1.5; r = S.simplifyWithAttributes(M.idx, M.pos, 3, attrs, 6, BAKE_WEIGHTS, lock, 3, e, bakeFlags(e))[0]; }
-  return r;
-}
-
-/**
- * A head's levels with its eyes apart (2026-11-20, the product owner: eyes flickering on people walking): simplified with
- * the rest of the face, an eye's globe — sclera, iris and pupil, layers a millimetre apart — came apart at the middle
- * level (its sclera through its iris: a jagged eye that changes as the head moves), seen since the levels go by the size on
- * the screen (the middle level from ~14 m). The eyes (face tags 6, 7) are simplified on their own, within EYE_ERR at the
- * near and middle levels (their layers kept apart), whole at the close-up level, left out at the far level (a few pixels);
- * the rest of the head as any part. → { L: [index runs], CL }.
- */
-const EYE_ERR = 0.0004;
-async function headLevels(M, budget, lock = null) {
-  const eye = [], rest = [];
-  for (let i = 0; i < M.idx.length; i += 3) {
-    const a = M.idx[i], b = M.idx[i + 1], c = M.idx[i + 2];
-    if (!(M.face[a] >= 6 && M.face[b] >= 6 && M.face[c] >= 6)) { rest.push(a, b, c); continue; }
-    // (the back of an eye's globe, inside the head, never seen — even as it glances about — left out)
-    const P = v => [M.pos[v * 3], M.pos[v * 3 + 1], M.pos[v * 3 + 2]], A = P(a), B = P(b), C = P(c);
-    const ux = B[0] - A[0], uy = B[1] - A[1], uz = B[2] - A[2], vx = C[0] - A[0], vy = C[1] - A[1], vz = C[2] - A[2];
-    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx, nl = Math.hypot(nx, ny, nz) || 1;
-    if (nz / nl > -0.35) eye.push(a, b, c);
-  }
-  if (!eye.length) return { L: await levels(M, budget, lock), CL: await closeLevel(M, budget, lock) };
-  const S = await simplifier(), attrs = new Float32Array(M.n * 6);
-  for (let v = 0; v < M.n; v++) { for (let q = 0; q < 3; q++) attrs[v * 6 + q] = M.col[v * 4 + q] / 255; for (let q = 0; q < 3; q++) attrs[v * 6 + 3 + q] = M.nrm[v * 3 + q]; }
-  const E = Uint32Array.from(eye), eyes = S.simplifyWithAttributes(E, M.pos, 3, attrs, 6, BAKE_WEIGHTS, null, 3, EYE_ERR, ['ErrorAbsolute'])[0];
-  // (the rest of the head within what the budget leaves after the eyes, at the levels that draw them)
-  const ev = new Set(eyes).size, R = { ...M, idx: Uint32Array.from(rest) }, rb = budget.map((b, i) => (i < 2 ? Math.max(b - ev, Math.round(b / 2)) : b));
-  const L = await levels(R, rb, lock), CL = await closeLevel(R, budget, lock);
-  const join = (a, b) => { const o = new Uint32Array(a.length + b.length); o.set(a); o.set(b, a.length); return o; };
-  return { L: L.map((ix, li) => (li < 2 ? join(ix, eyes) : ix)), CL: CL ? join(CL, E) : null };
 }
 
 // ------------------------------------------------------------------ the files
@@ -446,9 +366,7 @@ async function pack(page, sex, seed) {
   const feats = {};   // per category: each part's shape (its bounds) and the skin it covers, for the look-alikes
   const add = async (cat, name, P, extra = {}) => {
     if (cat === 'head') { const ft = faceTags(P.M); Object.assign(P.M, { face: ft.face, faceU: ft.u, faceW: ft.w }); extra = { ...extra, meta: { ...(extra.meta || {}), eyes: ft.eyes } }; }
-    let L, CL;
-    if (cat === 'head') ({ L, CL } = await headLevels(P.M, BUDGET[cat], extra.lock || null));
-    else { L = await levels(P.M, BUDGET[cat], extra.lock || null); CL = await closeLevel(P.M, BUDGET[cat], extra.lock || null); }
+    const { L, CL } = await partLevels(P.M, cat, BAKE, extra.lock || null);
     // its ambient occlusion (bind pose): against itself and what it is worn on — the bare body, the reference head for hair
     // and beards; clothes, hair and shoes from whichever of their sides is the more open (their faces turn either way);
     // worked out only for the vertices its levels draw
@@ -492,7 +410,7 @@ async function pack(page, sex, seed) {
   const POSE_CLIPS = ['idle', 'walk', 'run', 'sit', 'sit_idle', 'sit_work', 'sit_talk', 'hold_sit_phone', 'hold_sit_read', 'eat_lap', 'lie', 'jump', 'dance_01', 'dance_03', 'dance_05', 'cheer', 'bow',
     'warm_up', 'scratch', 'play_mobile_game', 'look_around', 'act_cook', 'act_wash', 'act_lift', 'act_browse', 'act_pool', 'fish_cast', 'fish_fight', 'act_drive', 'car_ride'];
   const poseFrames = [];
-  for (const n of POSE_CLIPS) { const c = (man0.clips || []).find(x => x.name === n); if (c) for (const u of [0.25, 0.75]) poseFrames.push(c.off + Math.min(c.len - 1, Math.floor(c.len * u))); }
+  for (const n of POSE_CLIPS) { const c = (man0.clips || []).findLast(x => x.name === n); if (c) for (const u of [0.25, 0.75]) poseFrames.push(c.off + Math.min(c.len - 1, Math.floor(c.len * u))); }
   const BONES = man0.bones || 65, A0 = man0.anim, animH = new Uint16Array(bin0.buffer.slice(bin0.byteOffset + A0.data.off, bin0.byteOffset + A0.data.off + A0.data.len));
   const HALF = new Float32Array(65536); for (let h = 0; h < 65536; h++) { const sg = h & 0x8000 ? -1 : 1, e = (h >> 10) & 31, f = h & 1023; HALF[h] = e === 0 ? sg * f * 2 ** -24 : e === 31 ? (f ? NaN : sg * Infinity) : sg * (1 + f / 1024) * 2 ** (e - 15); }
   /** Mesh M as frame f of the animation poses it (bind space → posed, metres; its normals turned with it). */
@@ -598,10 +516,12 @@ async function pack(page, sex, seed) {
   }
   const man = {
     kind: `crowd_${sex[0]}`, crowd: true, scale: man0.scale, bones: man0.bones, names: man0.names, textured: true, vcol: true, land: man0.land,
+    // Keep the builder's true pivots for the editor and the clip adjustments, including the root.
+    bindPoints: man0.names.map((_, i) => [0, 1, 2].map(k => full.joints[3 * i + k] * man0.scale)),
     clips: man0.clips, anim, grips: man0.grips, head: man0.head, seated: man0.seated, normalMap: `/assets/builder/${sex}_normal.jpg`,
     feet: { L: [0, 1, 2].map(q => full.joints[3 * 3 + q] * SCALE), R: [0, 1, 2].map(q => full.joints[8 * 3 + q] * SCALE), size: FEET },   // (LeftFoot, RightFoot: the ankles)
     custom: { ...man0.custom, gender: sex }, tints: Object.fromEntries(KEYS.map(k => [k, hex2(REF[k]).map(lin)])), keys: KEYS, parts,
-    made: { seed, picks: pick, heads, bake: BAKE }, light: 1,   // (light: its occlusion and finish baked in — render/characters.js uShade)
+    made: { seed, picks: pick, heads, bake: BAKE, sleeveFit: cat.sleeveFit }, light: 1,   // (light: its occlusion and finish baked in — render/characters.js uShade)
   };
   const out = bin.buffer();
   fs.writeFileSync(path.join(OUT, `${sex}.bin`), out);

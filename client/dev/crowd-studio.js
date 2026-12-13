@@ -8,18 +8,18 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
+import { EXPRESSIONS, isExpression } from '/shared/expressions.js';
 import { Characters, studioTuning } from '/js/render/characters.js';
-import { TRIPO_CLIPS, T } from '/js/render/charClips.js';
+import { TRIPO_CLIPS, TRIPO_DUR, T } from '/js/render/charClips.js';
 import { editorKit, editorModel, setDetail, detailFor, crowdTris } from '/dev/crowd-studio-detail.js';
 import { sanitizeAppearance, SKIN, HAIR_COLORS, TOP_COLORS, BOTTOM_COLORS, SHOE_COLORS, EYE_COLORS } from '/shared/appearance.js';
-import { normalizeTuning, RIG_GROUPS, RIG_AXES, RIG_LIMIT, PUSH_MAX, TUCK_MAX, FACE, BAKE_LEVELS, partOn, pushOf } from '/shared/crowd-tuning.js';
+import { SPEECH, normalizeTuning, RIG_GROUPS, RIG_AXES, RIG_LIMIT, PUSH_MAX, TUCK_MAX, FACE, BAKE_LEVELS, partOn, pushOf } from '/shared/crowd-tuning.js';
 import { makeSkeleton, boneLabel, boneGroups, AXES, mirrorOf, mirrored, BONE_LIMIT } from '/dev/crowd-studio-skeleton.js';
 
 const $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); for (const k of kids) e.append(k); return e; };
 const pick = a => a[Math.floor(Math.random() * a.length)];
 const clone = o => JSON.parse(JSON.stringify(o));
-const FPS = 30;
 const CATS = { head: 'Face', hair: 'Hair', beard: 'Beard', top: 'Top', bottom: 'Bottoms', shoes: 'Shoes' };
 const FIT_CATS = ['top', 'bottom', 'shoes', 'hair', 'beard'];
 const LINEUP = [-2.2, -1.1, 1.1, 2.2];
@@ -103,10 +103,14 @@ function randomLook() {
 
 // ------------------------------------------------------------------ drawing
 let last = performance.now(), shown = false;
-const clipLen = () => { const d = C.kinds[C.kindOf[0]]?.d; return Math.max(1, Math.abs(d?.len?.[T[state.clip] ?? 0] || 30)); };
+// Use authored durations: the library mixes sampling rates (6, 8, 12, 30 fps).
+function clipDuration() {
+  const d = C.kinds[C.kindOf[0]]?.d;
+  return d?.anim?.clips?.findLast(c => c.name === state.clip)?.dur || TRIPO_DUR[state.clip] || Math.abs(d?.len?.[T[state.clip]] || 30) / 30;
+}
 function frame(now) {
   const dt = Math.min(0.1, (now - last) / 1000); last = now;
-  if (state.playing) { state.phase = (state.phase + dt * state.speed * FPS / clipLen()) % 1; $('phase').value = state.phase; $('phaseV').textContent = Math.round(state.phase * 100) + '%'; }
+  if (state.playing) { state.phase = (state.phase + dt * state.speed / clipDuration()) % 1; $('phase').value = state.phase; $('phaseV').textContent = Math.round(state.phase * 100) + '%'; }
   const c = T[state.clip] ?? 0;
   C.begin();
   C.pushT(state.lod, 0, 0, 0, 0, c, state.phase, c, 0, 0, 0);
@@ -446,6 +450,17 @@ const FACE_UI = [
 ];
 function buildFace() {
   const box = $('face'); box.innerHTML = '';
+  const menu = el('select', { title: 'Expression preview', id: 'expression-preview' });
+  menu.append(el('option', { value: 'auto', textContent: 'Automatic' }));
+  for (const name of Object.keys(EXPRESSIONS)) {
+    menu.append(el('option', { value: name, textContent: name[0].toUpperCase() + name.slice(1) }));
+  }
+  menu.value = isExpression(expression) ? expression : 'auto';
+  const speaking = el('input', { type: 'checkbox', id: 'expression-speaking', checked: speakingPreview });
+  menu.onchange = () => preview(menu.value);
+  speaking.onchange = () => { speakingPreview = speaking.checked; preview(menu.value === 'auto' ? 'neutral' : menu.value); };
+  box.append(el('div', { className: 'row' }, el('label', { htmlFor: menu.id, textContent: 'Expression' }), menu,
+    el('label', {}, speaking, ' Speaking')));
   for (const [k, label, fmt, step] of FACE_UI) {
     const [, lo, hi] = FACE[k];
     box.append(slider({ label, min: lo, max: hi, step, value: tun.face?.[k] ?? FACE[k][0], fmt, oninput: v => { (tun.face ??= {})[k] = v; changed(); } }));
@@ -454,12 +469,17 @@ function buildFace() {
   reset.onclick = () => { tun.face = Object.fromEntries(Object.entries(FACE).map(([k, [d]]) => [k, d])); changed(); buildFace(); };
   box.append(el('div', { className: 'row' }, reset));
 }
-let expression = 'auto';
+let expression = 'auto', speakingPreview = false;
 function preview(x) {
   expression = x;
+  if (!isExpression(x)) {
+    speakingPreview = false;
+    if ($('expression-speaking')) $('expression-speaking').checked = false;
+  }
   document.querySelectorAll('[data-x]').forEach(b => b.classList.toggle('on', b.dataset.x === x));
   const g = (tun.face?.glance ?? FACE.glance[0]) * Math.PI / 180;
-  const P = { auto: null, left: { gx: g }, right: { gx: -g }, up: { gy: g * 0.6 }, brow: { brow: 1 }, smile: { smile: 1 }, talk: { talk: 1 }, smiletalk: { smile: 1, talk: 1 } }[x];
+  if ($('expression-preview')) $('expression-preview').value = isExpression(x) ? x : 'auto';
+  const P = isExpression(x) ? { expression: x, talk: speakingPreview ? 1 : 0 } : { auto: null, left: { gx: g }, right: { gx: -g }, up: { gy: g * 0.6 }, brow: { brow: 1 }, smile: { smile: 1 }, talk: { talk: 1 }, smiletalk: { smile: 1, talk: 1 } }[x];
   C.setFaceForce(P);
   if (P && framing === 'body') { framing = 'face'; setView(); }
 }
@@ -546,7 +566,7 @@ $('bakeBox').addEventListener('toggle', () => { if ($('bakeBox').open) bakeStatu
 function buildAll() { buildBake(); buildFace(); buildOutfit(); buildFits(); buildPushAll(); buildWardrobe(); buildRig(); buildTuck(); $('sexM').classList.toggle('on', state.sex === 'm'); $('sexF').classList.toggle('on', state.sex === 'f'); }
 
 // clips: those this library has
-const have = new Set([...MAN.m.clips, ...MAN.f.clips].map(c => c.name));
+const have = new Set([...SPEECH, ...[...MAN.m.clips, ...MAN.f.clips].map(c => c.name)]);
 for (const n of TRIPO_CLIPS) if (have.has(n)) $('clip').append(el('option', { value: n, textContent: n.replace(/_/g, ' ') }));
 $('clip').value = 'idle';
 $('clip').onchange = () => { state.clip = $('clip').value; state.phase = 0; if (rigScope === 'clip') buildRig(); else $('scopeClip').textContent = `Only this animation (${clipLabel(state.clip)})`; };

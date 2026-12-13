@@ -59,8 +59,15 @@ export const ICON = {
 const CAT_ICON = { Goods: '🧺', Office: '💼', Lounge: '🛋️', 'Café': '☕', Kitchen: '🍳', Retail: '🛍️', Gym: '🏋️', Home: '🏠', Fun: '🎲', Arcade: '🕹️', Club: '🎧', Decor: '🌿', Art: '🖼️', Signs: '🪧', Outdoor: '🌳' };
 const TINTS = ['#f1f0ec', '#d8d2c4', '#b08560', '#6e4a31', '#3b3f45', '#6d7b8f', '#1f2a44', '#3d6fb6', '#2a9d8f', '#4f8a3c', '#e9c46a', '#e76f51', '#c0392b', '#8e44ad', '#e84393'];
 const TYPE_CAT = { office: 'Office', hq: 'Office', apartment: 'Home', cafe: 'Kitchen', restaurant: 'Kitchen', shop: 'Retail', gym: 'Gym', park: 'Outdoor' };
-const STYLE_NAME = { glass: 'Glass', brick: 'Brick', concrete: 'Concrete', modern: 'Modern', classic: 'Classic', stucco: 'Stucco' };
-const ROOF_NAME = { hvac: 'Machinery', garden: 'Garden', water_tower: 'Water tower', helipad: 'Helipad', none: 'Plain' };
+const STYLE_NAME = { glass: 'Glass', brick: 'Brick', concrete: 'Concrete', modern: 'Modern', classic: 'Classic', stucco: 'Stucco', terracotta: 'Terracotta', cedar: 'Cedar fins', deco: 'Art Deco' };
+const ROOF_NAME = { hvac: 'Machinery', garden: 'Garden', water_tower: 'Water tower', helipad: 'Helipad', solar: 'Solar array', skylight: 'Glass lantern', mansard: 'Mansard', none: 'Plain' };
+const FINISHES = [
+  ['Harbour', '#dde5e4', '#2c4755', '#366977', '#445361', '#258882'],
+  ['Sandstone', '#dec5a0', '#77543c', '#394553', '#716354', '#a4482f'],
+  ['Copper', '#ac593c', '#463b39', '#285156', '#465a59', '#388c83'],
+  ['Midnight', '#354452', '#ba9964', '#214661', '#343e49', '#dfaa55'],
+  ['Birch', '#c79467', '#313b38', '#344b48', '#4a534e', '#507661'],
+];
 export const NEW_DEF = {
   office: { w: 18, d: 16, floors: 8, style: 'glass' }, apartment: { w: 20, d: 18, floors: 6, style: 'brick' },
   cafe: { w: 12, d: 14, floors: 1, style: 'modern' }, restaurant: { w: 14, d: 16, floors: 1, style: 'classic' },
@@ -225,7 +232,10 @@ function onWorld(ev) {
   F.dirty = true; BS.dirty = true;
   if (BS.pending >= 0 && bld(BS.pending)) { const b = BS.pending; BS.pending = -1; selectBuilding(b); }
   if (S.mode === 'furnish') refreshFurnish();
-  if (S.mode === 'build' && ev && ev.blds && ev.blds.has(S.selB) && !E.tedit.contains(document.activeElement)) renderEdit();
+  if (S.mode === 'build' && ev?.blds?.has(S.selB)) {
+    if (!E.tedit.contains(document.activeElement)) renderEdit();
+    else if (document.activeElement.matches('[data-a="finish"], input[type=color][data-k]')) syncFinish(bld(S.selB));
+  }
 }
 function onMode(m, prev) {
   if (prev === 'furnish') {
@@ -981,6 +991,26 @@ async function buildClick() {
   if (bld(res.b)) selectBuilding(res.b); else BS.pending = res.b;
   setTab('edit');
 }
+function palette() {
+  return FINISHES.map(([name, ...swatches], i) => {
+    const stops = swatches.map((c, j) => `${c} ${j * 20}% ${(j + 1) * 20}%`).join(',');
+    return `<button type="button" class="chip" data-a="finish" data-v="${i}" style="flex-direction:column;color:inherit" title="Apply ${name} colours">
+      <span style="width:100%;height:10px;border-radius:3px;background:linear-gradient(90deg,${stops})"></span>${name}</button>`;
+  }).join('');
+}
+// The world update can arrive while a swatch has focus. Refresh without destroying the focused control.
+function syncFinish(B) {
+  if (!B) return;
+  for (const t of E.tedit.querySelectorAll('[data-a="finish"]')) {
+    const preset = FINISHES[+t.dataset.v];
+    const on = COLOR_KEYS.every(([key], i) => B.colors?.[key]?.toLowerCase() === preset[i + 1]);
+    t.classList.toggle('on', on);
+    t.setAttribute('aria-pressed', String(on));
+  }
+  for (const t of E.tedit.querySelectorAll('input[type=color][data-k]')) {
+    if (t !== document.activeElement) t.value = B.colors?.[t.dataset.k] || '#888888';
+  }
+}
 function renderEdit() {
   if (!E.tedit || S.mode !== 'build') return;
   const b = S.selB, B = b >= 0 ? bld(b) : null;
@@ -1003,11 +1033,13 @@ function renderEdit() {
     ${park || mod ? '' : `<div class="be-row"><span class="be-lbl">Floors</span><div class="be-step"><button type="button" class="btn small" data-a="fl-" title="Remove the top floor" aria-label="Remove the top floor">−</button><input type="number" class="input bfl" min="1" max="${cap}" value="${B.floors}" aria-label="Floors"><button type="button" class="btn small" data-a="fl+" title="Add a floor" aria-label="Add a floor">+</button></div><small class="dim">up to ${cap}</small></div>`}
     ${mod ? `<button type="button" class="btn wide" data-a="place" title="It is part of ${esc(mod.name)}: the whole module moves">✥ Move or turn ${esc(mod.name)}</button>` : `<button type="button" class="btn wide" data-a="place" title="Handles on the building: move, resize, turn${park ? '' : ', floors'}">✥ Move, resize or turn</button>`}</section>
   ${park || mod ? '' : floorsSection(B, cap)}
-  ${park ? '' : `<section class="be-sec"><h5>Look</h5>
+  ${park ? '' : `<section class="be-sec"><h5>Exterior</h5>
     <div class="be-f"><span>Style</span><div class="be-chips">${BUILD_STYLES.map(s => `<span class="chip${B.style === s ? ' on' : ''}" data-a="style" data-v="${s}">${STYLE_NAME[s]}</span>`).join('')}</div></div>
     <div class="be-f"><span>Roof</span><div class="be-chips">${ROOF_KINDS.map(s => `<span class="chip${(B.roofKind || 'hvac') === s ? ' on' : ''}" data-a="roof" data-v="${s}">${ROOF_NAME[s]}</span>`).join('')}</div></div>
+    <div class="be-f"><span>Palette</span><div class="be-chips">${palette()}</div></div>
     <div class="be-f"><span>Colours</span><div class="be-colors">${COLOR_KEYS.map(([k, n]) => `<label class="be-color" title="${n}"><input type="color" data-k="${k}" value="${(B.colors && B.colors[k]) || '#888888'}"><span>${n}</span></label>`).join('')}</div></div></section>`}
   <div class="be-acts"><button type="button" class="btn" data-a="look">🔍 ${park ? 'Visit' : 'Look inside'}</button><button type="button" class="btn" data-a="furn">🛋️ Furnish</button>${B.type === 'hq' ? '' : '<button type="button" class="btn danger" data-a="del">🗑 Demolish</button>'}</div></div>`;
+  if (!park) syncFinish(B);
 }
 /**
  * Each floor, top first, with its name and what it is; tapping one opens its Floor Settings (ui/floor-settings.js: its
@@ -1039,6 +1071,10 @@ async function onEditClick(e) {
   if (a === 'fl-') setFloors(B.floors - 1);
   else if (a === 'fl+') setFloors(B.floors + 1);
   else if (a === 'fl-set') app.floorSettings?.open(b, Number(t.dataset.f));
+  else if (a === 'finish') {
+    const [, wall, trim, glass, roof, accent] = FINISHES[+t.dataset.v];
+    await edit([{ op: 'bld.set', b, colors: { wall, trim, glass, roof, accent } }]);
+  }
   else if (a === 'style') await edit([{ op: 'bld.set', b, style: t.dataset.v }]);
   else if (a === 'roof') await edit([{ op: 'bld.set', b, roofKind: t.dataset.v }]);
   else if (a === 'look') app.lookInside(b);

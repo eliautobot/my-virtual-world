@@ -1,12 +1,14 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
 // The Crowd Studio's skeleton (2026-11-20, the product owner: "include skeletal view and skeletal control of each
 // individual component and also manipulate the skeleton for a specific animation so that they can be updated on the
-// fly"): the body's bones drawn over the resident as it plays (each joint where its bone and its parent's meet — found
-// from the animation's own frames — carried by the frame shown), a joint picked by clicking it or from the list, and
+// fly"): the body's bones drawn over the resident as it plays (the builder's bind points, inferred from
+// motion only for older rigs, carried by the interpolated frame shown), a joint picked by clicking it or from the list, and
 // turned with three sliders: the tuning's bones (shared/crowd-tuning.js cleanBones / applyRig), for every animation of
 // the body or only the one playing, mirrored to the other side if asked.
 import * as THREE from 'three';
-import { pivot, parentName, BONE_LIMIT } from '/shared/crowd-tuning.js';
+import { T } from '../js/render/charClips.js';
+import { seatFix, SEAT_CLIPS } from '../js/render/seat-fix.js';
+import { pivot, parentName, BONE_LIMIT } from '../../shared/crowd-tuning.js';
 
 /** A bone's name in plain words (the builder's skeleton, Mixamo's names). */
 export function boneLabel(n) {
@@ -55,34 +57,47 @@ export function makeSkeleton({ C, getState, cam, canvas }) {
     const parent = names.map(n => names.indexOf(parentName(n) ?? ''));
     const show = names.map(n => !/(_End|4)$/.test(n) && !/HeadTop/.test(n));
     // (from the animation as baked, as applyRig finds them: the turns it then makes turn about the same points)
-    const points = names.map((n, j) => (parent[j] < 0 ? null : pivot(A.src || A.data, A.frames, B, j, parent[j])));
-    // (the hips: between the two hip joints)
+    const points = A.bindPoints || names.map((n, j) => (parent[j] < 0 ? null : pivot(A.src || A.data, A.motionBase?.frames || A.frames, B, j, parent[j])));
+    // Packs without exported bind points only.
     const hip = names.indexOf('Hips'), l = names.indexOf('LeftUpLeg'), r = names.indexOf('RightUpLeg');
-    if (hip >= 0 && points[l] && points[r]) points[hip] = [0, 1, 2].map(i => (points[l][i] + points[r][i]) / 2);
+    if (!A.bindPoints && hip >= 0 && points[l] && points[r]) points[hip] = [0, 1, 2].map(i => (points[l][i] + points[r][i]) / 2);
     const balls = names.map((n, j) => { if (!show[j] || !points[j]) return null; const m = new THREE.Mesh(ball, jointMat); m.renderOrder = 11; m.userData.bone = n; group.add(m); return m; });
     const pairs = names.map((n, j) => (show[j] && points[j] && parent[j] >= 0 && points[parent[j]] && show[parent[j]] ? [parent[j], j] : null)).filter(Boolean);
     lineGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pairs.length * 6), 3));
-    cache = { A, names, B, parent, points, balls, pairs, d };
+    posed.clear();
+    cache = { A, names, B, parent, points, balls, pairs, d, seat: seatFix(d.man),
+      rows: new Float32Array(12 * B), local: names.map(() => new THREE.Vector3()), ready: false };
     return cache;
   };
   const HALF = new Float32Array(65536);
   for (let h = 0; h < 65536; h++) { const s = h & 0x8000 ? -1 : 1, e = (h >> 10) & 31, f = h & 1023; HALF[h] = e === 0 ? s * f * 2 ** -24 : e === 31 ? (f ? NaN : s * Infinity) : s * (1 + f / 1024) * 2 ** (e - 15); }
   const posed = new Map();
-  let lastF = -1;
-  /** Each joint where the frame shown carries it (the resident's height and build as the renderer scales them). */
+  /** Sample precisely the instance sent to chBoneAt: the pack can contain both original and repaired
+   *  cycles with the same name. Cache one set of blended matrices for drawing, rings and the IK solver. */
   const update = () => {
     if (!group.visible) return;
-    const c = build(); if (!c) return;
-    const state = getState();
-    const clip = (c.A.clips || []).find(x => x.name === state.clip); if (!clip) return;
-    const n = Math.max(1, Math.abs(Math.round(clip.len))), f = Math.round(clip.off) + Math.min(n - 1, Math.floor(state.phase * n));
-    lastF = f;
+    const c = build(); lines.visible = !!c;
+    if (!c) { for (const b of cache?.balls || []) group.remove(b); cache = null; posed.clear(); return; }
+    const { clip, phase } = getState(), id = T[clip] ?? 0;
+    const n = Math.abs(c.d.len[id]), start = c.d.off[id];
+    if (!n) { c.ready = false; return; }
+    const t = Math.fround(phase), f = Math.fround((t - Math.floor(t)) * n), frame = Math.floor(f), mix = f - frame;
+    const width = c.rows.length, a = (start + frame % n) * width, b = (start + (frame + 1) % n) * width;
+    const { data } = c.A;
+    for (let k = 0; k < width; k++) c.rows[k] = HALF[data[a + k]] * (1 - mix) + HALF[data[b + k]] * mix;
     const [H, Bd] = C.bodyScale?.(0) || [1, 1];
+    const seated = c.seat[3] && SEAT_CLIPS.includes(clip);
+    const dy = seated ? c.seat[0] * H + c.seat[2] * (1 - H) : 0, dz = seated ? c.seat[1] : 0;
+    c.ready = true;
     c.names.forEach((nm, j) => {
       const p = c.points[j]; if (!p) return;
-      const o = (f * c.B + j) * 12, m = i => HALF[c.A.data[o + i]];
-      const x = m(0) * p[0] + m(1) * p[1] + m(2) * p[2] + m(3), y = m(4) * p[0] + m(5) * p[1] + m(6) * p[2] + m(7), z = m(8) * p[0] + m(9) * p[1] + m(10) * p[2] + m(11);
-      const v = posed.get(j) || new THREE.Vector3(); v.set(x * H * Bd, y * H, z * H * Bd); posed.set(j, v);
+      const o = j * 12, m = c.rows;
+      const x = m[o] * p[0] + m[o + 1] * p[1] + m[o + 2] * p[2] + m[o + 3];
+      const y = m[o + 4] * p[0] + m[o + 5] * p[1] + m[o + 6] * p[2] + m[o + 7];
+      const z = m[o + 8] * p[0] + m[o + 9] * p[1] + m[o + 10] * p[2] + m[o + 11];
+      // IK uses deltas from the displayed handle: translation cancels, so solve in animation space.
+      c.local[j].set(x, y, z);
+      const v = posed.get(j) || new THREE.Vector3(); v.set(x * H * Bd, y * H + dy, (z + dz) * H * Bd); posed.set(j, v);
       const b = c.balls[j]; if (b) { b.position.copy(v); b.material = nm === selected ? selMat : edited.has(nm) ? editMat : jointMat; b.scale.setScalar(nm === selected ? 1.5 : 1); }
     });
     const arr = lineGeo.attributes.position.array;
@@ -92,7 +107,7 @@ export function makeSkeleton({ C, getState, cam, canvas }) {
   const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
   /** The joint under a click (or null). */
   const pickAt = ev => {
-    if (!group.visible || !cache) return null;
+    if (!group.visible || !cache?.ready) return null;
     const r = canvas.getBoundingClientRect(); ndc.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
     ray.setFromCamera(ndc, cam);
     // (the nearest joint to the ray, within a few pixels' reach: small balls are hard to hit)
@@ -100,26 +115,30 @@ export function makeSkeleton({ C, getState, cam, canvas }) {
     for (const b of cache.balls) { if (!b) continue; const d = ray.ray.distanceToPoint(b.position); if (d < bd) { bd = d; best = b.userData.bone; } }
     return best;
   };
-  /** Where bone `name`'s joint stands in the frame shown, and how the bone is turned there (its bind axes as carried):
-   *  { pos: Vector3, quat: Quaternion } — for the rings that turn it. */
+  // Half floats and a linear frame blend leave slightly skew axes. Rebuild a right-handed basis
+  // before converting to a quaternion; using the uncorrected rows makes rotation rings drift.
+  const X = new THREE.Vector3(), Y = new THREE.Vector3(), Z = new THREE.Vector3(), axes = new THREE.Matrix4();
+  const orientation = (m, j) => {
+    const o = j * 12;
+    X.set(m[o], m[o + 4], m[o + 8]).normalize(); Y.set(m[o + 1], m[o + 5], m[o + 9]);
+    Z.crossVectors(X, Y).normalize(); Y.crossVectors(Z, X);
+    return new THREE.Quaternion().setFromRotationMatrix(axes.makeBasis(X, Y, Z)).normalize();
+  };
+  /** World position and carried bind axes for the selected joint's handle. */
   const frameOf = name => {
-    const c = cache; if (!c || lastF < 0) return null;
+    const c = cache; if (!c?.ready) return null;
     const j = c.names.indexOf(name); if (j < 0 || !posed.get(j)) return null;
-    const o = (lastF * c.B + j) * 12, m = i => HALF[c.A.data[o + i]];
-    const M = new THREE.Matrix4().set(m(0), m(1), m(2), 0, m(4), m(5), m(6), 0, m(8), m(9), m(10), 0, 0, 0, 0, 1);
-    const q = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().extractRotation(M));
-    return { pos: posed.get(j).clone(), quat: q.normalize() };
+    return { pos: posed.get(j).clone(), quat: orientation(c.rows, j) };
   };
   /** The joints of `names` in the frame shown, unscaled (the animation's own space) — { pos: { name: Vector3 }, quat:
    *  { name: Quaternion }, scale: [height, build] } — for moving a joint (the bones above it turned to reach). */
   const poseOf = names => {
     const out = { pos: {}, quat: {}, scale: C.bodyScale?.(0) || [1, 1] }, c = cache;
-    if (!c || lastF < 0) return null;
+    if (!c?.ready) return null;
     for (const n of names) {
       const j = c.names.indexOf(n), p = c.points[j]; if (j < 0 || !p) return null;
-      const o = (lastF * c.B + j) * 12, m = i => HALF[c.A.data[o + i]];
-      out.pos[n] = new THREE.Vector3(m(0) * p[0] + m(1) * p[1] + m(2) * p[2] + m(3), m(4) * p[0] + m(5) * p[1] + m(6) * p[2] + m(7), m(8) * p[0] + m(9) * p[1] + m(10) * p[2] + m(11));
-      out.quat[n] = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().set(m(0), m(1), m(2), 0, m(4), m(5), m(6), 0, m(8), m(9), m(10), 0, 0, 0, 0, 1)).normalize();
+      out.pos[n] = c.local[j].clone();
+      out.quat[n] = orientation(c.rows, j);
     }
     return out;
   };
@@ -129,7 +148,7 @@ export function makeSkeleton({ C, getState, cam, canvas }) {
     group, update, pickAt, frameOf, poseOf, parentOf,
     names: () => build()?.names || [],
     setSelected: n => { selected = n; }, setEdited: list => { edited = new Set(list); },
-    reset: () => { cache = null; },
+    reset: () => { for (const b of cache?.balls || []) group.remove(b); cache = null; posed.clear(); },
   };
 }
 export { BONE_LIMIT };

@@ -50,6 +50,7 @@ export const stationHasAds = st => !!st && st.ads !== false;
 
 // ------------------------------------------------------------------ owners' rooftop billboards
 export const ROOF_SIGN_MAX = 2;
+export const ROOF_DISPLAYS = Object.freeze({ print: 'Floodlit print', lightbox: 'Lightbox', digital: 'Digital LED' });
 export const ROOF_EDGES = Object.freeze(['front', 'back', 'left', 'right']);
 export const ROOF_SIZES = Object.freeze({ s: 0.38, m: 0.58, l: 0.82 });
 /** A building's rooftop billboards, checked: [{ edge, size, at (−1…1 along the edge), cr (design) }], at most 2. */
@@ -60,6 +61,7 @@ export function normalizeRoofSigns(list, { keep = [] } = {}) {
     if (!s || typeof s !== 'object') continue;
     const cr = s.cr ? normalizeAdCreative(s.cr, { images: 'any' }) : null;
     const o = { edge: ROOF_EDGES.includes(s.edge) ? s.edge : 'front', size: Object.hasOwn(ROOF_SIZES, s.size) ? s.size : 'm', at: Math.max(-1, Math.min(1, Number(s.at) || 0)), cr: cr instanceof Error ? null : cr };
+    if (s.display === 'digital' || s.display === 'lightbox') o.display = s.display;
     const was = keep[out.length];
     if (was?.blocked) o.blocked = was.blocked;   // an administrator's hiding stays until an administrator lifts it
     out.push(o);

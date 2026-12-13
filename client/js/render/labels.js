@@ -142,7 +142,8 @@ export class Labels {
     let nt = 0;
     const pl = app.player;
     if (pl && pl.active && pl.state !== 'drive' && !fp) {   // (first person: these are its own eyes — no tag of its own)
-      const d = this.project(pl.x, pl.y + HEAD, pl.z);
+      const boarding = app.carOccupants?.placed.get('me');
+      const d = boarding ? this.project(boarding.x, boarding.head + OVER, boarding.z) : this.project(pl.x, pl.y + HEAD, pl.z);
       if (d >= 0) {
         const e = this.node(this.tags, nt++, 'lbl');
         if (e._k !== 'you') { e._k = 'you'; e.innerHTML = '<div class="tagname sel"><span class="ico">🎮</span>You</div>'; }
@@ -157,8 +158,8 @@ export class Labels {
       const friends = app.social ? app.social.friendIds : null;
       for (const r of R.drawn) {
         if (nt >= MAXL) break;
-        const X = r.extra, say = R.says.get(r.pid), inCar = r.driving ? seatedTagY(app, 'p' + r.pid, fp ? BELOW : OVER) : null;
-        const d = this.project(X.x, inCar ?? X.y + (fp ? SHOULDER : HEAD), X.z);
+        const X = r.extra, say = R.says.get(r.pid), inCar = app.carOccupants?.placed.get('p' + r.pid);
+        const d = inCar ? this.project(inCar.x, inCar.head + (fp ? BELOW : OVER), inCar.z) : this.project(X.x, X.y + (fp ? SHOULDER : HEAD), X.z);
         if (d < 0 || d > 420) continue;
         const at = fp ? this.beside(P.x, P.y, d, say ? BUBBLE_W : 30 + r.name.length * 7.5) : { x: P.x, y: P.y, side: 0 }, side = at.side;
         const friend = !!(friends && friends.has(r.pid));

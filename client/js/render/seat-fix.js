@@ -7,12 +7,13 @@
 // 0.026 m behind it). So each builder body's seated clips are moved to sit as that one does (its own seated measure,
 // tools/chars/custom-kind.mjs seated.sit_idle), and a seated person's height (0.8–1.2) is scaled about the seat rather
 // than the floor: their hips stay on it, short or tall (render/characters.js, render/char-props.js PLACE).
+import { SEATED_SPEECH } from '../../../shared/crowd-tuning.js';
 import { TRIPO_CLIPS } from './charClips.js';
 
 /** The male builder body's sit_idle (the seats were fitted to it): contact height and hip depth, root space, metres. */
 export const SEAT_REF = { contact: 0.4704, hipZ: -0.026 };
 /** The clips that sit on a bench, a chair or at a table (not in a car: render/car-occupants.js fits those itself). */
-export const SEAT_CLIPS = ['sit', 'sit_work', 'sit_idle', 'sit_talk', 'wave_sit', 'hold_sit_phone', 'hold_sit_drink', 'hold_sit_read',
+export const SEAT_CLIPS = [...SEATED_SPEECH, 'sit', 'sit_work', 'sit_idle', 'sit_talk', 'wave_sit', 'hold_sit_phone', 'hold_sit_drink', 'hold_sit_read',
   'eat_hands', 'eat_hand', 'eat_knife', 'eat_spoon', 'eat_lap'];
 /** The seated clips as the shader's clip bits (ivec3: a bit per clip index). */
 export function seatClipBits() {

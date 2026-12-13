@@ -41,7 +41,8 @@ test('the studio: the skeleton drawn, any bone picked and turned for the scope c
   assert.match(sk, /const frameOf = name =>/);
   assert.match(js, /function bonesOf\(make = false\) \{ const g = rigGroups\(make\);/);
   assert.match(js, /if \(o\) \{ const mv = mirrored\(vals\);/);
-  assert.match(sk, /pivot\(A\.src \|\| A\.data, A\.frames, B, j, parent\[j\]\)/);
+  // The planted source buffer ends before the procedural speech samples.
+  assert.match(sk, /pivot\(A\.src \|\| A\.data, A\.motionBase\?\.frames \|\| A\.frames, B, j, parent\[j\]\)/);
 });
 
 test('the whole body moved (the hips dragged): kept as a shift, every bone of that clip moved by it', () => {

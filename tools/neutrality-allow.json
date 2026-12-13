@@ -63,7 +63,8 @@
     },
     {
       "files": [
-        "tests/unit/models-adapter.test.mjs"
+        "tests/unit/models-adapter.test.mjs",
+        "tests/hermes-auth.test.mjs"
       ],
       "rule": "ip-address",
       "match": "169.254.169",

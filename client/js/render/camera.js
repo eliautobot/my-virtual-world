@@ -11,6 +11,8 @@ import { clamp, angDiff } from '../core/util.js';
 
 const _ray = new THREE.Ray(), _v = new THREE.Vector3(), _w = new THREE.Vector3(), _p = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 
+const _gesture = new THREE.Plane();
+
 export class CityCamera {
   constructor(camera, dom) {
     this.cam = camera; this.dom = dom;
@@ -18,7 +20,9 @@ export class CityCamera {
     this.dist = 260; this.goalDist = 260;
     this.yaw = 0.7; this.goalYaw = 0.7;
     this.pitch = 0.9; this.goalPitch = 0.9;
-    this.minDist = 2.5; this.maxDist = 950; this.minPitch = 0.12; this.maxPitch = 1.5;
+    this.aim = new THREE.Vector3();   // rendered orbit pivot; target and goal keep the actual floor height
+    this.inspectFloor = false; this.inspectK = 0;
+    this.minDist = 0.55; this.maxDist = 950; this.minPitch = 0.12; this.maxPitch = 1.5;
     this.lens = 0; this.lensGoal = 0;   // sideways lens shift in px (DECISIONS C114); ui/docks.js sets the goal
     this.lensY = 0; this.lensYGoal = 0;   // upward lens shift in px: a sheet over the bottom of a phone's screen (ui/floor-settings.js) leaves the target in the middle of what shows above it
     this.bounds = null;
@@ -57,6 +61,7 @@ export class CityCamera {
     window.addEventListener('mousemove', e => this.mouseLook(e));
     document.addEventListener('pointerlockchange', () => { if (!this.locked) this.lockEndedAt = performance.now(); this.onLock?.(this.locked); });
   }
+  get freeOrbit() { return !this.look && !this.cockpit && !this.fpK && !this.driveZoom; }
   get locked() { return typeof document !== 'undefined' && document.pointerLockElement === this.dom; }
   /** Captures the mouse so it turns the camera (Play mode on a computer). Needs a click or key press just before. */
   lockMouse() {
@@ -87,6 +92,15 @@ export class CityCamera {
     }
     return out;
   }
+  // Near eye level a ray grazing the floor can send a single wheel notch or pinch across the room.
+  // Tilt just the gesture plane towards the viewer; world picking and tools still use the real floor.
+  orbitAt(cx, cy, anchor = this.aim) {
+    const slope = this.closeK * Math.max(0, 0.75 - this.pitch);
+    if (!slope) return this.groundAt(cx, cy, anchor.y);
+    const normal = _v.set(Math.sin(this.yaw) * slope, 1, Math.cos(this.yaw) * slope).normalize();
+    _gesture.setFromNormalAndCoplanarPoint(normal, anchor);
+    return this.rayAt(cx, cy).intersectPlane(_gesture, new THREE.Vector3()) || anchor.clone();
+  }
   down(e) {
     if (!this.enabled || this.pinOn) return;
     if (this.look && e.pointerType === 'mouse' && e.button === 0 && !this.locked) { this.lockMouse(); this.swallowClick = true; }
@@ -95,7 +109,7 @@ export class CityCamera {
     this.moved = 0;
     if (this.pointers.size === 1) {
       const rotate = (this.look && e.pointerType !== 'mouse') || e.button === 2 || e.button === 1 || (e.button === 0 && (e.ctrlKey || e.altKey));
-      this.drag = { kind: rotate ? 'rot' : (e.button === 0 ? 'pan' : null), anchor: this.groundAt(e.clientX, e.clientY), x: e.clientX, y: e.clientY, pan: this.panEnabled !== false };
+      this.drag = { kind: rotate ? 'rot' : (e.button === 0 ? 'pan' : null), anchor: this.orbitAt(e.clientX, e.clientY), x: e.clientX, y: e.clientY, pan: this.panEnabled !== false };
       if (this.drag.kind === 'pan' && !this.drag.pan) this.drag.kind = null;
     } else if (this.pointers.size === 2) {
       const [a, b] = [...this.pointers.values()];
@@ -112,7 +126,7 @@ export class CityCamera {
     if (dr.kind === 'pan' && this.pointers.size === 1) {
       if (this.moved < 3) return;
       this.apply();
-      const hit = this.groundAt(e.clientX, e.clientY, dr.anchor.y);
+      const hit = this.orbitAt(e.clientX, e.clientY, dr.anchor);
       _v.subVectors(dr.anchor, hit); _v.y = 0;
       if (_v.lengthSq() > this.dist * this.dist * 4) _v.setLength(this.dist * 2);
       this.target.add(_v); this.goal.add(_v);
@@ -129,7 +143,7 @@ export class CityCamera {
       this.goalYaw -= angDiff(dr.ang, ang);
       this.goalPitch = clamp(this.goalPitch + (my - dr.my) * 0.004, this.minPitch, this.maxPitch);
       if (this.panEnabled !== false) {
-        const g0 = this.groundAt(dr.mx, dr.my), g1 = this.groundAt(mx, my);
+        const g0 = this.orbitAt(dr.mx, dr.my), g1 = this.orbitAt(mx, my);
         _v.subVectors(g0, g1); _v.y = 0; this.target.add(_v); this.goal.add(_v);
       }
       Object.assign(dr, { d, ang, my, mx });
@@ -140,7 +154,7 @@ export class CityCamera {
     if (!this.pointers.size) this.drag = null;
     else if (this.pointers.size === 1) {
       const [p] = [...this.pointers.values()];
-      this.drag = { kind: this.look && p.touch ? 'rot' : this.panEnabled !== false ? 'pan' : null, anchor: this.groundAt(p.x, p.y), x: p.x, y: p.y };
+      this.drag = { kind: this.look && p.touch ? 'rot' : this.panEnabled !== false ? 'pan' : null, anchor: this.orbitAt(p.x, p.y), x: p.x, y: p.y };
     }
   }
   /** True if the last pointer interaction was a click (no drag). */
@@ -151,7 +165,7 @@ export class CityCamera {
     const k = Math.exp(clamp(e.deltaY, -300, 300) * (e.deltaMode === 1 ? 0.05 : 0.0012));
     const raw = this.goalDist * k, nd = clamp(raw, this.minDist, this.maxDist);
     if (this.panEnabled !== false && !this.follow) {
-      const hit = this.groundAt(e.clientX, e.clientY);
+      const hit = this.orbitAt(e.clientX, e.clientY);
       const f = 1 - nd / this.goalDist;
       _v.subVectors(hit, this.goal); _v.y = 0;
       this.goal.addScaledVector(_v, f);
@@ -164,6 +178,8 @@ export class CityCamera {
   /** Zooms to a distance (clamped to the camera's range). Where first person is possible, zooming on in at the nearest
    *  distance (a couple of wheel notches, a pinch a third further) goes into it, and zooming out comes back out. */
   zoomTo(d) {
+    // Deliver the raw gesture before the orbit clamp loses its over-travel.
+    if (this.driveZoom?.(d / this.goalDist)) return;
     const eye = this.fpEye?.();
     if (eye) {
       const now = performance.now(), r = Math.log(Math.max(d, 1e-3) / this.goalDist);   // < 0 zooms in, > 0 out
@@ -264,6 +280,7 @@ export class CityCamera {
     } else { this.target.lerp(this.goal, k); this.yaw += (this.goalYaw - this.yaw) * kr; }
     if (this.follow) (this._fPrev ??= { x: 0, y: 0, z: 0, yaw: 0 }) && Object.assign(this._fPrev, { x: this.goal.x, y: this.goal.y, z: this.goal.z, yaw: this.goalYaw });
     else this._fPrev = null;
+    this.inspectK += ((this.inspectFloor ? 1 : 0) - this.inspectK) * kr;
     this.dist += (this.goalDist - this.dist) * kr;
     this.pitch += (this.goalPitch - this.pitch) * kr;
     const dl = this.lensGoal - this.lens;
@@ -278,8 +295,15 @@ export class CityCamera {
     // (distCap: how far back the camera may be this way before something is in the way, a room's walls and ceiling in
     // Play mode; the distance asked for is kept and comes back once there is room)
     const d = this.distCap ? Math.max(0.35, Math.min(this.dist, this.distCap(ox, sp, oz, this.dist))) : this.dist;
-    c.position.set(this.target.x + ox * d, this.target.y + sp * d, this.target.z + oz * d);
-    if (c.position.y < this.target.y + 0.4) c.position.y = this.target.y + 0.4;
+    // Sim can come right down to a surface. In a room, a shallow close orbit looks across a desk rather
+    // than under it. Ease back to the floor for overhead work and wide views. Drag and zoom use that same
+    // pivot, not the floor several metres behind the screen. Play, vehicles and held poses keep their own framing.
+    this.closeK = this.freeOrbit ? 1 - THREE.MathUtils.smoothstep(d, 2, 18) : 0;
+    this.clearance = THREE.MathUtils.lerp(2.5, 0.18, this.closeK);
+    this.aim.copy(this.target);
+    this.aim.y += 1.17 * cp * this.closeK * this.inspectK;
+    c.position.set(this.aim.x + ox * d, this.aim.y + sp * d, this.aim.z + oz * d);
+    c.position.y = Math.max(c.position.y, this.target.y + Math.min(0.4, this.clearance));
     const eye = this.fpK > 0 ? this.fpEye?.() : null;
     if (eye) {
       // first person: the camera glides into the eyes, looking the same way as behind the player (along -o)
@@ -293,7 +317,7 @@ export class CityCamera {
       const fpFov = clamp(2 * Math.atan(Math.tan(95 * Math.PI / 360) / a) * 180 / Math.PI, 58, 80);
       c.fov = this.fovBase + (fpFov - this.fovBase) * u;
     } else {
-      c.lookAt(this.target);
+      c.lookAt(this.aim);
       if (this.fovBase != null) { c.fov = this.fovBase; this.fovBase = null; }
     }
     c.near = clamp(d * 0.015, 0.08, 6);
@@ -301,14 +325,21 @@ export class CityCamera {
     if (this.pin && this.pinK > 0) {
       const u = this.pinK * this.pinK * (3 - 2 * this.pinK), P = this.pin;
       _v.copy(c.position); c.position.lerpVectors(_v, P.pos, u);
-      _w.copy(this.target).lerp(P.look, u);
+      _w.copy(this.aim).lerp(P.look, u);
       c.lookAt(_w);
       c.near = Math.max(0.02, c.near * (1 - u) + 0.04 * u);
+    }
+    if (this.cockpit && this.cabinView) {
+      const view = this.cabinView;
+      c.position.copy(view.eye);
+      if (view.quaternion) c.quaternion.copy(view.quaternion); // aircraft bank with the pilot
+      else c.lookAt(view.look);
+      c.near = .035; c.fov = view.fov ?? 72;
     }
     c.far = clamp(this.dist * 10 + (this.farBase || 1400), 1600, this.maxFar || 7000);   // farther on an island (WP4.2)
     // A lens shift draws the target in the middle of the area the docks leave visible (C114). It moves the picture, not
     // the camera, so picking, labels and every projection stay exact.
-    if ((Math.abs(this.lens) > 0.2 || Math.abs(this.lensY) > 0.2) && !(this.pin && this.pinK > 0)) {
+    if (!this.cockpit && (Math.abs(this.lens) > 0.2 || Math.abs(this.lensY) > 0.2) && !(this.pin && this.pinK > 0)) {
       const w = this.dom.clientWidth || innerWidth, h = this.dom.clientHeight || innerHeight, v = c.view;
       if (!v || !v.enabled || v.offsetX !== this.lens || v.offsetY !== this.lensY || v.fullWidth !== w || v.fullHeight !== h) c.setViewOffset(w, h, this.lens, this.lensY, w, h);
     } else if (c.view && c.view.enabled) c.clearViewOffset();

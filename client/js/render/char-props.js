@@ -24,7 +24,7 @@ import { CLIP } from './anim.js';
 import { PROP } from '/shared/anims.js';
 import { SKIN_GLSL, APP_GLSL } from './char-glsl.js';
 import { FOOD, FOOD_BY_N } from '/shared/food.js';
-import { EAT_CLIP, BOTH_R, BOTH_LIFT, HELD_SCALE, BITE_TIP, TOOL_Z, TOOL_LEN, toolDir } from '/shared/eating.js';
+import { EAT_CLIP, BOTH_CENTER, BOTH_LIFT, HELD_SCALE, BITE_TIP, TOOL_Z, TOOL_LEN, toolDir } from '/shared/eating.js';
 import { ROD_TILT, NET_TILT } from '/shared/held.js';
 import { lin } from './furniture.js';
 import { PHONES } from '/shared/stage.js';
@@ -225,9 +225,9 @@ const HELD_OF = { mug: 'h-mug', latte: 'h-glass', cup: 'h-cup', espresso: 'h-cup
 
 // ------------------------------------------------------------------ eating: the food in the hand, the cutlery
 // (frames from shared/eating.js — the clips bring these points to the dish and the mouth)
-// both hands (the right's grip frame): the food's middle BOTH_R out of the palm (and a little toward the wrist), upright
+// both hands (the right's grip frame): the food's middle at BOTH_CENTER, upright
 // when the fingers rise BOTH_LIFT over its top; its front (away from the mouth) ahead, its sides toward the palms
-const BOTH = basis([0, 0, 1], [Math.cos(BOTH_LIFT), Math.sin(BOTH_LIFT), 0], [-Math.sin(BOTH_LIFT), Math.cos(BOTH_LIFT), 0], [0, -0.012, BOTH_R]).scale(new THREE.Vector3(HELD_SCALE, HELD_SCALE, HELD_SCALE));
+const BOTH = basis([0, 0, 1], [Math.cos(BOTH_LIFT), Math.sin(BOTH_LIFT), 0], [-Math.sin(BOTH_LIFT), Math.cos(BOTH_LIFT), 0], BOTH_CENTER).scale(new THREE.Vector3(HELD_SCALE, HELD_SCALE, HELD_SCALE));
 // one hand: the bitten end at BITE_TIP, the food lying along its way out of the hand (z here), its top off the palm (y)
 const biteF = (() => { const k = new THREE.Vector3(BITE_TIP[0], BITE_TIP[1], 0).normalize(), y = new THREE.Vector3(0, 0, 1), x = y.clone().cross(k); return basis(x.toArray(), y.toArray(), k.toArray(), BITE_TIP).scale(new THREE.Vector3(HELD_SCALE, HELD_SCALE, HELD_SCALE)); })();
 // a tool: along it (z) from where the palm holds it (tipped toward the palm's side), the palm's side square to it (y: down
@@ -433,7 +433,7 @@ export const onTable = sh => SHAPES[Math.floor(sh)]?.at === DESK;
 // ------------------------------------------------------------------ which shape
 const TYPING = new Set([CLIP.sit_type, CLIP.stand_work].filter(c => c !== undefined));
 // hands busy or nothing held: talking at a table puts a drink down; lying, swimming, dancing hold nothing
-const TALKING = new Set([CLIP.sit_talk, CLIP.talk].filter(c => c !== undefined));
+const TALKING = new Set([CLIP.sit_talk, CLIP.talk, CLIP.present].filter(c => c !== undefined));
 const EMPTY = new Set(['lie', 'swim', 'swim_idle', 'swim_under', 'dance', 'cheer', 'clap', 'wave', 'yoga', 'jump', 'run', 'jog', 'dj'].map(n => CLIP[n]).filter(c => c !== undefined));
 const SEATED = new Set(['sit', 'sit_type', 'sit_talk', 'sit_eat', 'sit_relax', 'sit_high', 'sit_play', 'sit_phone', 'sit_read', 'sit_drink', 'piano', 'drive'].map(n => CLIP[n]).filter(c => c !== undefined));
 const SHAPE_OF = new Uint8Array(256 * 16);

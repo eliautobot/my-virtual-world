@@ -1,4 +1,5 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+import { onRoof } from '/shared/constants.js';
 // The sound engine (2026-10-26, the product owner: "sound needs to be position dependent ... inside sounds different from
 // outside"): recorded sounds (client/assets/sfx/, made with ElevenLabs; sfx.json lists each sound's takes) played in one
 // audio context, placed in 3D around the listener, and heard through the walls the way they would be.
@@ -181,7 +182,7 @@ function listen() {
   const T = app.terrain, sea = T?.params?.seaLevel ?? 0;
   const ground = T ? Math.max(sea, T.heightAt(L.x, L.z)) : 0;
   L.alt = Math.max(0, L.y - ground);
-  if (P?.active && P.ctx >= 0) { L.space = 'in'; L.b = P.ctx >> 6; L.f = P.ctx & 63; }
+  if (P?.active && P.ctx >= 0 && !onRoof(P.ctx)) { L.space = 'in'; L.b = P.ctx >> 6; L.f = P.ctx & 63; }
   else if (!P?.active && S.focus && S.focus.b >= 0) { L.space = 'in'; L.b = S.focus.b; L.f = S.focus.f | 0; }
   else if ((P?.active && P.diving) || (cp.y < sea - 0.25 && T?.isWater?.(cp.x, cp.z))) { L.space = 'water'; L.b = -1; }
   else { L.space = 'out'; L.b = -1; }
@@ -206,7 +207,7 @@ function chain(o) {
   let pan = null;
   if (o.pos) {
     pan = ctx.createPanner();
-    pan.panningModel = 'equalpower'; pan.distanceModel = 'inverse';
+    pan.panningModel = o.spatialHit ? 'HRTF' : 'equalpower'; pan.distanceModel = 'inverse';
     pan.refDistance = o.ref ?? 6; pan.maxDistance = 10000; pan.rolloffFactor = o.rolloff ?? 1;
     setPos(pan, o.pos, true);
     lp.connect(pan); pan.connect(kindBus(o.kind || 'world'));
@@ -239,7 +240,7 @@ function play(name, o = {}) {
     const n = chain({ ...o, gain: v.g0 });
     src.connect(n.g); v.src = src; v.nodes = n;
     src.onended = () => { voices.delete(v); n.pan?.disconnect(); n.lp.disconnect(); };
-    src.start(ctx.currentTime + (o.delay || 0));
+    src.start(ctx.currentTime + (o.delay || 0), o.offset || 0);
   });
   return v;
 }

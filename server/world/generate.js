@@ -15,6 +15,9 @@ import * as N from '../../shared/names.js';
 export const STYLES = ['glass', 'brick', 'concrete', 'modern', 'classic', 'stucco'];
 export { PAL as PALETTES };
 const PAL = {
+  cedar: { wall: ['#b67d53', '#a96745'], trim: ['#263439', '#352e29'], glass: ['#32515b'] },
+  terracotta: { wall: ['#b85435', '#bd7758'], trim: ['#472f26', '#593a2c'], glass: ['#293f47'] },
+  deco: { wall: ['#e6d7b8', '#cedbd8'], trim: ['#295051', '#32353b'], glass: ['#244147'] },
   glass: { wall: ['#5f7f96', '#4d6a80', '#7896ab', '#3f5a6e', '#8aa2b2', '#56707a'], trim: ['#d7dde2', '#aab3bb', '#2c333a', '#8d969e'], glass: ['#2f5f7f', '#27526e', '#3d7896', '#224459', '#4a8198', '#2f5d58', '#3b5f8f'] },
   brick: { wall: ['#9c4f3a', '#8a4432', '#b0654a', '#7a3f30', '#a8745c', '#6e4a3c', '#b98a6a'], trim: ['#e8e0d0', '#d4c8b0', '#3a3530', '#f2ede4'], glass: ['#2b3d4a', '#34495a', '#2a3a44'] },
   concrete: { wall: ['#b8b4ac', '#a9a59d', '#c9c5bd', '#9a968e', '#d6d2c8', '#8f8e8a'], trim: ['#5a5a58', '#d0ccc4', '#2e3236'], glass: ['#33485a', '#2c4254', '#3d5566'] },

@@ -7,7 +7,7 @@ import { S, bus, bld } from '../core/state.js';
 import { h, esc } from '../core/util.js';
 import { post } from '../core/net.js';
 import { CATALOG } from '/shared/catalog.js';
-import { ROOF_SIGN_MAX, ROOF_EDGES, roofSignFrame, INDOOR_SIGNS, AD_ASSETS, stylesOf, signFace, signSize, signLimits, signShape, signGeoKey, SIGN_ACCENT, SIGN_LIGHTS } from '/shared/signs.js';
+import { ROOF_DISPLAYS, ROOF_SIGN_MAX, ROOF_EDGES, roofSignFrame, INDOOR_SIGNS, AD_ASSETS, stylesOf, signFace, signSize, signLimits, signShape, signGeoKey, SIGN_ACCENT, SIGN_LIGHTS } from '/shared/signs.js';
 import { checkItem } from '/shared/edit.js';
 import { signThumbs } from '../render/sign-thumbs.js';
 import { designer } from './designer.js';
@@ -69,6 +69,7 @@ export function editRoofSigns(app, b) {
       ${list.length ? `<div class="rs-map"></div>` : ''}
       ${list.map((x, k) => `<div class="ab-sec" data-k="${k}">
         <div class="row wrap"><b class="ab-h">Billboard ${k + 1}</b>${x.blocked ? `<span class="bad">Hidden by an administrator: ${esc(x.blocked)}</span>` : ''}<button type="button" class="btn small danger" data-a="del" data-k="${k}">🗑 Take it down</button></div>
+        <div class="fld"><span>Display</span><span class="seg" role="group" aria-label="Billboard ${k+1}: display">${Object.entries(ROOF_DISPLAYS).map(([v, name]) => `<button type="button" class="btn small${(x.display || 'print') === v ? ' on' : ''}" aria-pressed="${(x.display || 'print') === v}" data-display="${v}" data-k="${k}">${name}</button>`).join('')}</span></div>
         <div class="fld rs-side"><span>Side of the roof</span><span class="seg rs-edge" role="radiogroup" aria-label="Billboard ${k + 1}: side of the roof">${ROOF_EDGES.map(e => `<button type="button" class="btn small${x.edge === e ? ' on' : ''}" role="radio" aria-checked="${x.edge === e}" data-edge="${e}" data-k="${k}" title="${EDGE_HINT[e]}">${EDGE[e]}</button>`).join('')}</span></div>
         <div class="row wrap"><span class="seg rs-size">${Object.entries(SIZE).map(([v, l]) => `<button type="button" class="btn small${x.size === v ? ' on' : ''}" data-size="${v}" data-k="${k}">${l}</button>`).join('')}</span>
           <label class="fld">Along the side <input type="range" class="rs-at" data-k="${k}" min="-1" max="1" step="0.05" value="${x.at || 0}"></label></div>
@@ -83,7 +84,8 @@ export function editRoofSigns(app, b) {
   D.box.addEventListener('input', e => { if (e.target.classList.contains('rs-at')) { list[+e.target.dataset.k].at = +e.target.value; paintRoof(); } });
   D.box.addEventListener('change', e => { if (e.target.classList.contains('rs-at')) { list[+e.target.dataset.k].at = +e.target.value; preview(); } });
   D.box.addEventListener('click', async e => {
-    const t = e.target.closest('[data-a],[data-size],[data-edge]'); if (!t || t.closest('.designer')) return;
+    const t = e.target.closest('[data-a],[data-display],[data-size],[data-edge]'); if (!t || t.closest('.designer')) return;
+    if (t.dataset.display) { grab(); list[+t.dataset.k].display = t.dataset.display; render(); preview(); return; }
     if (t.dataset.edge) { grab(); list[+t.dataset.k].edge = t.dataset.edge; render(); preview(); return; }
     if (t.dataset.size) { grab(); list[+t.dataset.k].size = t.dataset.size; render(); preview(); return; }
     if (t.dataset.a === 'add') { grab(); list.push({ edge: EDGE_ORDER.find(e2 => !list.some(x => x.edge === e2)) || 'front', size: 'm', at: 0, cr: { format: 'logo', title: B.name, backgroundColor: '#ffffff', textColor: '#111827' } }); render(); preview(); return; }
@@ -91,7 +93,7 @@ export function editRoofSigns(app, b) {
     if (t.dataset.a === 'save') {
       for (const [k, d] of designers.entries()) { const v = d?.value(); if (v instanceof Error) { app.toast(`Billboard ${k + 1}: ${v.message}`, 'bad', 3200); return; } list[k].cr = v; }
       t.disabled = true;
-      const r = await send(app, [{ op: 'bld.signs', b, signs: list.map(({ edge, size, at, cr }) => ({ edge, size, at, cr })) }], list.length ? 'Rooftop billboards saved.' : 'Rooftop billboards taken down.');
+      const r = await send(app, [{ op: 'bld.signs', b, signs: list.map(({ edge, size, at, display, cr }) => ({ edge, size, at, display, cr })) }], list.length ? 'Rooftop billboards saved.' : 'Rooftop billboards taken down.');
       if (r) { saved = true; D.close(); } else t.disabled = false;
     }
   });

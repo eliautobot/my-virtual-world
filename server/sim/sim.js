@@ -4,13 +4,15 @@ import { performance } from 'node:perf_hooks';
 import { Nav, MinHeap } from './nav.js';
 import { Router, evalPlan, continuePlan } from './plan.js';
 import { WorldIndex } from './windex.js';
+import { FaceSignals } from './face-signals.js';
 import { Brain, makeAgent } from './agents.js';
 import { dialogLine } from './dialog.js';
 import { validatePerson, reassign } from './population.js';
 import { encodePlans } from '../../shared/proto.js';
-import { carAt, arcLengths, DRIVE } from '../../shared/car-route.js';
+import { DriveTraffic } from './drive-traffic.js';
 import { simAt, hourAt, dayAt, worldSeconds, DEFAULT_DAY_SCALE, clamp, ctxB, ctxF, WEEKDAYS, mod } from '../../shared/constants.js';
 import { hashStr, RNG } from '../../shared/rng.js';
+import { cleanReal, realReading, REPLAN_S } from '../../shared/real-clock.js';
 import { appToArr } from '../../shared/appearance.js';
 
 export const realNow = () => (performance.timeOrigin + performance.now()) / 1000;
@@ -31,8 +33,9 @@ export class Sim {
     this.router = new Router(world, this.nav);
     // Residents' drives (WP4.9): every browser draws the car along its lanes while the driver is at the wheel (one
     // resident may have more than one planned: there and back, each its own)
-    this.drives = new Map(); this.carPaths = new WeakMap();
-    this.router.onDrive = rec => { this.drives.set(`${rec.i}:${rec.tIn ?? rec.t0}`, rec); this.emit({ t: 'rcar', ...rec }); };
+    this.driveTraffic = new DriveTraffic(this);
+    this.drives = this.driveTraffic.records;
+    this.router.onDrive = (rec, details) => this.driveTraffic.add(rec, details);
     this.index = o.index || new WorldIndex(world);
     this.brain = new Brain(this);
     this.agents = people.map((p, i) => makeAgent(i, p, this.seed));
@@ -41,14 +44,22 @@ export class Sim {
     this.listeners = new Set();
     this.actObservers = new Set();   // fn(agent, act) after each planned activity; they only look (server/agent-life/)
     this.events = new Set();
+    this.faces = new FaceSignals(this);
     this.errors = []; this.errorCount = 0;
     this.budgetMs = o.budgetMs ?? 25;
     this.stats = { decisions: 0, lastTickMs: 0, maxTickMs: 0, lag: 0, plansSent: 0, bytesSent: 0, warmMs: 0 };
     this.rng = new RNG(this.seed ^ 0x5bd1e995);
   }
   static defaultClock() {
-    // world starts on a Monday at 07:30
-    return { simBase: 0, realBase: realNow(), rate: 1, dayBase: 7.5 * 3600, dayScale: DEFAULT_DAY_SCALE };
+    // world starts on a Monday at 07:30, on its own time (an administrator may switch it to real time: setMode)
+    return { simBase: 0, realBase: realNow(), rate: 1, dayBase: 7.5 * 3600, dayScale: DEFAULT_DAY_SCALE, mode: 'world' };
+  }
+  /** A saved clock set to real time at start-up (server/index.mjs): one world second a real second, the time the zone's
+   *  now (the server was off a while: the world catches up). The world's own day length and speed are kept for later. */
+  static realClock(clock, real, ms = Date.now()) {
+    const r = cleanReal(real), t = simAt(clock, realNow()), ws = worldSeconds(clock, t);
+    const world = clock.world && clock.world.dayScale > 0 ? clock.world : { dayScale: clock.dayScale > 0 && clock.mode !== 'real' ? clock.dayScale : DEFAULT_DAY_SCALE, rate: clock.rate > 0 ? clock.rate : 1 };
+    return { ...clock, simBase: t, realBase: realNow(), rate: 1, dayScale: 1, dayBase: realReading(ws, r, ms) - t, mode: 'real', real: r, world };
   }
   now() { return simAt(this.clock, realNow()); }
   /** Plan continuation keeps segments that ended within this window (client clocks may lag slightly). */
@@ -60,7 +71,10 @@ export class Sim {
     const t = this.now();
     return { ...this.clock, serverTime: realNow(), sim: t, hour: hourAt(this.clock, t), day: dayAt(this.clock, t), weekday: WEEKDAYS[mod(dayAt(this.clock, t), 7)] };
   }
-  emit(ev) { for (const fn of this.events) { try { fn(ev); } catch (e) { this.noteError(e); } } }
+  emit(ev) {
+    if (ev.t === 'say') this.faces.speech(ev);
+    for (const fn of this.events) { try { fn(ev); } catch (e) { this.noteError(e); } }
+  }
 
   start() {
     const now = this.now(), t0 = performance.now();
@@ -68,10 +82,20 @@ export class Sim {
     this.stats.warmMs = Math.round(performance.now() - t0);
   }
   commit(a, P) {
-    a.plan = P; a.ver++;
+    a.plan = P;
     this.dirty.add(a.i);
-    this.heap.push(P.t - this.lead(), a.ver * VK + a.i);
+    this.schedule(a);
     if (this.onCommit) this.onCommit(a, P);   // Free Will asks ahead for the decision at the end of this plan (server/free-will/)
+  }
+  schedule(a, traffic = false) {
+    // A jam can extend a trip repeatedly. Reuse the pending wake-up
+    // instead of leaving one stale heap record for every extension.
+    const due = a.plan.t - this.lead();
+    a.deferDecision = traffic && due >= a.queuedAt ? due : null;
+    if (a.deferDecision !== null) return;
+    a.queuedAt = due;
+    a.ver++;
+    this.heap.push(due, a.ver * VK + a.i);
   }
   noteError(e) {
     this.errorCount++;
@@ -87,6 +111,11 @@ export class Sim {
       const a = this.agents[i];
       if (!a || a.ver !== ver) continue;
       if (a.p.retired) continue;   // a removed agent's body is no longer planned (WP2.1)
+      if (a.deferDecision != null && a.deferDecision > now) {
+        a.queuedAt = a.deferDecision;
+        this.heap.push(a.queuedAt, v);
+        continue;
+      }
       this.brain.decide(a, now);
       n++;
     }
@@ -114,21 +143,66 @@ export class Sim {
     for (let k = 0; k < list.length; k += 2000) bufs.push(encodePlans(list.slice(k, k + 2000)));
     return bufs;
   }
-  /** Change speed (0 = paused). Sim time stays continuous. */
+  /** Change speed (0 = paused). Sim time stays continuous. Real time has no speed but one: false. */
   setRate(rate) {
+    if (this.clock.mode === 'real') return false;
     const r = clamp(+rate || 0, 0, 60), t = this.now();
     this.clock = { ...this.clock, simBase: t, realBase: realNow(), rate: r };
     this.emit({ t: 'clock', clock: this.clockInfo() });
+    return true;
   }
-  /** Jump the world clock forward to hour h; every agent re-plans from scratch. */
+  /** Jump the world clock forward to hour h; every agent re-plans from scratch. Not on real time: false. */
   skipTo(h) {
+    if (this.clock.mode === 'real') return false;
     const t = this.now(), cur = hourAt(this.clock, t);
     let dh = (((+h % 24) + 24) % 24) - cur; if (dh <= 0) dh += 24;
     this.clock = { ...this.clock, dayBase: this.clock.dayBase + dh * 3600 };
     this.rewarm();
     this.emit({ t: 'clock', clock: this.clockInfo() });
+    return true;
+  }
+  /**
+   * The clock's mode (shared/real-clock.js; an administrator's choice): o = { mode: 'world'|'real', real: { tz, auto,
+   * offset } }. Into real time: one world second a real second, the clock set to the zone's weekday and time (forward,
+   * or back at most 12 hours); the world's own day length and speed are kept. Back to the world's own time: that day
+   * length and speed again (a paused world comes back running), from the time it reads now. Everyone re-plans when the
+   * day length changes or the time jumps. Returns the clock info.
+   */
+  setMode(o, ms = Date.now()) {
+    const c = this.clock, t = this.now(), ws = worldSeconds(c, t), was = c.mode === 'real' ? 'real' : 'world';
+    if (o.mode === 'real') {
+      const real = cleanReal(o.real, c.real?.tz), target = realReading(ws, real, ms);
+      const world = was === 'real' ? c.world : { dayScale: c.dayScale, rate: c.rate > 0 ? c.rate : 1 };
+      this.clock = { ...c, simBase: t, realBase: realNow(), rate: 1, dayScale: 1, dayBase: target - t, mode: 'real', real, world };
+      if (was !== 'real' || Math.abs(target - ws) > REPLAN_S) this.rewarm();
+    } else if (was === 'real') {
+      const w = c.world || {}, dayScale = w.dayScale > 0 ? w.dayScale : DEFAULT_DAY_SCALE, rate = clamp(Number.isFinite(w.rate) && w.rate > 0 ? w.rate : 1, 0, 60);
+      const { world: _w, ...rest } = c;
+      this.clock = { ...rest, simBase: t, realBase: realNow(), rate, dayScale, dayBase: ws - t * dayScale, mode: 'world' };
+      this.rewarm();
+    } else {
+      // (on its own time already: a zone chosen ahead is kept, for when it switches)
+      if (!o.real) return this.clockInfo();
+      this.clock = { ...c, real: cleanReal(o.real, c.real?.tz) };
+    }
+    this.emit({ t: 'clock', clock: this.clockInfo() });
+    return this.clockInfo();
+  }
+  /** Real time kept (server/index.mjs: every 30 s): the clock follows the zone's. A small drift or a daylight-saving
+   *  hour is set right in place; a bigger change (the computer slept, its clock was set) re-plans everyone. Returns how
+   *  many seconds it moved the clock. */
+  syncReal(ms = Date.now()) {
+    const c = this.clock;
+    if (c.mode !== 'real') return 0;
+    const t = this.now(), ws = worldSeconds(c, t), d = realReading(ws, c.real, ms) - ws;
+    if (Math.abs(d) < 1) return 0;
+    this.clock = { ...c, simBase: t, realBase: realNow(), rate: 1, dayScale: 1, dayBase: ws + d - t };
+    if (Math.abs(d) > REPLAN_S) this.rewarm();
+    this.emit({ t: 'clock', clock: this.clockInfo() });
+    return d;
   }
   rewarm() {
+    for (const r of this.drives.values()) this.driveTraffic.remove(r);
     const now = this.now();
     this.heap = new MinHeap();
     this.brain.res.clear(); this.brain.at.clear(); this.brain.joinable.clear();
@@ -152,17 +226,9 @@ export class Sim {
     return (j.prev === 'vip' ? 'Newcomer' : j.title) || '';
   }
   /** The drives still under way or to come (for a browser that connects now). */
-  activeDrives() { const now = this.now(), out = []; for (const [i, r] of this.drives) { if (r.t1 < now) this.drives.delete(i); else out.push(r); } return out; }
-  /** Residents' cars on the road now, by their timetables (shared/car-route.js): [{ x, z, len }] for the traffic to keep
-   *  clear of (server/world/vehicles.js) — from its waiting at the kerb to its standing there after. */
-  residentCarsNow() {
-    const now = this.now(), out = [];
-    for (const r of this.activeDrives()) {
-      if (!r.ks || now < r.t0) continue;
-      let D = this.carPaths.get(r); if (!D) this.carPaths.set(r, D = { pts: r.pts, S: arcLengths(r.pts), ks: r.ks, ts: r.ts });
-      const c = carAt(D, now); out.push({ x: c.x, z: c.z, len: DRIVE.carLen });
-    }
-    return out;
+  activeDrives() { return this.driveTraffic.active(this.now()); }
+  residentCarsNow(traffic, obstacles = [], now = this.now()) {
+    return this.driveTraffic.positions(traffic, obstacles, now);
   }
   peopleList() { return this.people.map((p, i) => this.publicPerson(p, i)); }
   agentInfo(i) {

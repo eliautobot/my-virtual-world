@@ -4,10 +4,11 @@
 // rounded forms — bodies, necks, legs and tails swept along their lines with tapering girths, heads with muzzles, ears
 // and horns, markings painted on — and animated in the vertex shader from per-instance state, so each species is one
 // instanced draw call. Every vertex carries its part (aPart): 0 body, 1 left wing, 2 right wing, 3–6 legs (front-left,
-// front-right, back-left, back-right), 7 head (and neck), 8 tail; and a marking (aTone: rgb, amount — how far the
+// front-right, back-left, back-right), 7 head (and neck), 8 tail, 9 tucked feet / ears / moving pincer; and a marking (aTone: rgb, amount — how far the
 // instance's colour gives way to it; amount −1 paints patches). Each instance carries aAnim = (phase, rate, mode,
-// extra): modes 0 rest, 1 walk, 2 run, 3 fly (flapping), 4 glide, 5 swim, 6 hop, 7 glow; extra = the hip height of
-// legged animals (0 for others). Forward is +x, up +y.
+// extra): modes 0 rest, 1 walk, 2 run, 3 fly (built bird: 3.5 glide → 4 folded), 4 glide, 5 swim, 6 hop, 7 glow; extra = posture / light pulse for ambient actors,
+// hip height for shared fallback models. Forward is +x, up +y. For the rabbit and crab x is integral
+// travel in cycles, y is the current (eased) stride in local units. Their poses never re-time on a speed change.
 import * as THREE from 'three';
 import { GU } from './scene.js';
 
@@ -113,6 +114,80 @@ function countershade(g, back, belly) {
   return g;
 }
 
+// Chord strips share a wrist and a continuous skin. Paint the covert panel and primary tips
+// on it, rather than overlaying a second, intersecting plate. Sections are [span, leading x,
+// trailing x]. The extra stations at the wrist let the hand lag the arm through a wingbeat.
+function flightWing(id, side) {
+  const crow = id === 'crow', gull = id === 'seagull', owl = id === 'owl';
+  const rows = gull ? [[.08,.23,-.29],[.27,.17,-.34],[.49,.1,-.36],[.63,.14,-.27],[.73,.12,-.22],[.9,.035,-.19],[1.12,-.09,-.18],[1.22,-.16,-.18]]
+    : owl ? [[.08,.26,-.44],[.26,.25,-.5],[.5,.24,-.53],[.68,.23,-.53],[.86,.18,-.5],[1.05,.1,-.4],[1.15,.0,-.28],[1.2,-.09,-.17]]
+    : [[.08,.26,-.35],[.25,.22,-.37],[.44,.18,-.39],[.59,.16,-.38],[.76,.12,-.4],[.9,.06,-.38],[1.04,-.02,-.29],[1.11,-.105,-.15]];
+  const pos = [], indices = [], tone = [];
+  rows.forEach(([z, lead, trail], i) => {
+    const u = i / (rows.length - 1);
+    if (crow) { z *= 1.08; lead -= u * u * .08; trail -= u * .095; }
+    // All four corners of a panel use the same paint convention. Interpolating from the
+    // negative SHADE tag into a positive colour would put false dark seams along the edges.
+    const edge = crow ? [.004,.005,.009,.53] : [.064,.027,.013,.54];
+    const bar = crow ? [.034,.039,.078,.48] : owl ? [.74,.57,.33,.31] : [.86,.58,.29,.35];
+    for (let k = 0; k <= 4; ++k) {
+      const t = k / 4, j = pos.length / 3;
+      const camber = .1 * (lead - trail) * Math.sin(Math.PI * t);
+      pos.push(lead + t * (trail - lead), .08 + camber, side * z);
+      const color = gull ? (i >= 6 ? [.033,.034,.044,.98] : [.56,.61,.68,.93])
+        : i < 6 && (k === 1 || (k === 2 && i > 0 && i < 5)) ? bar : edge;
+      tone.push(...color);
+      if (i && k) indices.push(...(side > 0 ? [j-6,j-5,j-1,j-1,j-5,j] : [j-6,j-1,j-5,j-1,j,j-5]));
+    }
+  });
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(indices); g.computeVertexNormals();
+  part(g, side > 0 ? 1 : 2);
+  g.attributes.aTone.array.set(tone);
+  return g;
+}
+
+function pectoral(root) {
+  return [1,-1].map((s,i) => part(plate([[.236,root*s],[.134,(root+.125)*s],[.018,(root+.141)*s],[.124,root*s]],-.06,.014),1+i,SHADE(.78)));
+}
+
+function birdFeet(gull) {
+  const y = gull ? -.296 : -.176, color = gull ? [.85,.75,.6,1] : DARK;
+  return [1, -1].flatMap(s => [
+    part(tube([[.02,-.065,.075*s,.02],[-.035,y,.082*s,.014]],5), 9, color),
+    part(tube([[-.045,y,.082*s,.014],[.055,y,.095*s,.011]],4), 9, color),
+  ]);
+}
+
+// Landmarks in the plane of travel. Build the rest shape and shader pivots from the same
+// measurements. The fractional part tag distinguishes upper, lower (+.25), and foot (+.5).
+const FRONT = [[.28,.39],[.17,.205],[.288,.06]];
+const HIND = [[-.3,.34],[-.105,.205],[-.385,.077]];
+const SIDE = [[.42,.30],[.795,.515],[.984,.016]];
+const pivots = chain => chain.map(([x,y]) => `vec2(${x},${y})`).join(', ');
+
+function paw(id, side, rear) {
+  const [hip,knee,ankle] = rear ? HIND : FRONT;
+  const z = (rear ? .217 : .135) * side;
+  return [
+    part(tube([ [...hip,z,rear ? .118 : .085], [...knee,z,rear ? .084 : .055] ],7), id),
+    part(tube([ [...knee,z,rear ? .087 : .057], [...ankle,z,rear ? .053 : .045] ],7), id + .25),
+    part(rear ? blob(-.258,.063,z,.202,.063,.074,8,6) : blob(.328,.044,z,.10,.044,.054,8,6), id + .5),
+  ];
+}
+
+function crabLeg(side, k) {
+  const id = (k % 2 === 0 ? 3 : 5) + (side > 0 ? 0 : 1);
+  const x = .18 - k * .14;
+  const at = (index, dx) => [x + dx, SIDE[index][1], SIDE[index][0] * side];
+  const hip = at(0,0), knee = at(1,.08-k*.08), tip = at(2,.135-k*.13);
+  return [
+    part(tube([[...hip,.04],[...knee,.034]],5), id, SHADE(.9)),
+    part(tube([[...knee,.034],[...tip,.013]],5), id + .25, SHADE(.9)),
+    part(blob(...tip,.016,.016,.016,5,3), id + .5, SHADE(.86)),
+  ];
+}
+
 /** Geometry per model, at unit size (scaled by the species' size per instance). */
 export const MODELS = {
   cow: () => merge([
@@ -173,24 +248,41 @@ export const MODELS = {
   rabbit: () => merge([
     part(blob(-0.05, 0.42, 0, 0.5, 0.36, 0.34, 14, 10), 0),
     part(blob(-0.32, 0.36, 0, 0.3, 0.3, 0.32, 12, 8), 0),   // haunches
+    part(blob(.299,.565,0,.177,.18,.17,10,6),0),
     part(blob(0.42, 0.72, 0, 0.24, 0.22, 0.2, 12, 9), 7),
     part(blob(0.62, 0.68, 0, 0.08, 0.07, 0.08, 8, 6), 7, [0.85, 0.6, 0.6, 0.6]),
-    part(tube([[0.38, 0.88, 0.08, 0.06, 0.03], [0.33, 1.15, 0.12, 0.07, 0.03], [0.28, 1.35, 0.13, 0.03, 0.02]], 8), 7), part(tube([[0.38, 0.88, -0.08, 0.06, 0.03], [0.33, 1.15, -0.12, 0.07, 0.03], [0.28, 1.35, -0.13, 0.03, 0.02]], 8), 7),
+    ...[1,-1].map(s => part(tube([[.38,.87,.083*s,.055,.037],[.32,1.14,.145*s,.076,.047],[.27,1.33,.158*s,.032,.025]],8), 9)),
     ...eyes(0.55, 0.8, 0.12, 0.035),
     part(blob(-0.55, 0.5, 0, 0.13, 0.13, 0.13, 8, 6), 8, [0.97, 0.96, 0.94, 1]),
-    ...legPart(3, 0.28, 0.12, 0.3, 0.05, 0.02), ...legPart(4, 0.28, -0.12, 0.3, 0.05, 0.02),
-    part(blob(-0.3, 0.12, 0.18, 0.26, 0.09, 0.08, 8, 6), 5), part(blob(-0.3, 0.12, -0.18, 0.26, 0.09, 0.08, 8, 6), 6),
+    ...paw(3,1,false), ...paw(4,-1,false), ...paw(5,1,true), ...paw(6,-1,true),
   ]),
-  bird: () => merge([
-    // a streamlined body, a round head and a fine beak, shaped wings and a fanned tail
-    part(tube([[-0.55, 0.02, 0, 0.06, 0.05], [-0.3, 0.05, 0, 0.22, 0.2], [0.1, 0.07, 0, 0.27, 0.25], [0.42, 0.1, 0, 0.2, 0.19]], 10), 0),
-    part(blob(0.5, 0.17, 0, 0.19, 0.18, 0.18, 10, 8), 7),
-    part(tube([[0.66, 0.15, 0, 0.05], [0.84, 0.12, 0, 0.005]], 6, false), 7, [0.9, 0.7, 0.2, 0.8]),
-    ...eyes(0.6, 0.22, 0.12, 0.03),
-    part(plate([[-0.45, 0], [-0.95, 0.22], [-1.0, 0.0], [-0.95, -0.22]], 0.04), 8, SHADE(0.85)),
-    part(plate([[0.25, 0.08], [0.02, 1.05], [-0.25, 1.1], [-0.42, 0.85], [-0.36, 0.08]], 0.08, 0.04), 1, SHADE(0.9)),
-    part(plate([[0.25, -0.08], [0.02, -1.05], [-0.25, -1.1], [-0.42, -0.85], [-0.36, -0.08]], 0.08, 0.04), 2, SHADE(0.9)),
-  ]),
+  bird: id => {
+    // Owls have a broad, forward-looking facial disc and rounded primaries. A crow has a
+    // heavier bill and longer tail than the small garden birds. Same wing and head joints.
+    const owl = id === 'owl', crow = id === 'crow', tail = owl ? .72 : crow ? 1.16 : .96;
+    const head = owl ? [
+      part(blob(.39,.16,0,.27,.29,.29,12,9), 7),
+      ...[1,-1].flatMap(d => [
+        part(blob(.595,.2,d*.114,.075,.168,.134,9,7), 7, [.81,.66,.46,.88]),
+        part(blob(.66,.214,d*.112,.032,.066,.06,8,5), 7, [.95,.47,.03,1]),
+        part(blob(.682,.214,d*.112,.024,.047,.042,8,5), 7, EYE),
+      ]),
+      part(tube([[.62,.14,0,.065],[.718,.096,0,.044],[.707,.036,0,.008]],6), 7, DARK),
+    ] : [
+      part(blob(.5,.17,0,.19,.18,.18,10,8), 7),
+      part(tube([[.64,.16,0,crow ? .08:.048],[crow ? .91:.8,.13,0,.014],[crow ? .96:.82,.104,0,.003]],6),
+        7, crow ? [.04,.04,.06,1] : [.9,.59,.12,.93]),
+      ...eyes(.6,.22,.12,.03),
+    ];
+    // A longer bill needs less neck rotation to reach the same patch of ground.
+    if (crow) for (const g of head) g.attributes.aPart.array.fill(7.25);
+    const body = part(tube([[-.55,.02,0,.06,.05],[-.3,.05,0,.22,.2],[.1,.07,0,.27,.25],[.42,.1,0,.2,.19]],10),0);
+    if (id === 'songbird') countershade(body, [.19,.1,.046,.3], [.96,.62,.29,.78]);
+    return merge([body, ...head,
+      part(plate([[-.4,0],[-tail,.22],[-tail-.05,0],[-tail,-.22]],.04),8,SHADE(.78)),
+      flightWing(id, 1), flightWing(id, -1), ...birdFeet(false),
+    ]);
+  },
   duck: () => merge([
     part(tube([[-0.6, 0.3, 0, 0.1, 0.08], [-0.42, 0.22, 0, 0.3, 0.24], [0, 0.18, 0, 0.36, 0.3], [0.3, 0.22, 0, 0.3, 0.26], [0.45, 0.3, 0, 0.15, 0.15]], 12), 0),
     part(tube([[0.38, 0.32, 0, 0.13], [0.48, 0.56, 0, 0.1], [0.55, 0.78, 0, 0.1]], 10), 7),
@@ -201,26 +293,33 @@ export const MODELS = {
     part(blob(-0.08, 0.32, 0.25, 0.32, 0.08, 0.06, 10, 6), 0, SHADE(0.8)), part(blob(-0.08, 0.32, -0.25, 0.32, 0.08, 0.06, 10, 6), 0, SHADE(0.8)),   // folded wings
   ]),
   butterfly: () => merge([
-    part(tube([[-0.3, 0, 0, 0.04], [0.3, 0, 0, 0.05]], 6), 0, [0.1, 0.08, 0.06, 1]),
-    part(plate([[0.05, 0.03], [0.45, 0.55], [0.15, 0.95], [-0.15, 0.7], [-0.4, 0.75], [-0.35, 0.35], [-0.05, 0.03]], 0, 0.02), 1),
-    part(plate([[0.05, -0.03], [0.45, -0.55], [0.15, -0.95], [-0.15, -0.7], [-0.4, -0.75], [-0.35, -0.35], [-0.05, -0.03]], 0, 0.02), 2),
+    part(tube([[-.38,0,0,.015],[-.05,0,0,.05],[.28,0,0,.045]],6),0,DARK),
+    ...[1,-1].flatMap((d,k) => [
+      part(tube([[.25,0,0,.015],[.43,.07,.13*d,.008],[.51,.11,.22*d,.018]],4),0,EYE),
+      part(plate([[.12,.02*d],[.42,.5*d],[.46,.79*d],[.37,.92*d],[.18,.95*d],[-.02,.82*d],[-.17,.6*d],[-.08,.03*d]],.01,.036),k+1),
+      part(plate([[.04,.04*d],[-.06,.58*d],[-.28,.73*d],[-.47,.68*d],[-.57,.49*d],[-.43,.24*d],[-.15,.025*d]],0,.02),k+1,SHADE(.8)),
+    ]),
   ]),
-  firefly: () => merge([part(blob(0, 0, 0, 0.5, 0.5, 0.5, 8, 6), 0)]),
+  firefly: () => merge([
+    part(blob(-.18,0,0,.32,.22,.2,8,5),0),
+    part(blob(.21,0,0,.24,.16,.16,7,4),0,[.26,.12,.045,1]),
+    ...[1,-1].map((d,k)=>part(plate([[.1,0],[-.12,.54*d],[-.33,.63*d],[-.46,.41*d],[-.15,.035*d]],.12,.04),k+1,[.47,.62,.51,.56])),
+  ]),
   fish: () => merge([
     part(tube([[-0.5, 0, 0, 0.04, 0.06], [-0.3, 0, 0, 0.13, 0.2], [0.1, 0, 0, 0.17, 0.26], [0.42, 0, 0, 0.1, 0.15], [0.55, 0, 0, 0.03, 0.04]], 10), 0),
-    part(plate([[-0.48, 0], [-0.78, 0.22], [-0.7, 0], [-0.78, -0.22]], 0).rotateX(Math.PI / 2), 8, SHADE(0.85)),
-    part(plate([[-0.05, 0], [0.2, 0], [-0.15, 0.16]], 0).rotateX(-Math.PI / 2).translate(0, 0.22, 0), 0, SHADE(0.8)),
+    part(plate([[-.455,.043],[-.78,.22],[-.69,0],[-.78,-.22],[-.455,-.043]],0,0,[-.564,0]).rotateX(-Math.PI / 2), 8, SHADE(.85)),
+    part(plate([[-.19,.15],[.16,.21],[-.115,.36],[-.1,.275]],0).rotateX(-Math.PI / 2), 0, SHADE(.8)),
+    ...pectoral(.14),
     ...eyes(0.4, 0.04, 0.08, 0.025),
   ]),
   // a reef fish (2026-10-03: "marine life"): a deep, flat body in bright colours with a pale belly and a dark
   // stripe, tall fins above and below, a forked tail
   reeffish: () => merge([
     part(tube([[-0.42, 0, 0, 0.03, 0.05], [-0.28, 0, 0, 0.09, 0.22], [0.0, 0, 0, 0.12, 0.34], [0.26, 0.01, 0, 0.1, 0.26], [0.44, 0.02, 0, 0.03, 0.06]], 12), 0),
-    part(tube([[-0.05, -0.12, 0, 0.1, 0.12], [0.2, -0.1, 0, 0.08, 0.1]], 10), 0, [0.96, 0.94, 0.86, 0.75]),   // belly
-    part(tube([[0.1, 0.02, 0, 0.125, 0.34], [0.16, 0.02, 0, 0.12, 0.32]], 12), 0, [0.08, 0.08, 0.12, 0.85]),   // a dark band
-    part(plate([[-0.42, 0], [-0.68, 0.24], [-0.58, 0], [-0.68, -0.24]], 0).rotateX(Math.PI / 2), 8, SHADE(0.9)),
-    part(plate([[-0.3, 0], [0.18, 0], [0.0, 0.2], [-0.32, 0.14]], 0).rotateX(-Math.PI / 2).translate(0, 0.3, 0), 0, SHADE(0.85)),   // back fin
-    part(plate([[-0.25, 0], [0.05, 0], [-0.2, -0.16]], 0).rotateX(-Math.PI / 2).translate(0, -0.3, 0), 0, SHADE(0.85)),
+    part(plate([[-.39,.047],[-.68,.24],[-.58,0],[-.68,-.24],[-.39,-.047]],0,0,[-.49,0]).rotateX(-Math.PI / 2), 8, SHADE(.9)),
+    part(plate([[-.31,.12],[.18,.22],[0,.48],[-.17,.43],[-.34,.31]],0).rotateX(-Math.PI / 2), 0, SHADE(.85)),
+    part(plate([[-.27,-.14],[.05,-.27],[-.2,-.412]],0).rotateX(-Math.PI / 2), 0, SHADE(.85)),
+    ...pectoral(.099),
     ...eyes(0.32, 0.06, 0.09, 0.03),
   ]),
   // a sea turtle: a domed, patterned shell, a head on a short neck, four flippers (the front pair stroke: parts 1, 2)
@@ -264,7 +363,8 @@ export const MODELS = {
     part(blob(0.615, 0.115, 0, 0.024, 0.018, 0.032, 6, 4), 7, DARK),
     part(blob(0.37, 0.23, 0.085, 0.032, 0.032, 0.02, 6, 4), 7, SHADE(0.8)), part(blob(0.37, 0.23, -0.085, 0.032, 0.032, 0.02, 6, 4), 7, SHADE(0.8)),
     ...eyes(0.51, 0.17, 0.075, 0.016),
-    part(plate([[-0.38, 0.05], [-0.52, 0.11], [-0.74, 0.11], [-0.82, 0.0], [-0.74, -0.11], [-0.52, -0.11], [-0.38, -0.05]], 0.02, 0.01), 8, [0.17, 0.14, 0.12, 0.9]),   // the flat tail, awash
+    part(tube([[-.84,.012,0,.036,.012],[-.775,.013,0,.1,.018],[-.65,.012,0,.122,.022],[-.51,.006,0,.096,.027],[-.37,-.004,0,.066,.042]],10), 8, [.17,.14,.12,.9]),
+    ...[1,-1].map((s,i) => part(tube([[-.54,-.14,.227*s,.055,.018],[-.425,-.14,.20*s,.07,.026],[-.31,-.085,.136*s,.04]],7), 3+i, SHADE(.75))),
   ]),
   // a bottlenose dolphin (2026-10-04: "more sea life like dolphins"; reshaped: it looked stubby nose-on): a slim
   // body about five times as long as it is deep, the beak long and distinct under a rounded forehead (the melon), the
@@ -297,25 +397,21 @@ export const MODELS = {
     part(tube([[0.58, 0.15, 0, 0.04, 0.035], [0.74, 0.12, 0, 0.012, 0.015]], 6, false), 7, [0.95, 0.78, 0.15, 1]),
     ...eyes(0.54, 0.21, 0.09, 0.022),
     part(plate([[-0.42, 0], [-0.78, 0.18], [-0.82, 0.0], [-0.78, -0.18]], 0.05), 8, [0.55, 0.58, 0.62, 0.9]),
-    part(plate([[0.22, 0.08], [0.08, 0.7], [-0.2, 0.75], [-0.36, 0.5], [-0.32, 0.08]], 0.08, 0.04), 1, [0.62, 0.65, 0.7, 0.9]),
-    part(plate([[0.08, 0.7], [0.02, 1.15], [-0.16, 1.18], [-0.2, 0.75]], 0.08, 0.02), 1, [0.06, 0.06, 0.07, 1]),
-    part(plate([[0.22, -0.08], [0.08, -0.7], [-0.2, -0.75], [-0.36, -0.5], [-0.32, -0.08]], 0.08, 0.04), 2, [0.62, 0.65, 0.7, 0.9]),
-    part(plate([[0.08, -0.7], [0.02, -1.15], [-0.16, -1.18], [-0.2, -0.75]], 0.08, 0.02), 2, [0.06, 0.06, 0.07, 1]),
-    part(tube([[0.02, -0.08, 0.06, 0.015], [0.04, -0.3, 0.06, 0.012]], 4), 0, [0.85, 0.75, 0.6, 1]), part(tube([[0.02, -0.08, -0.06, 0.015], [0.04, -0.3, -0.06, 0.012]], 4), 0, [0.85, 0.75, 0.6, 1]),
+    flightWing('seagull', 1), flightWing('seagull', -1), ...birdFeet(true),
   ]),
   // a shore crab (2026-10-04: crabs): a wide flat shell, two claws held up in front (the head part), eight jointed
-  // legs splayed out (they scuttle: parts 3–6, two a side each)
+  // legs splayed out (parts 3–6, alternating legs on each side give four contacts at a time)
   crab: () => merge([
     part(blob(0, 0.32, 0, 0.42, 0.16, 0.55, 14, 8), 0),
     part(blob(0, 0.26, 0, 0.36, 0.08, 0.48, 12, 5), 0, [0.92, 0.86, 0.72, 0.7]),   // pale underside
     ...eyes(0.36, 0.48, 0.12, 0.04),
     ...[1, -1].flatMap(sd => [
       part(tube([[0.3, 0.3, 0.32 * sd, 0.06], [0.52, 0.38, 0.52 * sd, 0.07], [0.7, 0.42, 0.46 * sd, 0.08]], 6), 7),
-      part(blob(0.82, 0.44, 0.42 * sd, 0.16, 0.12, 0.1, 8, 6), 7, SHADE(0.85)),
-      ...[0, 1, 2, 3].map(k => {
-        const x = 0.18 - k * 0.14, id = k < 2 ? (sd > 0 ? 3 : 4) : (sd > 0 ? 5 : 6);
-        return part(tube([[x, 0.3, 0.42 * sd, 0.04], [x - 0.04, 0.42, 0.82 * sd, 0.035], [x - 0.08, 0.02, 1.08 * sd, 0.02]], 5), id, SHADE(0.9));
-      }),
+      part(tube([[.29,.4,.12*sd,.032],[.36,.47,.12*sd,.027]],6), 0),
+      part(blob(.79,.44,.42*sd,.125,.108,.094,8,6), 7, SHADE(.85)),
+      part(tube([[.83,.45,.45*sd,.075],[.96,.49,.425*sd,.047],[1.043,.45,.39*sd,.014]],7), 7),
+      part(tube([[.84,.41,.4*sd,.057],[.939,.37,.376*sd,.037],[1.016,.39,.36*sd,.013]],7), 9),
+      ...[0,1,2,3].flatMap(k => crabLeg(sd,k)),
     ]),
   ]),
 };
@@ -328,6 +424,14 @@ MODELS.whale = MODELS.dolphin; MODELS.marlin = MODELS.dolphin; MODELS.manta = MO
 MODELS.boar = MODELS.sheep; MODELS.bull = MODELS.cow; MODELS.bear = MODELS.sheep; MODELS.moose = MODELS.deer;
 MODELS.fox = MODELS.deer;   // (2026-11-24: the fox, a Tripo model too)
 
+/** Travel per cycle, measured on the unscaled model. Longer bounds when startled, shorter planted
+ *  steps at grazing speed. The crab advances sideways in +z; all its leg pairs share one stride. */
+export function builtStride(id, localSpeed) {
+  if (id === 'rabbit') return Math.min(5.6, 1 + .17 * Math.max(0, localSpeed));
+  if (id === 'crab') return Math.min(1.35, .72 + .075 * Math.max(0, localSpeed));
+  return 0;
+}
+
 const ANIM = /* glsl */`
 attribute float aPart;
 attribute vec4 aTone, aAnim;
@@ -335,63 +439,242 @@ uniform float uTime;
 varying vec4 vTone;
 varying vec3 vObj;
 varying float vGlow;
-vec3 rotX(vec3 p, float a) { float c = cos(a), s = sin(a); return vec3(p.x, p.y * c - p.z * s, p.y * s + p.z * c); }
-vec3 rotZ(vec3 p, float a) { float c = cos(a), s = sin(a); return vec3(p.x * c - p.y * s, p.x * s + p.y * c, p.z); }
-vec3 animate(vec3 p) {
-  float t = uTime * aAnim.y + aAnim.x, mode = aAnim.z;
-  vTone = aTone; vObj = p; vGlow = 0.0;
-  // wings: flap when flying, spread when gliding, folded at rest
-  if (aPart > 0.5 && aPart < 2.5) {
-    float side = aPart < 1.5 ? 1.0 : -1.0;
-#ifdef FOLD
-    // a bird on the ground (2026-10-28, the product owner: landed birds held their wings up high): each wing folded back along the
-    // upper flank, its leading edge high by the back, its trailing edge lower on the side, narrowing to the tips over the
-    // tail. FOLD: the leading edge's height and distance out at the shoulder, the trailing edge's; FOLD_W: the wing's
-    // front edge, its chord and its span (the model's own wing)
-    if (mode < 0.5) {
-      float c = clamp((p.x - FOLD_W.x + FOLD_W.y) / FOLD_W.y, 0.0, 1.0), u = clamp((abs(p.z) - 0.08) / FOLD_W.z, 0.0, 1.0);
-      vec2 lead = vec2(FOLD.x - u * 0.07, FOLD.y * (1.0 - u * 0.5)), trail = vec2(FOLD.z + u * 0.02, FOLD.w * (1.0 - u * 0.35));
-      vec2 yz = mix(trail, lead, c);
-      p = vec3(0.24 - u * 0.9 + (c - 0.5) * 0.1, yz.x, side * (yz.y + (p.y - 0.08) * 0.5));
-    } else
+
+const float TURN = 6.28318530718;
+// Rotate both the point and its normal in the joint's plane. Lighting follows the pose.
+void hinge(inout vec2 p, inout vec2 n, vec2 joint, float angle) {
+  float c = cos(angle), s = sin(angle);
+  mat2 r = mat2(c, s, -s, c);
+  p = r * (p - joint) + joint;
+  n = r * n;
+}
+
+#if defined(RABBIT) || defined(CRAB)
+// Contact is centred on phase zero. While planted, move the foot EXACTLY opposite the root's
+// travel; only recover it during the swing. Ease both ends of the swing around that tangent.
+vec2 footfall(float phase, float lengthPerCycle, float halfStance) {
+  float f = fract(phase + halfStance);
+  float swing = clamp((f - 2. * halfStance) / (1. - 2. * halfStance), 0., 1.);
+  float edge = min(.10, .14 / max(lengthPerCycle, 1.));
+  float slide = halfStance - f;
+  float reach = halfStance * (2. * smoothstep(0.,1.,swing) - 1.);
+  float x = mix(slide, reach, smoothstep(0., edge, swing));
+  x = mix(x, 1. + slide, smoothstep(1. - edge, 1., swing));
+  return vec2(lengthPerCycle * x, smoothstep(0.,1.,4. * swing * (1. - swing)));
+}
+
+// A two-link solve between the body and the toe. Rotate each segment rigidly rather than
+// stretching a mesh as the knee comes up. The paw or claw keeps its sole flat.
+void stepLeg(inout vec2 p, inout vec2 n, vec2 hip, vec2 knee, vec2 foot, vec2 bob, vec2 travel, float bend) {
+  float segment = fract(aPart);
+  if (segment == .5) { p += travel; return; }
+  vec2 upper = knee - hip, lower = foot - knee;
+  vec2 d = foot + travel - hip - bob;
+  float dd = max(.00001, dot(d,d));
+  float along = .5 * (1. + (dot(upper,upper) - dot(lower,lower)) / dd);
+  float height = sqrt(max(0., dot(upper,upper) / dd - along * along));
+  vec2 elbow = along * d + bend * height * vec2(-d.y,d.x);
+  vec2 from = segment == 0. ? upper : lower;
+  vec2 to = segment == 0. ? elbow : d - elbow;
+  vec2 pivot = segment == 0. ? hip : foot;
+  float c = dot(from,to), s = from.x * to.y - from.y * to.x;
+  mat2 r = mat2(c,s,-s,c) * inversesqrt(max(1.e-8, c*c+s*s));
+  p = r * (p - pivot) + pivot + (segment == 0. ? bob : travel);
+  n = r * n;
+}
 #endif
-    {
-      float a = mode > 2.5 && mode < 3.5 ? sin(t * 6.2832) * 0.95 : mode > 3.5 && mode < 4.5 ? 0.12 + sin(t * 1.3) * 0.06 : -1.25;   // (at rest: up, as a butterfly's)
-      p = rotX(p, a * side);
+
+vec3 animate(vec3 p, inout vec3 n) {
+  float mode = aAnim.z;
+  vTone = aTone; vObj = p; vGlow = 0.;
+#if defined(RABBIT) || defined(CRAB)
+  // The phase is integrated distance, not a clock. At rest, keep the feet down and let the
+  // animal sniff, listen or sift independently of where in its last step it stopped.
+  float t = fract(aAnim.x), stride = aAnim.y;
+  float moving = smoothstep(0., .7, stride);
+  float idle = uTime + .52 * (1. - moving) * sin(TURN * t);
+  float feed = max(aAnim.w,0.), watch = max(-aAnim.w,0.);
+  bool leg = aPart >= 3. && aPart < 7.;
+#ifdef RABBIT
+  // Forefeet catch the landing, the haunches gather, then both hind paws launch the next bound.
+  float run = smoothstep(1.5, 5., stride);
+  float h = min(.14, .18 / max(stride,1.));
+  float lag = mix(.21, .095, run);
+  float takeoff = lag + 2. * h;
+  float air = clamp((fract(t + h) - takeoff) / (1. - takeoff), 0., 1.);
+  float jump = moving * sin(3.14159265 * air);
+  if (leg) {
+    bool rear = aPart >= 5.;
+    vec2 stepXY = footfall(rear ? t - lag : t, stride, h);
+    stepXY.y *= moving;
+    if (rear) {
+      stepXY.x -= jump * (.14 + .22 * run);
+      stepXY.y *= .096;
+      stepLeg(p.xy,n.xy,${pivots(HIND)},vec2(0.),stepXY,1.);
+    } else {
+      stepXY.y *= .078;
+      stepLeg(p.xy,n.xy,${pivots(FRONT)},vec2(0.),stepXY,-1.);
     }
+  } else if (aPart == 7. || aPart == 9.) {
+    if (aPart == 9.) {
+      // Separate ear pivots, not a displacement based on each vertex's z.
+      float side = sign(p.z);
+      hinge(p.yz, n.yz, vec2(.87, .083 * side), side * (.09 * watch + .065 * sin(4.1 * idle + side)));
+      hinge(p.xy, n.xy, vec2(.38, .87), .82 * feed + jump * (.26 + .27 * run));
+    }
+    hinge(p.xy, n.xy, vec2(.21,.48), .22 * watch - feed * (1.08 + .062 * sin(idle * 9.)));
+    p.xy += vec2(.05,-.11) * feed;
   }
-  // legs swing about the hip when walking or running
+  hinge(p.xy, n.xy, vec2(0., .42), .105 * moving * sin(TURN * air));
+  p.y += jump * (.23 + .22 * run);
+#else
+  // A crab faces across its path: legs push along +z, never fore and aft.
+  float bob = .014 * moving * sin(TURN * t * 2.);
+  if (leg) {
+    float group = floor(aPart);
+    vec2 stepZY = footfall(t + (group == 3. || group == 6. ? 0. : .5), stride, .25);
+    float side = sign(p.z);
+    p.z *= side; n.z *= side;
+    stepZY *= vec2(side,.115 * moving);
+    stepLeg(p.zy,n.zy,${pivots(SIDE)},vec2(0.,bob),stepZY,1.);
+    p.z *= side; n.z *= side;
+  } else {
+    if (aPart == 9. || (aPart == 7. && abs(p.z) > .19)) {
+      float rake = .5 + .5 * sin(7. * idle + sign(p.z));
+      if (aPart == 9.) hinge(p.xy, n.xy, vec2(.83,.42), .16 * feed * rake - .25 * watch);
+      hinge(p.xy, n.xy, vec2(.30,.30), .59 * watch - feed * (.21 + .344 * rake));
+    }
+    p.y += bob;
+  }
+#endif
+#else
+  float t = uTime * aAnim.y + aAnim.x;
+#ifdef FOLD
+  // Arm and hand have separate hinges. Folding follows an arc, never a linear morph through
+  // a flattened/inverted wing. Work in the same outward-facing coordinates on either side.
+  float flap = 1. - smoothstep(3., 3.5, mode);
+  float tuck = mode < .5 ? 1. : smoothstep(3.5, 4., mode);
+  if (mode < .5) flap = 0.;
+  float beat = t * TURN;
+  if (aPart == 1. || aPart == 2.) {
+    float side = aPart == 1. ? 1. : -1.;
+    p.z *= side; n.z *= side;
+    p -= vec3(-.04,.08,.08);
+    float span = p.z;
+    vec3 shrink = mix(vec3(1.), vec3(.5,1.,.79), tuck);
+    p *= shrink; n /= shrink;
+    if (p.z > .51) hinge(p.yz, n.yz, vec2(0., .51), -.32 * flap * cos(beat));
+    hinge(p.yz, n.yz, vec2(0.), mix(-.102 + .042 * sin(t * 1.3), .77 * sin(beat), flap) * (1. - tuck));
+    hinge(p.xy, n.xy, vec2(0.), -1.26 * tuck);
+    hinge(p.xz, n.xz, vec2(0.), 1.73 * tuck);
+    hinge(p.xy, n.xy, vec2(0.), .12 * tuck);
+    p += mix(vec3(-.04,.08,.08), FOLD.xyz, tuck);
+    p.z += .059 * tuck * smoothstep(0.,.18,span) * (1. - .6 * smoothstep(.28,.78,span));
+    p.z *= side; n.z *= side;
+  } else if (aPart == 9.) {
+    hinge(p.xy, n.xy, vec2(.02,-.065), -1.77 * (1. - tuck));
+  } else if (aPart == 7. || aPart == 7.25) {
+    float peck = max(aAnim.w,0.) * tuck * (.5 + .5 * sin(t * 4.));
+    hinge(p.xy, n.xy, vec2(.30,.10), -(aPart == 7.25 ? .54 : FOLD.w) * peck);
+  } else if (aPart == 8.) {
+    hinge(p.xy, n.xy, vec2(-.4,.04), .088 * flap * sin(beat - .7) - .08 * tuck);
+  }
+  if (aPart != 9.) p.y += PERCH * tuck;
+  p.y += .041 * flap * sin(beat - .35);
+#elif defined(INSECT)
+  if (aPart == 1. || aPart == 2.) {
+    float side = aPart == 1. ? 1. : -1.;
+    if (mode > 6.5) hinge(p.yz, n.yz, vec2(.12,0.), side * (.06 + .74 * sin(28. * t)));
+    else hinge(p.yz, n.yz, vec2(.01,.024 * side), side * (mode > 2.5 ? -.32 + .98 * sin(t * TURN) : -1.26));
+  }
+  if (mode > 6.5) vGlow = .38 * pow(.5 + .5 * sin(t * 2.4), 3.) + .62 * aAnim.w;
+  else if (mode > 2.5) p.y += .035 * sin(t * TURN - .4);
+#elif defined(FIN)
+  // Sweep the rear body and turn the whole fork around its root. Eyes and snout point ahead.
+  if (aPart == 1. || aPart == 2.) {
+    float side = aPart == 1. ? 1. : -1.;
+    float root = FIN < -.4 ? .14 : .099;
+    hinge(p.yz, n.yz, vec2(-.06,side * root), side * (.36 + .54 * sin(t * 5.4 + side * .33)));
+  }
+  float bend = smoothstep(.02, -FIN, -p.x);
+  if (aPart == 8.) hinge(p.xz, n.xz, vec2(FIN,0.), .33 * sin(t * 5.4 - 1.22));
+  hinge(p.xz, n.xz, vec2(-.04,0.), bend * .225 * sin(t * 5.4));
+#elif defined(BEAVER)
+  if (aPart == 3. || aPart == 4.) {
+    float side = aPart == 3. ? 1. : -1.;
+    hinge(p.xy, n.xy, vec2(-.31,-.085), .24 * side * cos(6.1 * t));
+    hinge(p.xz, n.xz, vec2(-.31,.136 * side), .31 * sin(6.1 * t) - .18 * side);
+  } else if (aPart == 8.) {
+    hinge(p.xy, n.xy, vec2(-.37,0.), .074 * sin(t * 3.2));
+    hinge(p.xz, n.xz, vec2(-.37,0.), .14 * sin(t * 3.05 - .4));
+  } else if (aPart == 7.) {
+    hinge(p.xy, n.xy, vec2(.3,.08), .06 * sin(t * 2.7));
+  }
+#else
+  // Stand-ins used only if a skinned asset can't load.
+  if (aPart > .5 && aPart < 2.5) {
+    float side = aPart < 1.5 ? 1. : -1.;
+    float a = mode > 2.5 && mode < 3.5 ? sin(t * TURN) * .95 : mode > 3.5 && mode < 4.5 ? .12 + sin(t * 1.3) * .06 : -1.25;
+    hinge(p.yz, n.yz, vec2(0.), a * side);
+  }
   if (aPart > 2.5 && aPart < 6.5) {
-    float front = aPart < 4.5 ? 1.0 : 0.0, left = mod(aPart, 2.0) > 0.5 ? 1.0 : 0.0;
-    float amp = mode > 0.5 && mode < 1.5 ? 0.35 : mode > 1.5 && mode < 2.5 ? 0.85 : 0.0;
-    float hip = aAnim.w;   // the model's hip height (per species)
-    float ph = t * 6.2832 + (left > 0.5 ? 0.0 : 3.1416) + (front > 0.5 ? 0.0 : 1.5708);
-    vec3 q = p - vec3(0.0, hip, 0.0);
-    p = rotZ(q, sin(ph) * amp) + vec3(0.0, hip, 0.0);
+    float amp = mode > .5 && mode < 1.5 ? .35 : mode > 1.5 && mode < 2.5 ? .85 : 0.;
+    float ph = t * TURN + (mod(aPart,2.) > .5 ? 0. : 3.1416) + (aPart < 4.5 ? 0. : 1.5708);
+    hinge(p.xy, n.xy, vec2(0.,aAnim.w), sin(ph) * amp);
   }
-  // heads dip to graze at rest; tails flick
-  if (aPart > 6.5 && aPart < 7.5 && mode < 0.5 && aAnim.w > 0.0) { vec3 pv = vec3(0.45, aAnim.w + 0.45, 0.0); p = rotZ(p - pv, -0.9 * (0.5 + 0.5 * sin(t * 0.7))) + pv; }
-  if (aPart > 7.5 && aAnim.w < -0.5) { float u = max(0.0, -p.x - 0.5); p.y += sin(t * 3.0 - u * 2.0) * 0.17 * u * u; }   // (a dolphin's back half bends, the flukes beating up and down)
-  else if (aPart > 7.5) p.z += sin(t * 9.0) * 0.04 * (1.0 + max(0.0, 1.0 - p.y));
-  // bodies: hop (rabbits), bob (swimmers and flyers), glow (fireflies)
-  if (mode > 5.5 && mode < 6.5) p.y += abs(sin(t * 3.1416)) * 0.45;
-  if (mode > 4.5 && mode < 5.5) p.y += sin(t * 1.7) * 0.03;
-  if (mode > 2.5 && mode < 3.5) p.y -= sin(t * 6.2832) * 0.05;
-  if (mode > 6.5) vGlow = 0.5 + 0.5 * sin(t * 2.4);
+  if (aPart == 7. && mode < .5 && aAnim.w > 0.) hinge(p.xy, n.xy, vec2(.45,aAnim.w + .45), -.9 * (.5 + .5 * sin(t * .7)));
+  if (aPart == 8. && aAnim.w < -.5) {
+    float u = max(0., -p.x - .5);
+    p.y += sin(t * 3. - u * 2.) * .17 * u * u;
+  } else if (aPart == 8.) p.z += sin(t * 9.) * .04 * (1. + max(0., 1. - p.y));
+  if (mode > 4.5 && mode < 5.5) p.y += sin(t * 1.7) * .03;
+  if (mode > 2.5 && mode < 3.5) p.y -= sin(t * TURN) * .05;
+#endif
+#endif
   return p;
 }`;
-/** Birds that fold their wings at rest: [the leading edge's height and distance out at the shoulder, the trailing edge's
- *  (on the body's own flank)], [the wing's front edge, its chord, its span] (the model's wing outline). */
-export const FOLD = { seagull: [[0.235, 0.165, 0.1, 0.225], [0.22, 0.58, 1.1]], bird: [[0.27, 0.2, 0.1, 0.265], [0.25, 0.67, 1.02]] };
+
+/** Folded shoulder xyz, maximum peck angle. Feet stay on the plane set by wildlife's STAND. */
+export const FOLD = { seagull: [.205,.125,.18,1.18], bird: [.205,.139,.22,.70] };
+const DEFINE = {
+  rabbit: 'RABBIT', crab: 'CRAB', beaver: 'BEAVER', fish: 'FIN (-.455)', reeffish: 'FIN (-.39)',
+  butterfly: 'INSECT', firefly: 'INSECT',
+};
 /** The material for a model: vertex animation, per-instance colour with painted markings. */
 export function faunaMaterial(model) {
   const glow = model === 'firefly';
   const m = glow ? new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending })
     : new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.8, metalness: 0, side: ['butterfly', 'bird', 'fish', 'duck', 'reeffish', 'turtle', 'dolphin', 'seagull'].includes(model) ? THREE.DoubleSide : THREE.FrontSide });
   const fold = FOLD[model];
+  if (glow) m.side = THREE.DoubleSide;
+  const marking = model === 'butterfly' ? `
+    vec2 wing = vec2(vObj.x, abs(vObj.z));
+    if (wing.y > .08 && wing.x < .47) {
+      float vein = abs(sin(atan(wing.x, wing.y) * 11.0));
+      float tip = max(smoothstep(.73, .82, wing.y), smoothstep(.45, .52, -wing.x));
+      diffuseColor.rgb *= mix(.13, 1., smoothstep(.02,.18,vein) * (1.-tip));
+      vec2 spot = (wing - vec2(.215,.775)) * vec2(1.,1.32);
+      float edge = length(spot);
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.04,.026,.022), 1.-smoothstep(.093,.11,edge));
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(1.,.94,.71), 1.-smoothstep(.039,.055,edge));
+    }` : model === 'fish' ? `
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.82,.91,.87), smoothstep(.04,.22,-vObj.y) * .78);
+    diffuseColor.rgb *= 1. - .36 * smoothstep(.68,1.,sin(vObj.x*29.)) * smoothstep(0.,.15,vObj.y);
+    ` : model === 'reeffish' ? `
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.96,.94,.86), smoothstep(.09,.31,-vObj.y) * .75);
+    float band = abs(vObj.x - .13 - vObj.y * .09);
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.08,.08,.12), (1. - smoothstep(.024,.04,band)) * .85);
+    ` : '';
   m.onBeforeCompile = sh => {
     sh.uniforms.uTime = GU.uTime;
-    sh.vertexShader = (fold ? `#define FOLD vec4(${fold[0].map(v => v.toFixed(3)).join(', ')})\n#define FOLD_W vec3(${fold[1].map(v => v.toFixed(3)).join(', ')})\n` : '') + ANIM + '\n' + sh.vertexShader.replace('#include <begin_vertex>', 'vec3 transformed = animate(vec3(position));');
+    const defs = fold ? `#define FOLD vec4(${fold.join(', ')})\n#define PERCH ${model === 'bird' ? '.054' : '0.'}\n`
+      : DEFINE[model] ? `#define ${DEFINE[model]}\n` : '';
+    // Standard materials need the posed normal before Three transforms it. Unlit glow has no normal chunk.
+    const vertex = glow
+      ? sh.vertexShader.replace('#include <begin_vertex>', 'vec3 n = normal; vec3 transformed = animate(position, n);')
+      : sh.vertexShader.replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\nvec3 posed = animate(position, objectNormal);')
+        .replace('#include <begin_vertex>', 'vec3 transformed = posed;');
+    sh.vertexShader = defs + ANIM + '\n' + vertex;
     sh.fragmentShader = `varying vec4 vTone;\nvarying vec3 vObj;\nvarying float vGlow;
 float fH(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
 float fN(vec3 p) { vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
@@ -404,8 +687,9 @@ float fN(vec3 p) { vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
         float n = fN(vObj * 4.2) * 0.65 + fN(vObj * 9.0) * 0.35, coat = dot(diffuseColor.rgb, vec3(0.33));
         diffuseColor.rgb = mix(diffuseColor.rgb, coat < 0.5 ? vTone.rgb : vec3(0.42, 0.26, 0.16), smoothstep(0.56, 0.6, n) * 0.95);
       } else diffuseColor.rgb = mix(diffuseColor.rgb, vTone.rgb, vTone.a);
+      ${marking}
       ${glow ? 'diffuseColor.a *= 0.25 + 0.75 * vGlow; diffuseColor.rgb *= 1.0 + vGlow * 2.0;' : ''}`);
   };
-  m.customProgramCacheKey = () => `fauna2-${model}`;
+  m.customProgramCacheKey = () => `fauna4-${model}`;
   return m;
 }

@@ -6,7 +6,11 @@ const MAP_OPTS = { imageOrientation: 'from-image', premultiplyAlpha: 'none', col
 self.onmessage = async e => {
   const { id, op, kind, url, size, json, bin: binUrl } = e.data;
   try {
-    if (op === 'base') {
+    if (op === 'groom') {
+      const { hairShape } = await import('../builder/groom.js');
+      const shapes = e.data.levels.map(q => hairShape(e.data.female, e.data.style, q));
+      self.postMessage({ id, shapes }, shapes.flatMap(s => Object.values(s).map(a => a.buffer)));
+    } else if (op === 'base') {
       // the model, and its added clips' frames (all at once), joined here as render/characters.js loadBase did
       const adds = e.data.adds || [];
       const [man, bin, ...ebs] = await Promise.all([
@@ -29,7 +33,7 @@ self.onmessage = async e => {
       // the idles planted, the body's posture, the clips' own turns — a character built in the Agent Studio by its body,
       // a ready-made one by its own (kind f… / m…) when the tuning says so (readyMade); not in the Crowd Studio (keeps
       // its source to turn again: render/characters.js)
-      let rigged = false;
+      let rigged = false, polished = false;
       const T = e.data.tuning;
       if (T && man.names) {
         const sex = man.custom ? (man.custom.gender === 'female' ? 'f' : 'm') : T.readyMade ? (/^f/.test(kind) ? 'f' : 'm') : null;
@@ -38,16 +42,28 @@ self.onmessage = async e => {
           const d16 = data || new Uint16Array(bin, a.data.off, a.data.len / 2);
           const an = { data: d16, frames: a.frames, bones: man.bones, names: man.names, clips: man.clips || [] };
           plantClips(an); applyRig(an, T.rig?.[sex], withClipFix(sex, T.clips?.[sex])); rigged = true;
+          const { installMotion } = await import('/shared/gesture-motion.js');
+          const grips = man.grips || (applied.includes('extra') && adds.find(x => x.set === 'extra')?.grips);
+          polished = installMotion(an, man, grips, T, sex);
+          if (polished) {
+            data = an.data;
+            man.clips = an.clips;
+            man.anim = { ...a, frames: an.frames, h: data.length / (a.w * 4) };
+          }
         }
       }
       const anim = data ? data.buffer : null;
-      self.postMessage({ id, man, bin, anim, applied, rigged }, anim ? [bin, anim] : [bin]);
+      self.postMessage({ id, man, bin, anim, applied, rigged, polished }, anim ? [bin, anim] : [bin]);
     } else if (op === 'bytes') {
       // a file's bytes as they are (the crowd's library: render/characters.js crowdBin), received here so that tens of MB
       // arriving never wait on a busy main thread (2026-11-24: on a phone's start-up the crowd's came at a fifth of the
       // line's speed while the main thread built the city)
-      const buf = await fetch(url).then(ok).then(r => r.arrayBuffer());
-      self.postMessage({ id, buf }, [buf]);
+      const [buf, fit] = await Promise.all([
+        fetch(url).then(ok).then(r => r.arrayBuffer()),
+        e.data.fit ? import('/shared/crowd-fit.js') : null,
+      ]);
+      if (fit) fit.fitCrowdBuffer(buf, e.data.fit);
+      self.postMessage({ id, buf, fitted: !!fit }, [buf]);
     } else if (op === 'map') {
       const blob = await fetch(url).then(ok).then(r => r.blob());
       const bitmap = await createImageBitmap(blob, size < 2048 ? { ...MAP_OPTS, resizeWidth: size, resizeHeight: size, resizeQuality: 'high' } : MAP_OPTS);

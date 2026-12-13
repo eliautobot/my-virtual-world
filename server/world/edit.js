@@ -1,4 +1,6 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+import { ROOF, onRoof } from '../../shared/constants.js';
+import { roofPoint } from '../../shared/roof-access.js';
 // World editor: furniture (per floor or per shared layout), buildings (properties, floors, add, delete), residents.
 // Every op is validated with the shared rules; patches are broadcast to clients and agents re-plan around changes.
 // The journal (PLAN WP1.8, DECISIONS C35, C116): each accepted batch records, for every piece of the world it changed,
@@ -2383,8 +2385,13 @@ export class Editor {
     sim.index.rebuild();
     // (new homes bring no one at once: the city's residents settle towards its homes by themselves — server/sim/housing.js)
     // agents: jump out of removed floors / buildings, re-plan everyone touching changed floors
+    for (const b of st.blds) st.ctx.add(ctxOf(b, ROOF));
     const jumpFor = (a, e) => {
       const b = ctxB(e.ctx);
+      if (onRoof(e.ctx)) {
+        const point = roofPoint(W.buildings[b], e.x, e.z);
+        if (point) return point;
+      }
       const j = st.jumps.get(b);
       if (!j) return null;
       const f = e.ctx & 63;

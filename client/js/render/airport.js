@@ -6,9 +6,11 @@
 // §Performance). Rebuilt only when the world modules or the ground change. app.airports.hide(id) takes an aircraft off
 // its stand while someone flies it (the flight, step 3).
 import * as THREE from 'three';
+import { Plantings } from './urban-plants.js';
 import { S, bus } from '../core/state.js';
 import { FB } from './furniture.js';
 import { makeFurnMat } from './mats.js';
+import { aircraftMaterial } from './aircraft-paint.js';
 import { MODELS, PARKED } from './aircraft-models.js';
 import { controlTower } from './airport-structures.js';
 import { SURFACES, BENDS, FILLETS, LANDSIDE, STRUCTURES, STANDS, HELIPAD_R, RUNWAY, toWorldAt } from '/shared/airport-layout.js';
@@ -24,10 +26,11 @@ const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _qp = new THREE.Qua
 export function init(a) {
   app = a;
   group = new THREE.Group(); group.name = 'world-modules'; a.stage.scene.add(group);
-  mat = makeFurnMat({ lit: true });
+  mat = aircraftMaterial();
   gmat = makeFurnMat({ lit: true }); gmat.polygonOffset = true; gmat.polygonOffsetFactor = -1; gmat.polygonOffsetUnits = -4;   // the paving over the pad's ground
   for (const [type, make] of Object.entries(MODELS)) {
-    const im = new THREE.InstancedMesh(make(), mat, 4); im.count = 0; im.castShadow = true; im.frustumCulled = false; im.name = `aircraft-${type}`;
+    parked[type] = { far: make({ far: true }), close: null };
+    const im = new THREE.InstancedMesh(parked[type].far, mat, 4); im.count = 0; im.castShadow = true; im.frustumCulled = false; im.name = `aircraft-${type}`;
     planes[type] = im; group.add(im);
   }
   for (const k of ['wmods', 'terrain', 'roads', 'world']) bus.on(k, () => { dirty = true; });
@@ -56,7 +59,7 @@ export function init(a) {
 /** One airport's ground, markings, lights and buildings, in its own frame (s across, f along: FB's x and z). The pad's
  *  ground is at m.y − 0.05 (shared/terrain.js); paving sits flush on it (feet stand on it, not in it: the mesh draws
  *  with a polygon offset so it never flickers against the ground under it). */
-function airportGeometry(m) {
+function airportGeometry(m, plants) {
   const f = new FB(), G = -0.05, P0 = G - 0.02, P1 = G + 0.015, M1 = G + 0.03;   // ground, paving bottom and top, markings
   f.push(m.x, m.y, m.z, m.rot);
   for (const [s0, f0, s1, f1, kind] of SURFACES) if (SURF[kind]) { f.col(SURF[kind]); f.box(s0, P0, f0, s1, P1, f1, 'b'); }
@@ -95,7 +98,7 @@ function airportGeometry(m) {
       for (let k = 0; k < 8; k++) { const a = k * Math.PI / 4; f.col('#fff3a0', 0, 2); f.cyl(st.s + Math.cos(a) * (HELIPAD_R + 0.4), st.f + Math.sin(a) * (HELIPAD_R + 0.4), 0.14, G, G + 0.22, 6); }   // perimeter lights
     } else { mark(st.s - 30, st.f - 0.3, st.s + 6, st.f + 0.3, '#e8c33a'); mark(st.s + 4, st.f - 6, st.s + 4.6, st.f + 6, '#e8c33a'); }   // lead-in line, stop bar
   }
-  landside(f, G, P0, P1, M1);                                                                              // the forecourt, canopy, drop-off lane, median, car park
+  landside(f, G, P0, P1, M1, plants);                                                                              // the forecourt, canopy, drop-off lane, median, car park
   // lights: runway edges (white), thresholds (green) and ends (red), the approach lights beyond each end, PAPI beside
   // the touchdown zone, taxiway edges (blue); all glow at night (the furniture material's emissive channel)
   const lamp = (s, z, c, h = 0.42, r = 0.17) => { f.col('#5d6168'); f.cyl(s, z, r * 0.6, G, G + h - 0.12, 5); f.col(c, 0, 2); f.cyl(s, z, r, G + h - 0.12, G + h, 6); };
@@ -162,7 +165,7 @@ function carParkLamps() { const L = LANDSIDE, [e0, e1] = L.entry, out = []; for 
  *  the forecourt along the terminal's whole front in pale stone, a tactile strip and a granite kerb; the drop-off lane;
  *  the canopy over both, on tree columns; a planted median with gaps where people cross; the car park — rows of bays and
  *  its lamps — and the entrance road from the airport's edge (where the access road meets it) to the drop-off lane. */
-function landside(f, G, P0, P1, M1) {
+function landside(f, G, P0, P1, M1, plants) {
   const L = LANDSIDE, fa = L.f0, fb = L.f1, [e0, e1] = L.entry;
   const pave = (s0, f0, s1, f1, c) => { f.col(c); f.box(s0, P0, f0, s1, P1, f1, 'b'); };
   const mark = (s0, f0, s1, f1, c = '#f4f4f0') => { f.col(c); f.box(s0, P1, f0, s1, M1, f1, 'b'); };
@@ -184,18 +187,25 @@ function landside(f, G, P0, P1, M1) {
       pave(L.median, z0, L.park, g0, '#9c9a93');
       f.col('#a9a69e'); f.box(L.median + 0.1, P1, z0 + 0.1, L.park - 0.1, P1 + 0.28, g0 - 0.1, 'b');
       f.col('#4f6f36'); f.box(L.median + 0.25, P1 + 0.28, z0 + 0.25, L.park - 0.25, P1 + 0.3, g0 - 0.25, 'b');
-      for (let z = z0 + 1.4; z < g0 - 1; z += 2.8) { f.col(((z * 7) | 0) % 3 ? '#3f6a2e' : '#4b7a35'); f.sph((L.median + L.park) / 2, P1 + 0.5, z, 0.5, 0.36, 0.55, 7, 4); }
+      for (let z = z0 + 1.4; z < g0 - 1; z += 2.8) {
+        plants.add('bush', (L.median + L.park) / 2, P1 + 0.3, z, z, ((z * 7) | 0) % 3 ? '#3f6a2e' : '#4b7a35', [.7, .57, .7]);
+      }
     } else if (g0 > z0) pave(L.median, z0, L.park, g0, '#9c9a93');
     pave(L.median, g0, L.park, g1, g0 === e0 ? '#474b51' : '#d8d3c6');   // (a crossing's paving, or the entrance road)
     z0 = g1;
   }
-  for (const z of [-88, -75, -50, -9, 4, 26, 38]) { const s = (L.median + L.park) / 2; f.col('#6b4f36'); f.cyl(s, z, 0.13, P1 + 0.3, G + 2.4, 6, 0.1); f.col('#3d6b2f'); f.sph(s, G + 3.3, z, 1.35, 1.15, 1.35, 9, 6); }
+  for (const z of [-88, -75, -50, -9, 4, 26, 38]) {
+    plants.add('tree', (L.median + L.park) / 2, P1 + 0.3, z, z, '#487b36', [.54, .64, .54]);
+  }
   // the car park: asphalt either side of the entrance road; the bays (lines, and each row's back line); its lamps; then a
   // verge to the airport's edge: a low hedge along the car park and trees
   pave(L.park, fa, L.parkEnd, e0, '#55595f'); pave(L.park, e1, L.parkEnd, fb, '#55595f');
-  for (const [a, b] of [[fa, e0 - 1.5], [e1 + 1.5, fb]]) { f.col('#3f6630'); f.box(L.parkEnd + 0.6, G, a, L.parkEnd + 1.7, G + 0.85, b); }
+  for (const [a, b] of [[fa, e0 - 1.5], [e1 + 1.5, fb]]) plants.hedge(L.parkEnd + 0.6, a, L.parkEnd + 1.7, b, G, .85, '#3f6630');
   let k = 0;
-  for (let z = fa + 6; z < fb - 2; z += 13) if (z < e0 - 9 || z > e1 + 4) { const s = L.parkEnd + 5.5 + (k++ % 2) * 2.5; f.col('#6b4f36'); f.cyl(s, z, 0.16, G, G + 2.6, 6, 0.11); f.col(k % 2 ? '#3d6b2f' : '#4a7a36'); f.sph(s, G + 3.7, z, 1.7, 1.45, 1.7, 9, 6); }
+  for (let z = fa + 6; z < fb - 2; z += 13) if (z < e0 - 9 || z > e1 + 4) {
+    const s = L.parkEnd + 5.5 + (k++ % 2) * 2.5;
+    plants.add(k % 2 ? 'tree' : 'rowan', s, G, z, k, k % 2 ? '#3d6b2f' : '#4a7a36', .79);
+  }
   // (the near row: none across the walkway from the car park to the doors — shared/module-arrival.js — its zebra instead)
   const ways = arrivalSpec('airport').walkways, inWay = (s0, z) => ways.some(([a, b, c, d]) => s0 >= a - 0.01 && s0 < c && z > b + 0.01 && z < d - 0.01);
   for (const [s0, s1, dir] of L.rows) {
@@ -309,12 +319,14 @@ function build() {
   for (const m of list) {
     const key = `${m.id}:${m.x}:${m.z}:${m.rot}:${m.y}:${m.name}`; keep.add(key);
     if (meshes.has(key)) continue;
-    const mesh = new THREE.Mesh(airportGeometry(m), gmat); mesh.receiveShadow = true; mesh.castShadow = true; mesh.name = `airport-${m.id}`;
+    const plants = new Plantings(null, m);
+    const mesh = new THREE.Mesh(airportGeometry(m, plants), gmat); mesh.receiveShadow = true; mesh.castShadow = true; mesh.name = `airport-${m.id}`;
     for (const sg of nameSigns(m)) mesh.add(sg);
     mesh.userData.at = { x: m.x, z: m.z };
+    plants.attach(mesh);
     meshes.set(key, mesh); group.add(mesh);
   }
-  for (const [key, mesh] of meshes) if (!keep.has(key)) { group.remove(mesh); mesh.geometry.dispose(); for (const c of mesh.children) { c.geometry.dispose(); c.material.map?.dispose(); c.material.dispose(); } meshes.delete(key); }
+  for (const [key, mesh] of meshes) if (!keep.has(key)) { mesh.plants.dispose(); group.remove(mesh); mesh.geometry.dispose(); for (const c of mesh.children) { c.geometry.dispose(); c.material.map?.dispose(); c.material.dispose(); } meshes.delete(key); }
   // (its car park's lamps: their light on the ground after dark — render/lamp-light.js)
   setLampHeads('airport', list.flatMap(m => carParkLamps().flatMap(([s, z]) => [-1.45, 1.45].map(d => ({ ...toWorldAt(m, s + d, z), r: 12, k: 0.7 })))));
   stands = aircraftStands(W);
@@ -334,12 +346,30 @@ function placeAircraft() {
     im.count = list.length; im.instanceMatrix.needsUpdate = true;
   }
 }
+// Keep one draw per type. Use the detailed shell only while a stand of that
+// type is close, with hysteresis so passing the boundary cannot flicker.
+const parked = {};
+function parkedDetail(camera) {
+  for (const [type, pair] of Object.entries(parked)) {
+    const im = planes[type], limit = im.geometry === pair.close ? 198 : 164;
+    let near = false;
+    for (let i=0; i<im.count; i++) {
+      im.getMatrixAt(i, _m);
+      if (_p.setFromMatrixPosition(_m).distanceToSquared(camera) < limit * limit) { near = true; break; }
+    }
+    im.geometry = near ? (pair.close ||= MODELS[type]()) : pair.far;
+  }
+}
 let farCheck = 0;
 function update() {
   if (!S.world) return;
   if (dirty) { if (!app.terrain?.ground && modulesOf(S.world).length) return; build(); }
-  if (performance.now() - farCheck < 500 || !meshes.size) return;   // twice a second: distant airports are not drawn
+  if (performance.now() - farCheck < 250 || !meshes.size) return;
   farCheck = performance.now();
   const c = app.stage.camera.position;
-  for (const mesh of meshes.values()) mesh.visible = Math.hypot(mesh.userData.at.x - c.x, mesh.userData.at.z - c.z) < FAR;
+  parkedDetail(c);
+  for (const mesh of meshes.values()) {
+    mesh.visible = Math.hypot(mesh.userData.at.x - c.x, mesh.userData.at.z - c.z) < FAR;
+    if (mesh.visible) mesh.plants.update(app.stage);
+  }
 }

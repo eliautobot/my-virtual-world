@@ -4,13 +4,36 @@
 // while driving"): `view` turns the camera round the car (yaw, radians, 0 = behind it), sets how high it looks down
 // (pitch, radians; null = the source framing's) and how far back it is (zoom × the source distance). Without a view, or
 // with the default one, the framing is exactly the source's. Buildings still pull it in front of them either way.
+import {utilityModel,VEHICLE_KINDS,sedanModel,Z32_MODEL} from './vehicle-specs.js';
 import {footprint,square,toLocal,bRot} from './geom.js';
 import {floorAt,baseOf} from './constants.js';
 export const CHASE_VIEW=Object.freeze({zoomMin:.5,zoomMax:2.6,pitchMin:.05,pitchMax:1.25});
 const clampTo=(x,lo,hi)=>Math.max(lo,Math.min(hi,x));
+// Consume actual wheel/pinch input, not a collision-shortened chase distance.
+// Match the walking camera's 700 ms gesture window and log-distance thresholds.
+// The outside zoom remains in range: a cabin is a seat, not a zero-length chase.
+export function zoomRoadView(view, inside, factor, now) {
+  if (!(factor > 0) || !Number.isFinite(factor)) return inside;
+  const held = now - view.zoomAt <= 700 ? view.zoomPush : 0;
+  view.zoomAt = now;
+  if (inside) {
+    view.zoomPush = Math.max(0, held + Math.log(factor));
+    if (view.zoomPush <= .08) return true;
+  } else {
+    const requested = view.zoom * factor;
+    view.zoom = clampTo(requested, CHASE_VIEW.zoomMin, CHASE_VIEW.zoomMax);
+    view.zoomPush = requested < CHASE_VIEW.zoomMin ? held + Math.log(CHASE_VIEW.zoomMin / requested) : 0;
+    if (view.zoomPush <= .22) return false;
+  }
+  view.zoomPush = 0;
+  return !inside;
+}
 /** The source framing's pitch for a vehicle of this half-length (radians). */
 export const chasePitch=halfLength=>Math.atan2(2.65,8.2+halfLength);
 export function vehicleChaseCamera(car,halfLength,world,view=null){
+ if(car.k===0&&sedanModel(car.id)==='z32')halfLength=Z32_MODEL.L/2;
+ if(car.k===2)halfLength=utilityModel(car.id).L/2;
+ if(car.k===3)halfLength=VEHICLE_KINDS[3].L/2;
  const c=Math.cos(car.yaw),s=Math.sin(car.yaw),focus={x:car.x+2*c,y:car.y+.65,z:car.z-2*s};
  let desired={x:car.x-(6.2+halfLength)*c,y:car.y+3.3,z:car.z+(6.2+halfLength)*s};
  const turn=Number.isFinite(view?.yaw)?view.yaw:0;

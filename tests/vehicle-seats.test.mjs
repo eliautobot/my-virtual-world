@@ -1,4 +1,5 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+import { extraModels } from '../client/js/render/car-variants.js';
 // Seats found in each vehicle model (render/vehicle-seats.js, through render/vehicle-assets.js) and people fitted into
 // them (render/seat-fit.js; 2026-11-16, the product owner: "the driver should be visible, and other companions aswell. so
 // they are visible on the seat"): every kind has its driver behind the wheel on the left, as many places as the server
@@ -13,12 +14,14 @@ import { seatBody, seatScale, SINK, CLEAR, BACK_GAP, FLOOR_IN } from '../client/
 import { VEHICLE_KINDS } from '../shared/vehicle-specs.js';
 import { CAR_DRIVE, carSteerPhase, carSteerOfFrame } from '../shared/car-seat.js';
 
-const assets = VEHICLE_KINDS.map(k => ({ k, a: createVehicleAsset(k) }));
+const assets = [...VEHICLE_KINDS, ...extraModels].map(k => ({ k, a: createVehicleAsset(k) }));
 const venue = (() => { try { return JSON.parse(fs.readFileSync(new URL('../client/assets/chars/venue-clips.json', import.meta.url), 'utf8')); } catch { return null; } })();
 
 test('every kind: as many places as the server seats people in, the driver first, on the left, behind the wheel', () => {
   for (const { k, a } of assets) {
     const S = a.seats;
+    assert.ok(CLEAR >= .03, 'keep hair inside the lining, even after quantizing avatar scale');
+    if(k.n==='compact')assert.ok(S.every(s=>s.lining-s.top>.78),'compact has usable headroom in both rows');
     assert.equal(S.length, k.seats, `${k.n}: ${S.length} places found, ${k.seats} in shared/vehicle-specs.js`);
     assert.equal(S.filter(s => s.role === 'driver').length, 1, `${k.n}: one driver's place`);
     const d = S[0];
@@ -85,6 +88,12 @@ test('every character of every height and build sits right in every seat of ever
     // the posture whose feet come nearest the floor (a car's in a car's low seats, a chair's on a bus's high ones): the
     // feet on it, not through it (a few centimetres into it at most: the sole's measure is the toes', pointing down)
     const feet = fit.y + m.sole * sy - seat.floor;
+    if (seat.carDoor) {
+      assert.ok(feet >= -1e-6, at + ': soles clear floor');
+      assert.ok(m.half * sz <= seat.wallIn, at + ': shoulders clear door');
+      assert.ok(fit.z + m.toe * sz <= seat.toeStop, at + ': toe in footwell');
+      assert.ok(fit.z + m.knee[1] * sz <= seat.kneeStop, at + ': knee clear of row ahead');
+    }
     // (into it only as far as FLOOR_IN: the footwell is out of sight, a body's size is not — render/seat-fit.js)
     assert.ok(feet > -FLOOR_IN - 0.01 && feet < 0.24, `${at}: the feet on the floor (${(feet * 100).toFixed(1)} cm), the ${fit.posture}'s posture`);
     if (['sedan', 'compact', 'taxi'].includes(vk.n)) assert.equal(fit.posture, 'car', `${at}: a car's posture in a low car`);

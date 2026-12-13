@@ -269,6 +269,7 @@ export class Companions {
   freeSeats(vid) { return this.seats?.free(vid) ?? 0; }
   /** Gets in car vid with its player: a seat first (the lowest free one, kept for the ride), then its body into the car. */
   getIn(a, vid) {
+    if (this.vehiclesOf()?.all?.get(vid)?.trip) return false;
     const S = this.seats;
     if (!S || !S.seat(vid, { kind: 'resident', id: a.i })) return false;
     this.sim.brain.board(a, vid); this.stats.boarded++;
@@ -384,7 +385,7 @@ export class Companions {
     const sim = this.sim, w = this.where(P, i, b);
     if (!w.spot) return this.go(P, a, i, b, via);
     this.outOfCar(sim.agents[i]);
-    const r = sim.order(i, { kind: 'hold', spot: w.spot, minutes: Number(b.minutes) > 0 ? Number(b.minutes) : LONG, maxMinutes: LONG, goal: b.goal ? clean(b.goal, 80) : null, ...this.byWho(P, via) });
+    const r = sim.order(i, { kind: 'hold', spot: w.spot, taxi: b.taxi, minutes: Number(b.minutes) > 0 ? Number(b.minutes) : LONG, maxMinutes: LONG, goal: b.goal ? clean(b.goal, 80) : null, ...this.byWho(P, via) });
     if (!r.ok) this.refuse(r, a.name);
     if (via === 'ui') this.remark(i, `${clean(P.account.displayName || 'My owner', 40)} asked me to wait ${b.place && norm(b.place) !== 'here' ? `at ${w.spot.place}` : 'right here'} for them.`);
     return this.done(i, confirmWords({ action: 'stay' }, a.name, { place: b.place && norm(b.place) !== 'here' ? w.spot.place : 'here' }));
@@ -392,7 +393,7 @@ export class Companions {
   go(P, a, i, b, via) {
     const sim = this.sim, w = this.where(P, i, b);
     this.outOfCar(sim.agents[i]);
-    const minutes = Number(b.minutes) > 0 ? Number(b.minutes) : GO_MIN, who = this.byWho(P, via);
+    const minutes = Number(b.minutes) > 0 ? Number(b.minutes) : GO_MIN, who = { ...this.byWho(P, via), taxi: b.taxi };
     let r, name;
     if (w.spot) { r = sim.order(i, { kind: 'hold', spot: w.spot, minutes, maxMinutes: LONG, goal: `At ${w.spot.place}`, ...who }); name = w.spot.place; }
     else if (w.home) { r = sim.order(i, { kind: 'home', minutes, maxMinutes: LONG, ...who }); name = 'home'; }
@@ -446,7 +447,7 @@ export class Companions {
     const minutes = Number(b.minutes) > 0 ? Number(b.minutes) : MEETUP_MIN, who = this.byWho(P, via), out = [];
     bodies.forEach(({ a, i }, k) => {
       this.outOfCar(sim.agents[i]);
-      const r = sim.order(i, { kind: 'hold', spot: w.spot, slot: k, group, minutes, maxMinutes: LONG, goal: null, ...who });
+      const r = sim.order(i, { kind: 'hold', spot: w.spot, slot: k, group, taxi: b.taxi, minutes, maxMinutes: LONG, goal: null, ...who });
       out.push({ agent: a.id, name: a.name, ok: r.ok, ...(r.ok ? {} : { why: WHY[r.why] || r.why }) });
     });
     this.groupCache = null;

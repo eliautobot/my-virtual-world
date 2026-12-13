@@ -3,6 +3,8 @@
 // made in the builder (kindIndex, sexOf — above the class in the file, so not in the slice) run in that context first,
 // from the file's own text, with shared/appearance.js's isCustomChar (and shared/crowd-tuning.js's nextAllowed).
 import vm from 'node:vm';
+import './client-paths.mjs';
+const { facePalette, previewExpression } = await import('../../client/js/render/face-director.js');
 import { isCustomChar } from '../../shared/appearance.js';
 import { nextAllowed } from '../../shared/crowd-tuning.js';
 
@@ -15,6 +17,8 @@ export function addKindHelpers(source, context) {
   if (!vm.isContext(context)) vm.createContext(context);
   context.isCustomChar ??= isCustomChar;
   context.nextAllowed ??= nextAllowed;
+  context.facePalette ??= facePalette;
+  context.previewExpression ??= previewExpression;
   vm.runInContext(source.slice(a, b).replace(/^export /gm, ''), context);
   return context;
 }

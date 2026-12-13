@@ -13,9 +13,25 @@ import { makeFurnMat } from './mats.js';
 import { signalFor, walkFor, CURB_RISE } from '/shared/road-kit.js';
 
 const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _p = new THREE.Vector3(), _s = new THREE.Vector3(1, 1, 1), _up = new THREE.Vector3(0, 1, 0), _c = new THREE.Color();
-// the three lamps' colours, red, yellow, green, off / on (linear, the on ones bright for bloom); the city's too
-export const SIGNAL_LAMPS = [[[0.09, 0.015, 0.01], [7, 0.3, 0.12]], [[0.09, 0.07, 0.01], [6, 4.5, 0.3]], [[0.01, 0.07, 0.03], [0.3, 6.5, 1.8]]];
-const VC = SIGNAL_LAMPS;
+// Red, yellow, green; unlit / lit in linear RGB. The HDR values make a
+// coloured halo on High, but ACES pushes the centres almost to white. When
+// there is no bloom, the lens itself must carry the hue, even at night.
+const DIRECT_LAMPS = [
+  [[0.04, 0.004, 0.002], [1.08, 0.002, 0.001]],
+  [[0.04, 0.024, 0.002], [1.42, 0.59, 0]],
+  [[0.002, 0.03, 0.012], [0, 0.58, 0.09]],
+];
+const BLOOM_LAMPS = [
+  [[0.09, 0.015, 0.01], [7, 0.3, 0.12]],
+  [[0.09, 0.07, 0.01], [6, 4.5, 0.3]],
+  [[0.01, 0.07, 0.03], [0.3, 6.5, 1.8]],
+];
+// Both RoadSignals and the legacy city grid read this binding. Select once
+// before building either, using the actual pass (High can lack float targets).
+export let SIGNAL_LAMPS = DIRECT_LAMPS;
+export function configureSignalLamps(stage) {
+  SIGNAL_LAMPS = stage.bloom ? BLOOM_LAMPS : DIRECT_LAMPS;
+}
 
 export class RoadSignals {
   /** plans: shared/road-kit.js junction plans; padY: key → the junction's surface height; nameOf(road id): its name
@@ -106,7 +122,7 @@ export class RoadSignals {
   update() {
     const t = S.simT ?? 0, blink = (performance.now() / 1000 % 1) < 0.55;
     // (the protected-left time, 3, shows red)
-    if (this.veh) this.paint(this.veh, d => { const l = signalFor(d.J, d.arm, t); return d.lamp === 0 ? l === 0 || l === 3 : d.lamp === 1 ? l === 1 : l === 2; }, (d, on) => { const c = VC[d.lamp][on ? 1 : 0]; _c.setRGB(c[0], c[1], c[2]); });
+    if (this.veh) this.paint(this.veh, d => { const l = signalFor(d.J, d.arm, t); return d.lamp === 0 ? l === 0 || l === 3 : d.lamp === 1 ? l === 1 : l === 2; }, (d, on) => { const c = SIGNAL_LAMPS[d.lamp][on ? 1 : 0]; _c.setRGB(c[0], c[1], c[2]); });
     if (this.ped) this.paint(this.ped, d => { const w = walkFor(d.J, t); return w === 2 ? 2 : w === 1 ? (blink ? 1 : 0) : 1; }, (d, v) => { if (v === 2) _c.setRGB(3.2, 3.6, 3.9); else if (v === 1) _c.setRGB(5.5, 1.7, 0.25); else _c.setRGB(0.05, 0.02, 0.01); });
   }
   paint(set, state, colour) {

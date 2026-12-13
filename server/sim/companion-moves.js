@@ -1,4 +1,6 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+import { levelKey, validFloor, deckRise } from '../../shared/roof-access.js';
+import { onRoof } from '../../shared/constants.js';
 // Companions in the simulation (docs/features/companions.md): how an AI agent's body goes with someone — a player or
 // another resident — waits somewhere, rides in its leader's car and gets out beside it. The orders themselves (who, until
 // when, who gave them) are the Brain's (server/sim/agents.js order/setOrder); server/companions/ gives them, watches the
@@ -93,6 +95,10 @@ function gaitOf(speed) { return speed < 2.1 ? A.walk : speed < 3.3 ? A.jog : A.r
 
 /** A spot's height: a building's floor, the city's street level, the island's ground beyond it. */
 function yAt(brain, x, z, ctx) {
+  if (onRoof(ctx)) {
+    const B = brain.W.buildings[ctxB(ctx)], l = toLocal(B, x, z);
+    return floorAt(B, ctxF(ctx)) + deckRise(levelKey(B, ctxF(ctx)), l.x, l.z);
+  }
   if (ctx >= 0) { const B = brain.W.buildings[ctxB(ctx)]; return B ? floorAt(B, ctxF(ctx)) : GROUND_Y; }
   const d = deckAt(brain.W, x, z);   // (a dock's deck over the water: its top)
   if (d) return d.y;
@@ -133,8 +139,8 @@ export const COMPANION_MOVES = {
   standAt(ctx, x, z, fx = x, fz = z) {
     if (ctx >= 0) {
       const B = this.W.buildings[ctxB(ctx)];
-      if (!B || B.gone) return null;
-      const lv = B.lv[ctxF(ctx)], g = this.nav.grid(lv), R = this.nav.reach(lv), L = toLocal(B, x, z);
+      if (!validFloor(B, ctxF(ctx))) return null;
+      const lv = levelKey(B, ctxF(ctx)), g = this.nav.grid(lv), R = this.nav.reach(lv), L = toLocal(B, x, z);
       let best = null, bd = Infinity;
       // (a Debate Hall's chamber in session is the house's: nobody is put standing past its ropes — its entrance hall instead)
       const roped = this.sim.roped && ctxF(ctx) === 0 ? q => this.sim.roped(ctxB(ctx), 0, q.x, q.z) : null;
@@ -396,10 +402,11 @@ export const COMPANION_MOVES = {
    *  the same: { list: [{ id, k, lx, lz, use, t, anim }], cell: 'i,j' (a metre's cell) → [those there] }, or null. */
   seatsOn(b, f) {
     const B = this.W.buildings[b];
-    if (!B || B.gone || !(f >= 0) || f >= B.floors) return null;
-    const lv = B.lv[f], m = this.index.slots(lv);
+    if (!validFloor(B, f)) return null;
+    const lv = levelKey(B, f), m = this.index.slots(lv);
     if (this._seats?.idx !== this.index) this._seats = { idx: this.index, lv: new Map() };
-    let c = this._seats.lv.get(lv);
+    const store = lv?.roof ? (this._seats.decks ??= new WeakMap()) : this._seats.lv;
+    let c = store.get(lv);
     if (!c || c.m !== m) {
       c = { m, list: [], cell: new Map() };
       for (const [id, e] of m) for (const s of e.slots) {
@@ -408,7 +415,7 @@ export const COMPANION_MOVES = {
         c.list.push(r);
         (c.cell.get(key) || c.cell.set(key, []).get(key)).push(r);
       }
-      this._seats.lv.set(lv, c);
+      store.set(lv, c);
     }
     return c;
   },
@@ -442,7 +449,7 @@ export const COMPANION_MOVES = {
     if (!B || !s) return null;
     const L = this.W.levels[B.lv[f]], kind = L?.venue || (B.type === 'park' ? 'park' : null);
     const w = toWorld(B, s.lx, s.lz), venue = kind ? { kind, name: this.placeName(b, f) } : null;
-    return { b, f, id, k, key: this.key(b, f, id, k), ctx: ctxOf(b, f), x: w.x, z: w.z, use: s.use, item: e.it.t, words: this.seatWords(e.it.t, s, venue), venue };
+    return { b, f, id, k, key: this.key(b, f, id, k), ctx: ctxOf(b, f), x: w.x, z: w.z, use: s.use, item: e.it.t, words: e.it.name || this.seatWords(e.it.t, s, venue), venue };
   },
   /** A seat in plain words: "a bench", "the edge of the fountain", "a table at «Restaurant 16»", "an armchair". */
   seatWords(t, s, venue) {
@@ -734,12 +741,12 @@ export const COMPANION_MOVES = {
     return true;
   },
   /** Gets out of the car beside it (x, z: where the car stands), and goes on following. */
-  alight(a, x, z) {
+  alight(a, x, z, ctx = CTX_OUT) {
     if (!a.ride) return false;
     a.ride = null;
     const P = this.cut(a, this.sim.now(), true);
-    const s = this.standAt(CTX_OUT, x, z) || { ctx: CTX_OUT, x, z };
-    P.seg(0.05, s.x, yAt(this, s.x, s.z, CTX_OUT), s.z, P.yaw, A.idle, U.idle, 0, F_SNAP, CTX_OUT);
+    const s = this.standAt(ctx, x, z) || { ctx: CTX_OUT, x, z };
+    P.seg(0.05, s.x, yAt(this, s.x, s.z, s.ctx), s.z, P.yaw, A.idle, U.idle, 0, F_SNAP, s.ctx);
     this.finishRound(a, P);
     return true;
   },

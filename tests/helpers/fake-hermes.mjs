@@ -23,7 +23,7 @@ const b64url = b => Buffer.from(b).toString('base64').replace(/\+/g, '-').replac
 export const FILE_PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
 
 export async function startFakeHermes({ token = 'hermes-session-token', mode = 'token', username = 'casey', password = 'pw-correct', version = '0.21.5', busy = 'steer',
-  profiles = [{ name: 'default', is_default: true, model: 'stub-1', provider: 'custom' }, { name: 'research', display_name: 'Researcher', model: 'stub-2', provider: 'custom' }] } = {}) {
+  basePath = '', authPrefix = '', authorizeRedirect = null, profiles = [{ name: 'default', is_default: true, model: 'stub-1', provider: 'custom' }, { name: 'research', display_name: 'Researcher', model: 'stub-2', provider: 'custom' }] } = {}) {
   const f = {
     url: null, token, sockets: new Set(), sessions: new Map(), live: new Map(), calls: [], answers: [], tokens: new Map(), codes: new Map(), pkce: new Map(),
     files: new Map([['/tmp/chart.png', { mime: 'image/png', bytes: FILE_PNG }]]), dirs: new Set(), skills: [{ name: 'web-research', description: 'Search well', category: 'research', enabled: true, provenance: 'bundled' }],
@@ -47,14 +47,17 @@ export async function startFakeHermes({ token = 'hermes-session-token', mode = '
   const row = s => ({ id: s.id, title: s.title, source: s.source, model: s.model || 'stub-1', started_at: s.started, last_activity_at: s.last, ended_at: null, message_count: s.messages.length, parent_session_id: null, profile: s.profile });
 
   const web = http.createServer(async (req, res) => {
-    const u = new URL(req.url, 'http://x'), p = u.pathname;
+    const u = new URL(req.url, 'http://x');
+    const prefix = [basePath, authPrefix].find(x => x && u.pathname.startsWith(x + '/'));
+    const p = prefix ? u.pathname.slice(prefix.length) : u.pathname;
     f.calls.push(`${req.method} ${p}`);
     if (p === '/api/status') return json(res, 200, { version, release_date: '2026.9.24', auth_required: mode === 'password', auth_providers: mode === 'password' ? ['basic'] : [], profiles: profiles.map(x => x.name), gateway_running: false, overall: 'ok', components: {}, memory: {}, disk: {} });
     if (p === '/api/auth/providers') return json(res, 200, mode === 'password' ? [{ name: 'basic', supports_password: true }] : []);
     if (mode === 'password' && p === '/auth/native/authorize') {
+      if (authorizeRedirect) { const location = authorizeRedirect(u); if (location) { res.writeHead(302, { location }); res.end(); return; } }
       const state = b64url(crypto.randomBytes(8));
       f.pkce.set(state, { challenge: u.searchParams.get('code_challenge'), redirect: u.searchParams.get('redirect_uri'), state: u.searchParams.get('state') });
-      res.writeHead(302, { location: '/login', 'set-cookie': `hermes_pkce=${state}; Path=/; HttpOnly` }); res.end(); return;
+      res.writeHead(302, { location: (prefix || '') + '/login', 'set-cookie': `hermes_pkce=${state}; Path=${basePath || '/'}; HttpOnly` }); res.end(); return;
     }
     if (mode === 'password' && p === '/auth/password-login' && req.method === 'POST') {
       const b = await bodyOf(req), c = /hermes_pkce=([^;]+)/.exec(req.headers.cookie || ''), pend = c && f.pkce.get(c[1]);
@@ -491,7 +494,7 @@ export async function startFakeHermes({ token = 'hermes-session-token', mode = '
     if (next !== undefined) setTimeout(() => play(l, next), 20);
   }
   await new Promise(r => web.listen(0, '127.0.0.1', r));
-  f.url = `http://127.0.0.1:${web.address().port}`;
+  f.url = `http://127.0.0.1:${web.address().port}${basePath}`;
   f.stop = async () => { f.stopped = true; for (const ws of f.sockets) ws.terminate(); await new Promise(r => wss.close(r)); await new Promise(r => web.close(r)); };
   f.dropSockets = () => { for (const ws of f.sockets) ws.terminate(); };
   return f;

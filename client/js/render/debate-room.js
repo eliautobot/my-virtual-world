@@ -226,6 +226,55 @@ export function bankNow(L, s, now = serverNow()) {
   const t = L.turn, run = t && t.side === s && now > Math.max(L.now, t.at) ? (Math.min(now, t.end) - Math.max(L.now, t.at)) / 1000 : 0;
   return Math.max(0, (L.banks?.[s] || 0) - run);
 }
+/** No fixture to list yet. Use the existing screen texture for a legible welcome sign
+ *  instead of leaving most of the foyer and chamber boards blank between debates. */
+function welcome(g, W, H, available, lastResult) {
+  g.save();
+  const bg = g.createRadialGradient(W / 2, H / 3, 12, W / 2, H / 3, W * .65);
+  bg.addColorStop(0, '#22504a'); bg.addColorStop(1, '#081e20');
+  g.fillStyle = bg; g.fillRect(0, 0, W, H);
+  const gold = '#ebc67b', ivory = '#fff4d5';
+  g.translate(W / 2, 0);
+  g.strokeStyle = gold;
+  for (const inset of [26, 38]) {
+    g.lineWidth = inset === 26 ? 4 : 1.5;
+    g.strokeRect(inset - W / 2, inset, W - 2 * inset, H - 2 * inset);
+  }
+  const line = (...pts) => {
+    g.beginPath(); g.moveTo(...pts[0]); for (let i = 1; i < pts.length; i++) g.lineTo(...pts[i]); g.stroke();
+  };
+  // An open book with a central spine, flanked by two sprays of laurel.
+  g.translate(0, lastResult ? 154 : 185);
+  for (const side of [-1, 1]) {
+    g.save(); g.scale(side, 1); g.strokeStyle = gold; g.lineWidth = 5;
+    line([0, 49], [0, -32], [32, -49], [84, -49], [84, 26], [35, 28], [0, 44]);
+    line([0, 51], [38, 40], [98, 40], [98, -31]);
+    g.lineWidth = 3;
+    for (let i = -27; i <= 9; i += 18) line([16, i + 12], [36, i + 2], [67, i]);
+    g.beginPath(); g.moveTo(41, 83); g.quadraticCurveTo(156, 80, 151, -66); g.stroke();
+    g.fillStyle = gold;
+    for (let k = 0; k < 7; k++) {
+      const t = k / 7;
+      const x = 41 + 230 * t - 120 * t * t, y = 83 - 6 * t - 143 * t * t;
+      g.save(); g.translate(x, y); g.rotate(Math.atan2(-6 - 286 * t, 230 - 240 * t));
+      for (const s of [-1, 1]) {
+        g.beginPath(); g.ellipse(12, s * 10, 16, 5, s * .73, 0, Math.PI * 2); g.fill();
+      }
+      g.restore();
+    }
+    line([223, 0], [432, 0]);
+    g.restore();
+  }
+  g.textAlign = 'center'; g.fillStyle = ivory;
+  g.font = 'bold 74px Georgia, serif'; g.fillText('The Debating Chamber', 0, 194, W - 154);
+  g.fillStyle = gold; g.font = 'italic 45px Georgia, serif';
+  g.fillText(available ? 'No debates scheduled' : 'Welcome to the hall', 0, 279);
+  g.fillStyle = ivory; g.font = '600 31px system-ui, sans-serif';
+  g.fillText("BOOK AT THE PORTER’S DESK", 0, 387);
+  g.restore();
+}
+
+
 function paint(x) {
   const r = x.room ? rooms.get(x.room) : null, d = r?.d, L = d?.live;
   const g = x.canvas.getContext('2d'), W = x.canvas.width, H = x.canvas.height;
@@ -279,25 +328,27 @@ function paint(x) {
   }
   // none on: what is coming up
   const h = halls.get(x.b)?.data, next = (h?.upcoming || []).slice(0, 3), past = (h?.past || []).find(p => p.status === 'done');
-  const key = JSON.stringify(['idle', next.map(p => [p.id, p.motion, p.starts, p.pro?.name, p.con?.name, !!p.doors]), past?.id]);
+  const key = JSON.stringify(['idle', !!h, next.map(p => [p.id, p.motion, p.starts, p.pro?.name, p.con?.name, !!p.doors]), past?.id]);
   if (key === x.key && !x.dirty) return;
   x.key = key; x.dirty = false;
-  const bg = g.createLinearGradient(0, 0, W, H); bg.addColorStop(0, '#16100d'); bg.addColorStop(1, '#2a1a12');
-  g.fillStyle = bg; g.fillRect(0, 0, W, H);
-  g.fillStyle = '#b8923a'; g.fillRect(56, 104, W - 112, 3);
-  g.fillStyle = '#ffffff'; g.font = '700 46px Georgia, serif'; g.fillText('THE DEBATING CHAMBER', 56, 82);
-  g.textAlign = 'right'; g.fillStyle = 'rgba(255,255,255,0.65)'; g.font = '500 24px system-ui, sans-serif'; g.fillText('BOOK AT THE PORTER\'S DESK', W - 56, 80); g.textAlign = 'left';
-  g.fillStyle = '#e0b23c'; g.font = '700 24px system-ui, sans-serif'; g.fillText('COMING UP', 56, 160);
-  if (!next.length) { g.fillStyle = 'rgba(255,255,255,0.6)'; g.font = 'italic 500 32px Georgia, serif'; g.fillText('Nothing booked — the chamber is free', 56, 214); }
-  next.forEach((p, k) => {
-    const y = 214 + k * 120;
-    g.fillStyle = '#ffffff'; g.font = 'italic 600 36px Georgia, serif'; g.fillText(fit(`«${p.motion}»`, W - 112), 56, y);
-    g.fillStyle = 'rgba(255,255,255,0.75)'; g.font = '500 26px system-ui, sans-serif';
-    g.fillText(fit(`${p.pro?.name || 'open seat'} for · ${p.con?.name || 'open seat'} against · ${new Date(p.starts).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })}${p.doors ? ' · doors open: take your seats' : ''}`, W - 112), 56, y + 40);
-  });
+  if (!next.length) welcome(g, W, H, !!h, !!past?.result);
+  else {
+    const bg = g.createLinearGradient(0, 0, W, H); bg.addColorStop(0, '#16100d'); bg.addColorStop(1, '#2a1a12');
+    g.fillStyle = bg; g.fillRect(0, 0, W, H);
+    g.fillStyle = '#b8923a'; g.fillRect(56, 104, W - 112, 3);
+    g.fillStyle = '#ffffff'; g.font = '700 46px Georgia, serif'; g.fillText('THE DEBATING CHAMBER', 56, 82);
+    g.textAlign = 'right'; g.fillStyle = 'rgba(255,255,255,0.65)'; g.font = '500 24px system-ui, sans-serif'; g.fillText('BOOK AT THE PORTER\'S DESK', W - 56, 80); g.textAlign = 'left';
+    g.fillStyle = '#e0b23c'; g.font = '700 24px system-ui, sans-serif'; g.fillText('COMING UP', 56, 160);
+    next.forEach((p, k) => {
+      const y = 214 + k * 120;
+      g.fillStyle = '#ffffff'; g.font = 'italic 600 36px Georgia, serif'; g.fillText(fit(`«${p.motion}»`, W - 112), 56, y);
+      g.fillStyle = 'rgba(255,255,255,0.75)'; g.font = '500 26px system-ui, sans-serif';
+      g.fillText(fit(`${p.pro?.name || 'open seat'} for · ${p.con?.name || 'open seat'} against · ${new Date(p.starts).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })}${p.doors ? ' · doors open: take your seats' : ''}`, W - 112), 56, y + 40);
+    });
+  }
   if (past?.result) {
     g.fillStyle = 'rgba(255,255,255,0.55)'; g.font = '500 24px system-ui, sans-serif';
-    g.fillText(fit(`Last: «${past.motion}» — ${past.result.winner === 'tie' ? 'a tie' : `${past[past.result.winner]?.name || ''} won`}${past.result.conceded ? ` (${past[past.result.conceded]?.name || 'the other side'} conceded)` : `, ${past.result.pro}–${past.result.con}`}`, W - 112), 56, H - 40);
+    g.fillText(fit(`Last: «${past.motion}» — ${past.result.winner === 'tie' ? 'a tie' : `${past[past.result.winner]?.name || ''} won`}${past.result.conceded ? ` (${past[past.result.conceded]?.name || 'the other side'} conceded)` : `, ${past.result.pro}–${past.result.con}`}`, W - 112), 56, H - (next.length ? 40 : 76));
   }
   x.tex.needsUpdate = true;
 }

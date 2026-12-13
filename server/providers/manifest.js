@@ -181,6 +181,8 @@ export const BUILTIN_MANIFESTS = Object.freeze([
         hint: 'A Hermes bound to its own machine takes a session token; one listening beyond it asks for its username and password.' }),
       f('token', 'Session token', 'secret', { requiredIf: { auth: 'token' }, showIf: { auth: 'token' },
         hint: 'Hermes makes a new one every time it starts, unless it is started with a token of your own: HERMES_DASHBOARD_SESSION_TOKEN=<token> hermes serve. Enter the same token here.' }),
+      f('loginUrl', 'Trusted login address (optional)', 'url', { showIf: { auth: 'password' },
+        hint: 'Leave blank to sign in at the Hermes address above. If Hermes uses a different public login host, enter that backend’s base URL here after verifying it. Passwords are sent only to this explicitly trusted origin; include any proxy path prefix.' }),
       f('username', 'Username', 'text', { requiredIf: { auth: 'password' }, showIf: { auth: 'password' } }),
       f('password', 'Password', 'secret', { requiredIf: { auth: 'password' }, unlessSet: 'tokens', handoff: true, showIf: { auth: 'password' },
         hint: 'Hermes\' own sign-in (HERMES_DASHBOARD_BASIC_AUTH_USERNAME and _PASSWORD). It is used once, to sign in; My Virtual World then keeps the sign-in Hermes issues and forgets the password.' }),

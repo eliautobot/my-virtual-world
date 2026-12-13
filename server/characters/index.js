@@ -14,10 +14,11 @@ import { decodeKit, KIT_LIMITS } from '../../shared/char-kit.js';
 import { isCustomChar } from '../../shared/appearance.js';
 
 /** The bake's own version, part of a character's name: a better bake (2: the trunk keeps its own posture; 3: its face
- *  tagged for its motion — tools/chars/face-tags.mjs; 4: its light — ambient occlusion, each material's finish — 2026-11-19)
+ *  tagged for its motion — tools/chars/face-tags.mjs; 4: its light — ambient occlusion, each material's finish — 2026-11-19;
+ *  5: shared crowd detail and a separate close-up mesh)
  *  makes the same kit a new character, baked again the next time it is saved — never the old files changed under a
  *  browser that keeps them for good. */
-const BAKE = 'bake:4';
+const BAKE = 'bake:5';
 export class CharacterError extends Error { constructor(status, code, msg) { super(msg); this.status = status; this.code = code; } }
 
 export class BuiltCharacters {

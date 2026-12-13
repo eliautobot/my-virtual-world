@@ -292,6 +292,7 @@ export class Moments {
       { value: 'mention', description: `Mentions it to ${owner} once` },
       { value: 'ask', description: `Asks ${owner} whether they can go and deal with it` }] });
     const when = (() => { try { return S.when(); } catch { return null; } })(), place = look.data?.where?.short || null;
+    const expression = sim.faces?.ask(c.i, questions, m.kind === 'owner_said', look.data?.around);
     const res = await this.freeWill.decideNow(rec.id, { input, questions }, { type: 'moment', when, place, options: opts.map(o => ({ id: o.id, kind: o.kind, label: o.label })), timeoutMs: 4000,
       summary: answers => {
         const d = answers.find(x => x.name === 'do' && x.type === 'choice'), sp = answers.find(x => x.name === 'speak' && x.type === 'choice');
@@ -301,6 +302,11 @@ export class Moments {
       } });
     this.stats.asked++;
     if (!res) { if (JOINING.has(m.kind)) this.unanswered(rec, c, m); return; }
+    if (expression) {
+      const current = this.companionOf(rec);
+      if (this.enabled() && current?.i === c.i && current.outing === c.outing && current.owner === c.owner)
+        sim.faces.apply(expression, res.answers);
+    }
     const ans = n => res.answers.find(x => x && x.name === n && x.type === 'choice');
     const p = (a, v) => (a?.probabilities || []).find(x => x.value === v)?.probability ?? (a?.choice === v ? a.confidence ?? 1 : 0);
     const d = ans('do'), sp = ans('speak'), ow = ans('own');

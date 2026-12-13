@@ -1,4 +1,6 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+import { levelKey, validFloor } from '../../shared/roof-access.js';
+import { ROOF } from '../../shared/constants.js';
 // Agent brain: needs, daily schedules, work, meals, leisure, sleep, meetings and chats.
 // Every decision produces one motion plan (travel + activity) that starts where the previous plan ends.
 import { RNG, hashStr } from '../../shared/rng.js';
@@ -12,6 +14,7 @@ import { blockRect, blockAt, cornerPoint, SIDE_CORNERS } from '../../shared/city
 import { stationInside, stationY } from '../../shared/stations.js';
 import { cellCenter } from '../../shared/navgrid.js';
 import { Plan, truncatePlan, safeCutTime, evalPlan, continuePlan } from './plan.js';
+import { scenicStop, canMeet } from './nature-stops.js';
 import { SUBWAY_SPEED } from './nav.js';
 import { pickOrder, courses as serveCourses, homeMeal as homeDish, onStove, deskLunch, picnic as picnicFood, guessCuisine, menuIds, FOOD_BY_ID } from '../../shared/food.js';
 import { NIGHTLIFE_OPEN, DRINKS, roleAt, ROLE_TITLE, ROLE_USE } from '../../shared/nightlife.js';
@@ -267,7 +270,7 @@ export class Brain {
   /** An event there is over (a debate ended: docs/features/debate.md): whoever is at, or bound for, a slot of one of its
    *  uses on floor f of building b goes elsewhere — its order for it ends — and decides again. */
   eventOver(b, f, uses) {
-    const B = this.W.buildings[b], L = B && !B.gone ? this.W.levels[B.lv[f]] : null; if (!L) return 0;
+    const B = this.W.buildings[b], L = B && !B.gone ? (f === ROOF ? levelKey(B, f) : this.W.levels[B.lv[f]]) : null; if (!L) return 0;
     const now = this.sim.now(), done = new Set(), want = new Set(uses);
     for (const it of L.items || []) {
       const e = this.index.entry(b, f, it.id); if (!e) continue;
@@ -290,7 +293,7 @@ export class Brain {
     const nd = ctx === CTX_OUT ? this.decorTook(x, z, PLAYER_NEAR, this.wm(PLAYER_HOLD)) : 0;
     if (ctx === CTX_OUT) { const park = this.parkAt(x, z); if (park) ctx = ctxOf(park.idx, 0); }   // (a park's bench, from its open ground)
     if (!(ctx >= 0)) return nd;
-    const b = ctxB(ctx), f = ctxF(ctx), B = this.W.buildings[b], L = B && !B.gone ? this.W.levels[B.lv[f]] : null;
+    const b = ctxB(ctx), f = ctxF(ctx), B = this.W.buildings[b], L = B && !B.gone ? (f === ROOF ? levelKey(B, f) : this.W.levels[B.lv[f]]) : null;
     if (!L) return nd;
     const now = this.sim.now(), soon = now + this.wm(PLAYER_HOLD);
     let n = nd;
@@ -401,6 +404,7 @@ export class Brain {
   }
   placeName(b, f) {
     const B = this.W.buildings[b]; if (!B) return '';
+    if (f === ROOF) return B.name + ' roof';
     const L = this.W.levels[B.lv[f]];
     if (L && NIGHTLIFE_OPEN[L.venue] && L.name && !L.named) return `${B.name} ${L.name}`;   // (a night out with its theme's name: whose it is)
     if (L && L.venue && L.venue !== 'lounge' && L.name) return L.name;
@@ -458,13 +462,15 @@ export class Brain {
   topt(a, o = {}, t = 0) {
     let prop = o.prop || 0;
     if (!prop && a.carry && a.carryUntil > t) prop = a.carry;
-    return { speed: o.speed || a.p.speed, anim: o.anim ?? A.walk, use: o.use ?? U.walk, off: a.p.off, rng: a.rnd, prop, stop: a.i, i: a.i, noSubway: !!o.noSubway };
+    return { speed: o.speed || a.p.speed, anim: o.anim ?? A.walk, use: o.use ?? U.walk, off: a.p.off, rng: a.rnd, prop, stop: a.i, i: a.i, noSubway: !!o.noSubway,
+      preferredTaxi: a.order && !a.order.reached && a.order.until>t ? a.order.taxi : null };
   }
 
   // ------------------------------------------------------------------ furniture use primitives
   freeSlots(b, f, uses, who, win = null) {
-    const B = this.W.buildings[b]; if (!B || B.gone || f < 0 || f >= B.floors) return [];
-    const list = this.index.findUsesCached(B.lv[f], uses), out = [];
+    const B = this.W.buildings[b]; if (!validFloor(B, f)) return [];
+    const list = f === ROOF ? this.index.findUses(levelKey(B, f), typeof uses === 'string' ? uses : new Set(uses))
+      : this.index.findUsesCached(B.lv[f], uses), out = [];
     for (const e of list) if (!this.taken(b, f, e[0], e[1], who, win)) out.push(e);
     return out;
   }
@@ -488,7 +494,7 @@ export class Brain {
     if (!o.noReserve && !this.reserve(a, b, f, id, k, o.win || [P.t, Infinity])) return null;
     const s = e.slots[k], ctx = ctxOf(b, f), y = floorAt(this.W.buildings[b], f);
     // Normally the approach point; nav.approach moves it when no entrance reaches it or a wall separates it from the slot.
-    const ap = this.nav.approach(B.lv[f], s);
+    const ap = this.nav.approach(levelKey(B, f), s);
     const tw = toWorld(B, ap.x, ap.z);                              // where the route ends
     const aw = ap.via ? toWorld(B, ap.via.x, ap.via.z) : tw;        // where the resident stands to use the slot
     const sw = toWorld(B, s.lx, s.lz), yaw = s.yaw + bRot(B);
@@ -961,7 +967,7 @@ export class Brain {
     if (this.sleepTime(a, h) || this.onShift(a, P, h, this.day(t))) return false;
     if (r.slot) {
       const B = this.W.buildings[r.b];
-      if (!B || B.gone || r.f >= B.floors) return false;
+      if (!validFloor(B, r.f)) return false;
       const venue = this.W.levels[B.lv[r.f]]?.venue;
       return !venue || isOpen(venue, h);
     }
@@ -1558,8 +1564,8 @@ export class Brain {
   }
   stroll(a, P, b, f, o = {}) {
     const B = this.W.buildings[b];
-    if (!B || B.gone || f < 0 || f >= B.floors || !this.mayGo(a, b, f, P.t)) return false;
-    const lv = B.lv[f], g = this.nav.grid(lv), R = this.nav.reach(lv);
+    if (!validFloor(B, f) || !this.mayGo(a, b, f, P.t)) return false;
+    const lv = levelKey(B, f), g = this.nav.grid(lv), R = this.nav.reach(lv);
     if (!R.cells.length) return false;
     const ctx = ctxOf(b, f);
     const holdStart0 = [];
@@ -1572,7 +1578,7 @@ export class Brain {
       const phone = a.p.tr.phone && a.rng.chance(0.3);
       P.hold(this.wm(a.rng.float(1.5, 5)), phone ? A.phone : A.idle, phone ? U.phone : U.wander, phone ? PROP.phone : 0);
     }
-    this.act(a, 'wander', 'wander', P, { ctx, b, f, place: B.name, holdStart: holdStart0[0], holdEnd: P.t, arrive: holdStart0[0], ...(o.label ? { label: o.label, icon: o.icon } : {}) });
+    this.act(a, 'wander', 'wander', P, { ctx, b, f, place: f === ROOF ? this.placeName(b, f) : B.name, holdStart: holdStart0[0], holdEnd: P.t, arrive: holdStart0[0], ...(o.label ? { label: o.label, icon: o.icon } : {}) });
     this.join(a, this.regionKey(ctx, 0, 0));
     return true;
   }
@@ -1748,8 +1754,9 @@ export class Brain {
     if (W) {   // beyond the city: somewhere along the roads nearby
       const n = W.nearestNode(x + a.rng.float(-120, 120), z + a.rng.float(-120, 120), 250);
       if (n >= 0) {
-        this.router.travel(P, { ctx: CTX_OUT, x: W.X[n], z: W.Z[n] }, this.topt(a, { use: U.wander }, P.t));
-        return this.lookAround(a, P, this.wm(a.rng.float(2, 6)), a.p.tr.phone && a.rng.chance(0.4) ? 'phone' : 'wander');
+        const { node, yaw } = scenicStop(this.nav._walk.island, W, n);
+        this.router.travel(P, { ctx: CTX_OUT, x: W.X[node], z: W.Z[node] }, this.topt(a, { use: U.wander }, P.t));
+        return this.lookAround(a, P, this.wm(a.rng.float(2, 6)), a.p.tr.phone && a.rng.chance(0.4) ? 'phone' : 'wander', yaw);
       }
     }
     if (g.empty) {   // no city: anywhere along the footpaths, or out of town without them
@@ -1791,10 +1798,10 @@ export class Brain {
     a.away = true;
     return true;
   }
-  lookAround(a, P, dur, use = 'idle') {
+  lookAround(a, P, dur, use = 'idle', yaw = P.yaw) {
     const hs = P.t;
     const phone = use === 'phone';
-    P.hold(dur, phone ? A.phone : A.idle, U[use] ?? U.idle, phone ? PROP.phone : 0);
+    P.hold(dur, phone ? A.phone : A.idle, U[use] ?? U.idle, phone ? PROP.phone : 0, phone ? P.yaw : yaw);
     this.act(a, 'idle', use, P, { ctx: P.ctx, place: P.ctx >= 0 ? this.placeName(ctxB(P.ctx), ctxF(P.ctx)) : this.nav.addressAt(P.x, P.z), holdStart: hs, holdEnd: P.t, arrive: hs });
     if (P.ctx !== CTX_UNDER) this.join(a, this.regionKey(P.ctx, P.x, P.z));
     return true;
@@ -1832,7 +1839,7 @@ export class Brain {
       mx = e.x + (mx / L) * 1.05; mz = e.z + (mz / L) * 1.05;
       let dest;
       if (P.ctx >= 0) {
-        const B = this.W.buildings[ctxB(P.ctx)], lv = B.lv[ctxF(P.ctx)];
+        const B = this.W.buildings[ctxB(P.ctx)], lv = levelKey(B, ctxF(P.ctx));
         const l = { x: (mx - B.x), z: (mz - B.z) };
         const r = bRot(B), c = Math.cos(r), s = Math.sin(r);
         const lx = l.x * c - l.z * s, lz = l.x * s + l.z * c;
@@ -1847,7 +1854,7 @@ export class Brain {
       } else {
         // beyond the city (WP4.5): both out on the island, meeting on dry ground (the walk over keeps to the footpaths)
         const nav = this.nav;
-        if (!nav.beyond(P.x, P.z) || !nav.beyond(e.x, e.z) || !nav.beyond(mx, mz) || !nav.walk() || nav._walk.island.waterAt(mx, mz)) continue;
+        if (!nav.beyond(P.x, P.z) || !nav.beyond(e.x, e.z) || !nav.beyond(mx, mz) || !nav.walk() || !canMeet(nav._walk.island, mx, mz)) continue;
         dest = { ctx: CTX_OUT, x: mx, z: mz };
       }
       // commit: partner waits, we walk over, both talk
@@ -1943,7 +1950,7 @@ export class Brain {
         return econ && !econ.canSpend(a, k, true) ? 'no_money' : null;
       }
       // a floor by its name ("the IT floor": its owner named it — server/agent-world.js places): it is there
-      case 'floor': { const B = venue ? this.W.buildings[venue.b] : null; return B && !B.gone && venue.f >= 0 && venue.f < B.floors ? null : 'nowhere'; }
+      case 'floor': { const B = venue ? this.W.buildings[venue.b] : null; return validFloor(B, venue?.f) ? null : 'nowhere'; }
       case 'debate': return (venue ? this.debateLeft(venue.b) > 0 : (this.index.venues.debate || []).some(v => this.debateLeft(v.b) > 0)) ? null : 'not_now';
       case 'park': case 'cafe': case 'gym': case 'shop': case 'restaurant': case 'arcade': case 'lounge_bar': case 'club': case 'gallery': {
         if (econ && !econ.canSpend(a, kind, kind === 'restaurant')) return 'no_money';
@@ -1984,7 +1991,7 @@ export class Brain {
       // group, its meet-up, what it is out to do, who gave it (server/companions/)
       if (o.lead) a.p.order.lead = o.lead.kind === 'player' ? { kind: 'player', id: o.lead.id } : { kind: 'person', id: this.sim.people[o.lead.i]?.id ?? null };
       if (o.spot) a.p.order.spot = { x: o.spot.x, z: o.spot.z, ctx: o.spot.ctx, place: o.spot.place || '' };
-      for (const k of ['slot', 'group', 'goal', 'by', 'byName', 'via', 'piece', 'use', 'decor', 'whole']) if (o[k] !== undefined && o[k] !== null) a.p.order[k] = o[k];
+      for (const k of ['slot', 'group', 'goal', 'by', 'byName', 'via', 'piece', 'use', 'decor', 'whole', 'taxi']) if (o[k] !== undefined && o[k] !== null) a.p.order[k] = o[k];
     } else delete a.p.order;
     this.sim.savePerson?.(a.i);
   }
@@ -2000,7 +2007,7 @@ export class Brain {
       else { const j = this.sim.people.findIndex(p => p && p.id === s.lead.id); if (j < 0) { a.order = null; delete a.p.order; a.orderEnded = { kind: s.kind, who: null, why: 'leader_gone', at: this.sim.now() }; return; } a.order.lead = { kind: 'person', i: j }; }
     }
     if (s.spot) a.order.spot = { ...s.spot };
-    for (const k of ['slot', 'group', 'goal', 'by', 'byName', 'via', 'piece', 'use', 'decor', 'whole']) if (s[k] !== undefined) a.order[k] = s[k];
+    for (const k of ['slot', 'group', 'goal', 'by', 'byName', 'via', 'piece', 'use', 'decor', 'whole', 'taxi']) if (s[k] !== undefined) a.order[k] = s[k];
   }
   /** One round of the order (true: it is doing it). */
   doOrder(a, P, h, day) {
@@ -2070,7 +2077,7 @@ export class Brain {
     return !!this.useAt(a, P, v.b, v.f, [o.use], dur, { kind: lv?.venue || 'visit', pick: list => list.find(x => x[0] === o.piece) || null });
   }
   /** Gives the order now: { kind, venue, who, minutes }. Returns { ok, why }; when it can't start, nothing is cut. */
-  order(a, { kind, venue = null, who = null, minutes = 60, maxMinutes = 8 * 60, searchMinutes = MEET_SEARCH_MIN, lead = null, spot = null, slot = 0, group = null, goal = null, by = null, byName = null, via = null, piece = null, use = null, decor = null, whole = false }) {
+  order(a, { kind, taxi = null, venue = null, who = null, minutes = 60, maxMinutes = 8 * 60, searchMinutes = MEET_SEARCH_MIN, lead = null, spot = null, slot = 0, group = null, goal = null, by = null, byName = null, via = null, piece = null, use = null, decor = null, whole = false }) {
     const now = this.sim.now(), e = evalPlan(a.plan, now);
     // Home Base (shared/home-base.js): kept in a building, nowhere outside it — whoever asks (its own AI, its owner's
     // buttons or chat); only its owner in person takes it along ("follow me": server/companions/)
@@ -2087,6 +2094,7 @@ export class Brain {
     // a companion's (server/companions/): with whom, where, its place in the group, who gave it
     if (COMPANION_KINDS.has(kind)) Object.assign(a.order, { lead: lead || null, spot: spot || null, slot: slot | 0, group: group || null, goal: goal || null, reached: 0 });
     if (by !== null) Object.assign(a.order, { by, ...(byName ? { byName } : {}) });
+    if (taxi === 'cybercab' || taxi === 'robovan') a.order.taxi = taxi;
     if (via) a.order.via = via;   // (who gave it: a person's button, chat, brain — or 'agent': the agents' own choice)
     if (group && !COMPANION_KINDS.has(kind)) a.order.group = group;   // (going somewhere with others: server/companions/ together)
     if (kind !== 'follow') a.ride = null;   // (sent somewhere else: out of the car first — server/companions/ lets it out)
@@ -2125,7 +2133,7 @@ export class Brain {
     if (ctx >= 0) {
       const B = this.W.buildings[ctxB(ctx)];
       if (!B || B.gone) return false;
-      const lv = B.lv[ctxF(ctx)], g = this.nav.grid(lv), R = this.nav.reach(lv), L = toLocal(B, nx, nz);
+      const lv = levelKey(B, ctxF(ctx)), g = this.nav.grid(lv), R = this.nav.reach(lv), L = toLocal(B, nx, nz);
       let best = null, bd = Infinity;
       for (const c of R.cells) { const q = cellCenter(g, c), d = (q.x - L.x) ** 2 + (q.z - L.z) ** 2; if (d < bd) { bd = d; best = q; } }
       if (!best) return false;
@@ -2145,7 +2153,9 @@ export class Brain {
    *  sofa, a table, a desk, a game, the coffee machine; never inside someone else's flat — else a walk round it. */
   floorVisit(a, P, v) {
     const B = v ? this.W.buildings[v.b] : null;
-    if (!B || B.gone || !(v.f >= 0 && v.f < B.floors)) return false;
+    if (!validFloor(B, v?.f)) return false;
+    if (v.f === ROOF) return !!this.useAt(a, P, v.b, ROOF, 'relax', [12, 30],
+      { kind: 'visit', place: this.placeName(v.b, ROOF) }) || this.stroll(a, P, v.b, ROOF);
     const lv = B.lv[v.f], home = a.p.home, own = home && home.b === v.b && home.f === v.f ? home.u : -1, shut = new Set();
     (this.W.levels[lv]?.units || []).forEach((U, u) => { if (U && u !== own) for (const id of this.index.unitItems(lv, u)) shut.add(id); });
     const r = this.useAt(a, P, v.b, v.f, ['relax', 'eat', 'browse', 'play', 'pingpong', 'work', 'coffee', 'water', 'music'], [12, 30], { kind: 'visit', place: this.placeName(v.b, v.f), pick: list => { const ok = list.filter(e => !shut.has(e[0])); return ok.length ? this.pickNear(a, ok, P.x, P.z, B) : null; } });

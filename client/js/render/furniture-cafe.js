@@ -11,6 +11,7 @@
 //   shared               the pastry case, the chalkboard menu, the condiment bar
 // Item-local frame as render/furniture.js: +z the front, y up; the sizes match shared/catalog.js. Light: col(hex, 0, 1) a
 // soft glow, 2 a lamp at night, 4 a flicker (the hearth's fire).
+import { cafePalm } from './potted-palms.js';
 const TAU = Math.PI * 2, P = Math.PI, H = Math.PI / 2;
 const C = { zinc: '#9aa1a6', chrome: '#d7dbe0', brass: '#b8924a', black: '#1b1c1f', walnut: '#5b3a26', oak: '#c9a878', marble: '#ece8e1',
   steel: '#3e4246', copper: '#b8734a', rattan: '#c49a62', cream: '#f2ebde', leaf: '#3f7a3a', leaf2: '#5c9a4a', glow: '#ffd9a0' };
@@ -23,6 +24,26 @@ function espresso(f, x, y, z, tone = C.chrome) {
   for (const s of [-0.16, 0.16]) { f.col(C.chrome); f.cyl(x + s, z + 0.2, 0.035, y + 0.2, y + 0.26, 8); f.col(C.black); f.rod([x + s, y + 0.22, z + 0.23], [x + s, y + 0.2, z + 0.33], 0.012, 5); }
   f.col(C.chrome); f.rod([x + 0.33, y + 0.3, z + 0.18], [x + 0.36, y + 0.12, z + 0.26], 0.008, 5);
   for (let k = 0; k < 4; k++) { f.col(C.cream); f.cyl(x - 0.27 + k * 0.18, z - 0.05, 0.035, y + 0.37, y + 0.42, 8); }
+  if (f.using('staff')) {
+    f.motion('brewIndicator', [x, y + 0.3, z + 0.18], () => {
+      f.col('#74ebbd', 0, 1).box(x - 0.098, y + 0.28, z + 0.181, x + 0.098, y + 0.296, z + 0.186);
+    }, (m, { t }) => m.makeScale(0.74 + 0.23 * Math.sin(3 * t), 1, 1), 'staff');
+  }
+  if (f.using('order')) {
+    // Keep the cup under the spout during the pour, then slide it to the pickup edge.
+    const a = x + 0.16, b = z + 0.253;
+    f.motion('espresso', [a, y + 0.2, b], () => {
+      f.col('#8b4828').cyl(a, b, 0.007, y + 0.072, y + 0.2, 6);
+    }, (m, { t, w }) => t < 1.32 && m.makeScale(1, w, 1), 'order');
+    f.motion('pickup', [a, y, b], () => {
+      cup(f, a, y, b);
+      f.col('#b66f3a').cyl(a, b, 0.037, y + 0.08, y + 0.082, 8);
+      f.col(C.cream).box(a + 0.04, y + 0.026, b - 0.009, a + 0.062, y + 0.061, b + 0.009);
+    }, (m, { t }) => {
+      const d = Math.max(0, Math.min(1, (t - 1.35) / 0.91));
+      m.makeTranslation((-0.238 - a) * d * d, 0, (0.34 - b) * d);
+    }, 'order');
+  }
 }
 function grinder(f, x, y, z, tone = C.black) {
   f.col(tone); f.box(x - 0.08, y, z - 0.1, x + 0.08, y + 0.3, z + 0.08);
@@ -87,10 +108,6 @@ function vase(f, x, y, z) { f.glass('#dbe9ee'); f.cyl(x, z, 0.03, y, y + 0.12, 8
 // ---------------------------------------------------------------- greenery
 function plant(f, x, y, z, s = 1, tone = C.leaf) {
   for (let k = 0; k < 7; k++) { const a = k / 7 * TAU, r = 0.12 * s; f.col(k % 2 ? tone : C.leaf2); f.sph(x + Math.cos(a) * r, y + 0.12 * s + (k % 3) * 0.05 * s, z + Math.sin(a) * r, 0.13 * s, 0.09 * s, 0.13 * s, 7, 5); }
-}
-function palm(f, x, z, y0, h) {
-  f.col('#7a5a3a'); f.cyl(x, z, 0.05, y0, y0 + h, 7, 0.035);
-  for (let k = 0; k < 8; k++) { const a = k / 8 * TAU; f.col(k % 2 ? C.leaf : C.leaf2); f.rod([x, y0 + h, z], [x + Math.cos(a) * 0.55, y0 + h - 0.25, z + Math.sin(a) * 0.55], 0.06, 4); }
 }
 
 export function addCafeFurniture(D) {
@@ -194,7 +211,7 @@ export function addCafeFurniture(D) {
     f.glass('#9fc8d8'); f.cyl(0, 0, 0.34, 1.04, 1.06, 18); f.col('#d8d2c4'); f.cyl(0, 0, 0.05, 1.06, 1.45, 8); f.sph(0, 1.5, 0, 0.08, 0.08, 0.08, 8, 6);
     f.glass('#cfe8f0'); for (let k = 0; k < 8; k++) { const a = k / 8 * TAU; f.rod([Math.cos(a) * 0.38, 1.04, Math.sin(a) * 0.38], [Math.cos(a) * 0.58, 0.4, Math.sin(a) * 0.58], 0.012, 4); }
   };
-  D.cafe_palm = f => { f.tint('#d9c7a8'); f.cyl(0, 0, 0.36, 0, 0.55, 14, 0.42); f.col('#4a3524'); f.cyl(0, 0, 0.38, 0.5, 0.53, 14); palm(f, 0, 0, 0.5, 1.4); palm(f, 0.12, 0.08, 0.5, 1.0); };
+  D.cafe_palm = cafePalm;
   D.gilt_mirror = f => {
     f.col(C.brass); f.box(-0.6, 0.6, -0.05, 0.6, 2.25, 0.0); f.lathe(0, 0.0, [[0, 2.25], [0.6, 2.25], [0.0, 2.45]], 3);
     f.glass('#d6e2ea'); f.box(-0.52, 0.68, 0.0, 0.52, 2.18, 0.012);
@@ -386,6 +403,53 @@ export function addCafeFurniture(D) {
 
   // ---------------------------------------------------------------- Order Up's kitchen stations (phase 2): stainless,
   // each with what it holds out on it; +z the cook's side (the pass: +z the dining room's, the cook behind it at -z)
+  // Station responses for a chef at a world slot, not an Order Up Rush. No
+  // ambient emitters here: kitchen-fx owns the espresso and milk steam.
+  const reach = u => 0.5 - 0.5 * Math.cos(u * TAU);
+  const drawTime = t => Math.min(1, Math.max(0, (t % 3.8 - 0.14) / 1.65));
+  const valve = t => {
+    const phase = drawTime(t);
+    return Math.min(1, 4.5 * phase, 4.5 * (1 - phase));
+  };
+  // Stream attached to the nozzle, with a rising surface inside the vessel.
+  // Use an open cup so the level is visible from a high camera angle.
+  const dispense = (f, x, z, nozzle, tray, height, drink, cupColour, froth) => {
+    const r = Math.min(0.041, height * 0.52), rim = tray + height;
+    if (cupColour) f.col(cupColour); else f.glass('#e3f0f5');
+    f.lathe(x, z, [[0, tray], [r * 0.84, tray], [r, rim], [r - 0.004, rim], [r * 0.73, tray + 0.003]], 12);
+    f.motion('pour', [x, nozzle, z], () => {
+      f.col(drink).lathe(x, z, [[0.009, tray], [0.006, nozzle]], 6);
+    }, (m, { t, w }) => {
+      const v = valve(t) * w;
+      if (v < 0.03) return false;
+      const radius = v * (0.93 + 0.07 * Math.sin(24 * t));
+      m.makeScale(radius, 1 - (height * 0.8 * drawTime(t) * w) / (nozzle - tray), radius);
+    });
+    f.motion('fill', [x, tray, z], () => {
+      const top = tray + height * 0.83;
+      f.col(drink).lathe(x, z, [[r * 0.74, tray], [r * 0.86, top], [0, top]], 12);
+      if (froth) f.col(froth).lathe(x, z, [[r * 0.86, top], [r * 0.86, top + 0.005], [0, top + 0.006]], 12);
+    }, (m, { t, w }) => {
+      const amount = drawTime(t) * w;
+      if (amount < 0.01) return false;
+      const r = 0.86 + 0.14 * amount;
+      m.makeScale(r, amount, r);
+    });
+  };
+  // Bubble groups kept to one vertex range, not a draw per bubble.
+  const bubble = (f, x, y, z, colour, radius) => {
+    f.motion('bubbles', [x, y, z], () => {
+      f.col(colour);
+      for (let i = 0; i < 12; i++) {
+        const a = i * 2.39, r = radius * Math.sqrt((i + 1) / 12);
+        f.sph(x + r * Math.sin(a), y + 0.003 * (i % 4), z + r * Math.cos(a), 0.008, 0.007, 0.008, 5, 3);
+      }
+    }, (m, { t, w }) => {
+      if (w < 0.05) return false;
+      m.makeRotationY(t * 2.6);
+      m.elements[5] = w * (1.12 + 0.82 * Math.sin(19 * t));
+    });
+  };
   const base = (f, w, d, h = 0.88) => {   // a stainless counter: kick, doors, top
     f.col('#2a2c30'); f.box(-w + 0.03, 0, -d + 0.03, w - 0.03, 0.08, d - 0.02);
     f.col('#b9bfc4'); f.box(-w, 0.08, -d, w, h, d);
@@ -416,11 +480,23 @@ export function addCafeFurniture(D) {
   D.ou_prep = f => {   // the prep counter: a chopping board, a knife, the day's vegetables and bread
     const y = base(f, 0.6, 0.34);
     f.col(C.oak); f.box(-0.4, y, -0.2, 0.25, y + 0.03, 0.22);
-    f.col(C.chrome); f.box(-0.05, y + 0.03, 0.02, 0.2, y + 0.035, 0.06); f.col(C.black); f.box(0.2, y + 0.03, 0.025, 0.32, y + 0.05, 0.055);
+    f.motion('chop', [-0.05, y + 0.03, 0.02], () => {
+      f.col(C.chrome); f.box(-0.05, y + 0.03, 0.02, 0.2, y + 0.035, 0.06); f.col(C.black); f.box(0.2, y + 0.03, 0.025, 0.32, y + 0.05, 0.055);
+    }, (m, { u, w }) => {
+      const lift = reach(3 * u);
+      m.makeRotationX(-H * w).setPosition(-0.08 * w, 0.088 * w * lift, 0.108 * w);
+    });
     f.col('#e24a5a'); f.sph(-0.28, y + 0.07, -0.05, 0.05, 0.045, 0.05, 8, 6); f.sph(-0.18, y + 0.06, 0.08, 0.04, 0.035, 0.04, 8, 6);
     f.col('#7ab648'); f.sph(-0.3, y + 0.09, 0.1, 0.08, 0.07, 0.08, 8, 6); f.col('#f2f2ea'); for (let k = 0; k < 4; k++) f.cyl(-0.05 + k * 0.035, -0.08, 0.025, y + 0.03, y + 0.04, 8);
     f.col('#c98b4a'); f.sph(0.45, y + 0.07, -0.12, 0.08, 0.06, 0.18, 10, 6);
     f.col('#e8e6df'); f.cyl(0.45, 0.15, 0.12, y, y + 0.08, 12, 0.09);
+    if (f.useSlot) f.motion('slices', [-0.078, y + 0.03, 0.14], () => {
+      f.col('#ed8228');
+      for (let i = 0; i < 5; i++) f.cyl(-0.08 + i * 0.037, 0.133 + 0.012 * (i % 2), 0.018, y + 0.03, y + 0.044, 7);
+    }, (m, { u, w }) => {
+      if (w < 0.8) return false;
+      m.makeTranslation(0, 0.011 * Math.max(0, Math.sin(3 * u * TAU)), 0.018 * reach(3 * u));
+    });
   };
   D.ou_grinder = f => {   // two commercial grinders: glass hoppers of beans, the dosing chute, the portafilter fork; the knock box
     const y = base(f, 0.4, 0.34);
@@ -469,6 +545,7 @@ export function addCafeFurniture(D) {
     f.col(C.chrome); f.sph(x0 - 0.01, y + 0.33, 0.04, 0.02, 0.02, 0.02, 8, 5); f.rod([x0 - 0.01, y + 0.33, 0.04], [x0 - 0.07, y + 0.3, 0.12], 0.009, 6); f.rod([x0 - 0.07, y + 0.3, 0.12], [x0 - 0.08, y + 0.08, 0.16], 0.008, 6);
     f.rod([x1 + 0.005, y + 0.32, 0.04], [x1 + 0.04, y + 0.3, 0.1], 0.01, 6); f.rod([x1 + 0.04, y + 0.3, 0.1], [x1 + 0.04, y + 0.2, 0.1], 0.01, 6);
     f.col(C.black); f.cyl(0.52, 0.12, 0.03, y, y + 0.07, 10); f.col(C.chrome); f.cyl(0.52, 0.12, 0.045, y + 0.07, y + 0.1, 12);   // (the tamper)
+    if (f.useSlot) dispense(f, -0.2, 0.154, y + 0.16, y + 0.036, 0.076, '#783413', C.cream, '#e3ae68');
   };
   D.ou_steamer = f => {   // the milk station: a polished steam boiler with its gauge, two long steam wands over a drip tray, steel pitchers, the milk
     const y = base(f, 0.4, 0.34), bx = -0.13, bz = -0.13, r = 0.15;
@@ -477,7 +554,9 @@ export function addCafeFurniture(D) {
     f.col('#aeb4ba'); for (const yy of [0.12, 0.34]) f.cyl(bx, bz, r + 0.005, y + yy, y + yy + 0.015, 24);   // (its bands)
     f.col(C.chrome); f.cyl(bx, bz, 0.02, y + 0.48, y + 0.53, 8); f.col(C.black); f.sph(bx, y + 0.545, bz, 0.025, 0.02, 0.025, 8, 5);   // (the relief valve)
     f.col(C.chrome); f.sph(bx, y + 0.27, bz + r, 0.055, 0.055, 0.012, 18, 6); f.col('#fbfaf6'); f.sph(bx, y + 0.27, bz + r + 0.008, 0.045, 0.045, 0.006, 18, 6);   // (the gauge)
-    f.col('#c0392b'); f.box(bx - 0.002, y + 0.27, bz + r + 0.014, bx + 0.03, y + 0.274, bz + r + 0.016);
+    f.motion('pressure', [bx, y + 0.27, bz + r + 0.014], () => {
+      f.col('#c0392b'); f.box(bx - 0.002, y + 0.27, bz + r + 0.014, bx + 0.03, y + 0.274, bz + r + 0.016);
+    }, (m, { t, w }) => m.makeRotationZ(w * (1.23 + 0.21 * Math.sin(6 * t))));
     // two wands, each from a ball joint by a valve knob, down over the tray
     for (const [jx, tx] of [[bx - 0.08, -0.16], [bx + 0.1, 0.06]]) {
       f.col(C.black); f.box(jx - 0.02, y + 0.4, bz + r - 0.02, jx + 0.02, y + 0.44, bz + r + 0.03); f.rod([jx, y + 0.44, bz + r + 0.01], [jx, y + 0.5, bz + r + 0.01], 0.008, 5);
@@ -489,13 +568,31 @@ export function addCafeFurniture(D) {
     // pitchers, a jug of milk
     for (const [x, z] of [[0.28, 0.14], [0.3, -0.04]]) { f.col(C.chrome); f.cyl(x, z, 0.05, y, y + 0.12, 14, 0.042); f.box(x - 0.07, y + 0.05, z - 0.008, x - 0.045, y + 0.1, z + 0.008); }
     f.col('#f6f6f2'); f.cyl(0.22, -0.2, 0.055, y, y + 0.2, 12, 0.04); f.col('#3a7ad9'); f.cyl(0.22, -0.2, 0.035, y + 0.2, y + 0.24, 8); f.box(0.165, y + 0.06, -0.21, 0.168, y + 0.14, -0.19);
+    if (f.useSlot) {
+      f.col(C.chrome).lathe(0.08, 0.17, [[0.054, y + 0.036], [0.045, y + 0.144], [0.041, y + 0.144]], 12);
+      f.box(0.126, y + 0.06, 0.162, 0.147, y + 0.122, 0.178);
+      f.col('#f8e7c5').cyl(0.08, 0.17, 0.043, y + 0.115, y + 0.128, 12);
+      bubble(f, 0.08, y + 0.13, 0.17, '#fff9ed', 0.032);
+    }
   };
   D.ou_oven = f => {   // a two-deck oven on its stand, the decks glowing, a tray of loaves under it
     f.col('#2a2c30'); for (const [x, z] of [[-0.45, -0.32], [0.45, -0.32], [-0.45, 0.3], [0.45, 0.3]]) f.box(x - 0.03, 0, z - 0.03, x + 0.03, 0.5, z + 0.03);
     f.col('#b9bfc4'); f.box(-0.48, 0.18, -0.34, 0.48, 0.2, 0.32);
     for (let k = 0; k < 3; k++) { f.col('#c98b4a'); f.sph(-0.25 + k * 0.25, 0.25, 0.0, 0.06, 0.05, 0.22, 8, 5); }
     f.col('#3e4246'); f.box(-0.5, 0.5, -0.38, 0.5, 1.62, 0.34);
-    for (const y of [0.62, 1.1]) { f.col(C.chrome); f.box(-0.44, y, 0.34, 0.44, y + 0.4, 0.36); f.col('#ff9a3a', 0, 1); f.box(-0.32, y + 0.08, 0.36, 0.32, y + 0.3, 0.365); f.col(C.chrome); f.rod([-0.3, y + 0.36, 0.42], [0.3, y + 0.36, 0.42], 0.012, 5); }
+    if (f.useSlot) {
+      f.col('#34251c').box(-0.425, 0.63, 0.34, 0.425, 1.01, 0.343, 'k');
+      f.col('#ff9430', 0, 1).box(-0.396, 0.94, 0.343, 0.396, 0.985, 0.346, 'k');
+      f.col(C.zinc).box(-0.37, 0.78, 0.343, 0.37, 0.8, 0.363, 'k');
+      for (const x of [-0.22, 0, 0.22]) f.col('#d69043').sph(x, 0.832, 0.348, 0.081, 0.04, 0.018, 8, 4);
+    }
+    for (const y of [0.62, 1.1]) {
+      const deck = () => {
+        f.col(C.chrome); f.box(-0.44, y, 0.34, 0.44, y + 0.4, 0.36); f.col('#ff9a3a', 0, 1); f.box(-0.32, y + 0.08, 0.36, 0.32, y + 0.3, 0.365); f.col(C.chrome); f.rod([-0.3, y + 0.36, 0.42], [0.3, y + 0.36, 0.42], 0.012, 5);
+      };
+      if (y > 1) deck();
+      else f.motion('ovenDoor', [0, y, 0.34], deck, (m, { w, u }) => m.makeRotationX(w * (0.185 + 0.275 * reach(u))));
+    }
     f.col(C.black); for (const x of [-0.36, -0.2]) f.cyl(x, 0.35, 0.03, 1.56, 1.58, 8); f.col('#ff3a2a', 0, 1); f.sph(0.38, 1.57, 0.35, 0.012, 0.012, 0.01, 4, 3);
   };
   D.ou_press = f => {   // the sandwich press: ridged plates, the lid a little open, its light on
@@ -529,13 +626,26 @@ export function addCafeFurniture(D) {
     f.col('#2a2c30'); f.box(ux - 0.08, y, uz + 0.14, ux + 0.08, y + 0.02, uz + 0.28); f.col(C.chrome); for (let x = ux - 0.07; x < ux + 0.07; x += 0.03) f.box(x, y + 0.02, uz + 0.15, x + 0.01, y + 0.025, uz + 0.27);
     // the electric kettle on its base, its handle and spout, the light on
     const kx = 0.2, kz = 0.1;
-    f.col('#1b1c1f'); f.cyl(kx, kz, 0.085, y, y + 0.02, 18); f.col('#e9ecef'); f.cyl(kx, kz, 0.08, y + 0.02, y + 0.2, 18, 0.06); f.col('#1b1c1f'); f.cyl(kx, kz, 0.045, y + 0.2, y + 0.22, 12);
-    f.box(kx + 0.06, y + 0.06, kz - 0.015, kx + 0.1, y + 0.2, kz + 0.015); f.col('#e9ecef'); f.rod([kx - 0.07, y + 0.12, kz], [kx - 0.13, y + 0.17, kz], 0.014, 6);
-    f.col('#3a9ad9', 0, 1); f.sph(kx + 0.08, y + 0.035, kz + 0.02, 0.008, 0.008, 0.006, 4, 3);
+    f.col('#1b1c1f'); f.cyl(kx, kz, 0.085, y, y + 0.02, 18);
+    f.motion('tilt', [kx - 0.13, y + 0.17, kz], () => {
+      f.col('#e9ecef'); f.cyl(kx, kz, 0.08, y + 0.02, y + 0.2, 18, 0.06); f.col('#1b1c1f'); f.cyl(kx, kz, 0.045, y + 0.2, y + 0.22, 12);
+      f.box(kx + 0.06, y + 0.06, kz - 0.015, kx + 0.1, y + 0.2, kz + 0.015); f.col('#e9ecef'); f.rod([kx - 0.07, y + 0.12, kz], [kx - 0.13, y + 0.17, kz], 0.014, 6);
+      f.col('#3a9ad9', 0, 1); f.sph(kx + 0.08, y + 0.035, kz + 0.02, 0.008, 0.008, 0.006, 4, 3);
+    }, (m, { w, t }) => {
+      const tilt = valve(t) * w;
+      m.makeRotationZ(tilt * 0.88).setPosition(-0.046 * tilt, 0.071 * tilt, 0.015 * tilt);
+    });
     // tea tins, a glass teapot, cups on their saucers
     for (const [k, c] of ['#2e6b4a', '#8e1b1b', '#1b1c1f'].entries()) { f.col(c); f.cyl(0.04 + k * 0.1, -0.2, 0.038, y, y + 0.12, 12); f.col(C.brass); f.cyl(0.04 + k * 0.1, -0.2, 0.04, y + 0.12, y + 0.14, 12); }
     f.glass('#e9e3c8'); f.sph(0.02, y + 0.08, 0.12, 0.07, 0.07, 0.07, 12, 8); f.col('#b7853f'); f.sph(0.02, y + 0.06, 0.12, 0.055, 0.04, 0.055, 10, 6);
     for (const x of [-0.3, -0.16]) { f.col('#f6f4ef'); f.cyl(x, 0.2, 0.06, y, y + 0.01, 14); f.cyl(x, 0.2, 0.038, y + 0.01, y + 0.07, 12, 0.03); }
+    if (f.useSlot) f.motion('tea', [0.024, y + 0.241, 0.115], () => {
+      f.col('#9ddcf9').lathe(0.024, 0.115, [[0.006, y + 0.088], [0.008, y + 0.241]], 6);
+    }, (m, { w, t }) => {
+      if (valve(t) * w < 0.986) return false;
+      const r = 0.9 + 0.1 * Math.sin(t * 18);
+      m.makeScale(r, 1, r);
+    });
   };
   D.ou_toaster = f => {   // a conveyor toaster: its loading rack on top, the glowing mouth, the tray the toast slides out onto; a bread basket, jam
     const y = base(f, 0.4, 0.34), x0 = -0.24, x1 = 0.14, zb = -0.28, zf = 0.06, h = 0.3;
@@ -550,6 +660,15 @@ export function addCafeFurniture(D) {
     f.col('#a87a44'); f.box(0.2, y, -0.2, 0.36, y + 0.08, 0.02); f.col('#8a6034'); f.box(0.21, y + 0.01, -0.19, 0.35, y + 0.075, 0.01);
     for (const z of [-0.15, -0.09, -0.03]) { f.col('#e8d3a8'); f.box(0.23, y + 0.05, z - 0.02, 0.33, y + 0.14, z + 0.015); f.col('#c98b4a'); f.box(0.228, y + 0.135, z - 0.022, 0.332, y + 0.15, z + 0.017); }
     f.glass('#f0d7d7'); f.cyl(0.28, 0.18, 0.04, y, y + 0.09, 12); f.col('#9a1b3a'); f.cyl(0.28, 0.18, 0.034, y + 0.005, y + 0.07, 12); f.col('#e8e6df'); f.cyl(0.28, 0.18, 0.043, y + 0.09, y + 0.11, 12);
+    if (f.useSlot) f.motion('toast', [-0.05, y + 0.14, zf], () => {
+      f.col('#ad6021').box(-0.125, y + 0.13, zf - 0.142, 0.025, y + 0.15, zf);
+      f.col('#f4b963').box(-0.119, y + 0.15, zf - 0.136, 0.019, y + 0.152, zf - 0.006, 'b');
+    }, (m, { t, w }) => {
+      const slide = Math.min(1, (t % 3.2) * 0.94);
+      const fall = Math.min(1, Math.max(0, ((t % 3.2) - 1.06) * 4));
+      if (w < 0.04) return false;
+      m.makeTranslation(0, -0.08 * fall * fall, 0.156 * slide);
+    });
   };
   D.ou_juicer = f => {   // the juice station: a squeezer with oranges in its hopper, its spout over the drip tray, a citrus press, a pitcher, the fruit
     const y = base(f, 0.4, 0.34), jx = -0.18;
@@ -565,6 +684,7 @@ export function addCafeFurniture(D) {
     f.glass('#eef6fa'); f.box(0.115, y + 0.06, 0.11, 0.135, y + 0.18, 0.13);
     f.col('#e8e6df'); f.cyl(0.26, 0.16, 0.1, y, y + 0.06, 14, 0.075);   // (a bowl of oranges and lemons)
     for (const [dx, dz, c] of [[0, 0, '#f28c1e'], [0.05, 0.04, '#f4d03f'], [-0.04, 0.05, '#f28c1e'], [0.03, -0.04, '#f4d03f']]) { f.col(c); f.sph(0.26 + dx, y + 0.08, 0.16 + dz, 0.042, 0.04, 0.042, 8, 6); }
+    if (f.useSlot) dispense(f, jx, 0.07, y + 0.11, y + 0.01, 0.078, '#fa941b');
   };
   D.ou_griddle = f => {   // the flat-top griddle: a dark steel plate with its splash guards and grease trough, eggs and bacon on it, a spatula
     const y = base(f, 0.6, 0.36);
@@ -574,7 +694,12 @@ export function addCafeFurniture(D) {
     f.col('#c7ccd1'); f.box(-0.6, y - 0.12, 0.33, 0.6, y - 0.02, 0.37); f.col(C.black); for (const x of [-0.4, -0.13, 0.13, 0.4]) f.sph(x, y - 0.07, 0.38, 0.03, 0.03, 0.02, 10, 5);   // (the knobs)
     for (const [x, z] of [[0.02, -0.14], [0.14, -0.1]]) { f.col('#f8f6f0'); f.sph(x, y + 0.058, z, 0.06, 0.008, 0.05, 12, 4); f.col('#f2b31e'); f.sph(x + 0.005, y + 0.068, z, 0.022, 0.016, 0.022, 10, 6); }   // (eggs)
     for (let k = 0; k < 4; k++) { f.col(k % 2 ? '#a8443a' : '#8e3a2e'); f.box(0.24 + k * 0.05, y + 0.055, -0.2, 0.27 + k * 0.05, y + 0.066, 0.02); f.col('#e8b9a4'); f.box(0.245 + k * 0.05, y + 0.066, -0.18, 0.255 + k * 0.05, y + 0.067, 0.0); }   // (bacon)
-    f.col(C.chrome); f.box(0.06, y + 0.056, 0.1, 0.18, y + 0.06, 0.2); f.col(C.black); f.rod([0.12, y + 0.06, 0.2], [0.12, y + 0.09, 0.34], 0.012, 6);   // (the spatula)
+    f.motion('scrape', [0.12, y + 0.056, 0.1], () => {
+      f.col(C.chrome); f.box(0.06, y + 0.056, 0.1, 0.18, y + 0.06, 0.2); f.col(C.black); f.rod([0.12, y + 0.06, 0.2], [0.12, y + 0.09, 0.34], 0.012, 6);   // (the spatula)
+    }, (m, { u, w }) => {
+      const scrape = w * reach(u * 2);
+      m.makeRotationX(-0.195 * scrape).setPosition(0.026 * Math.sin(TAU * u) * w, 0, -0.19 * scrape);
+    });
     f.col('#f1c453'); f.cyl(0.46, -0.24, 0.03, y + 0.05, y + 0.2, 8); f.col('#c0392b'); f.cyl(0.4, -0.24, 0.03, y + 0.05, y + 0.2, 8);   // (squeeze bottles on the plate's corner)
   };
   D.ou_grill = f => {   // the char grill: heavy grates over glowing coals, patties with their grill marks, a hood behind, tongs
@@ -590,6 +715,24 @@ export function addCafeFurniture(D) {
     f.col('#c7ccd1'); f.box(-0.6, y, -0.36, 0.6, y + 0.36, -0.32); f.box(-0.6, y + 0.36, -0.36, 0.6, y + 0.4, -0.2);   // (its hood)
     f.col('#8e959b'); for (let x = -0.5; x < 0.55; x += 0.1) f.box(x, y + 0.36, -0.205, x + 0.06, y + 0.37, -0.2);
     f.col(C.chrome); f.rod([0.38, y + 0.11, 0.24], [0.52, y + 0.12, 0.36], 0.008, 5); f.rod([0.4, y + 0.11, 0.22], [0.54, y + 0.12, 0.34], 0.008, 5);   // (tongs)
+    if (f.useSlot) f.motion('turner', [0.027, y + 0.101, 0.08], () => {
+      f.col(C.chrome).box(-0.034, y + 0.101, 0.023, 0.088, y + 0.104, 0.153);
+      f.col(C.walnut).rod([0.027, y + 0.105, 0.15], [0.087, y + 0.154, 0.351], 0.013, 6);
+    }, (m, { u, w }) => {
+      const flick = w * Math.max(0, 1 - Math.abs(6 * u - 2.5)) ** 2;
+      m.makeRotationX(-0.12 * flick).setPosition(0, 0.044 * flick, 0.051 * (1 - reach(u)));
+    });
+    if (f.useSlot) f.motion('flip', [0.027, y + 0.122, 0.08], () => {
+      f.col('#80432b').cyl(0.027, 0.08, 0.078, y + 0.102, y + 0.134, 12);
+      f.col('#47281a');
+      for (const top of [y + 0.1, y + 0.134]) for (const z of [0.05, 0.08, 0.11]) {
+        f.box(-0.034, top, z - 0.005, 0.088, top + 0.002, z + 0.005);
+      }
+    }, (m, { u, w }) => {
+      if (w < 0.05) return false;
+      const turn = Math.min(1, Math.max(0, 2 * u - 0.5));
+      m.makeRotationX(P * turn).setPosition(0, 0.004 + 0.141 * Math.sin(P * turn), 0);
+    });
   };
   D.ou_fryer = f => {   // the deep fryer: a stainless cabinet, two wells of hot oil, a basket hung on its rack, one down in the oil, its controls
     f.col('#2a2c30'); f.box(-0.36, 0, -0.32, 0.36, 0.08, 0.3);
@@ -604,7 +747,19 @@ export function addCafeFurniture(D) {
     // a basket hung up, one down in the oil
     f.col('#9aa1a6'); f.box(0.07, 0.95, -0.3, 0.31, 1.09, -0.16); f.col('#7a8186'); for (let x = 0.08; x < 0.31; x += 0.03) f.box(x, 0.95, -0.161, x + 0.006, 1.09, -0.158);
     f.col(C.black); f.rod([0.19, 1.08, -0.16], [0.19, 1.12, -0.31], 0.012, 5);
-    f.col('#9aa1a6'); f.box(-0.31, 0.88, -0.14, -0.07, 0.99, 0.12); f.col(C.black); f.rod([-0.19, 0.99, 0.12], [-0.19, 1.05, 0.32], 0.014, 6);
+    f.motion('drain', [-0.19, 0.99, 0.12], () => {
+      f.col('#9aa1a6'); f.box(-0.31, 0.88, -0.14, -0.07, 0.99, 0.12); f.col(C.black); f.rod([-0.19, 0.99, 0.12], [-0.19, 1.05, 0.32], 0.014, 6);
+      if (f.useSlot) {
+        f.col('#616669').box(-0.3, 0.99, -0.13, -0.08, 0.992, 0.11, 'b');
+        for (let i = 0; i < 10; i++) {
+          const x = -0.274 + (i % 5) * 0.041, z = -0.068 + Math.floor(i / 5) * 0.108;
+          f.col(i % 2 ? '#ffc449' : '#ed9c38').boxC(x, 1.002, z, 0.011, 0.01, 0.047, Math.sin(i * 4) * 0.36);
+        }
+      }
+    }, (m, { w, u }) => {
+      const lift = w * Math.max(0, Math.sin(u * TAU));
+      m.makeRotationX(0.09 * lift).setPosition(0.005 * lift * Math.sin(6 * TAU * u), 0.116 * lift, 0);
+    });
   };
   D.ou_soda = f => {   // the soda fountain: its lit panel, six valves over the drip tray, the ice lid on top, cups stacked by it, one filled
     const y = base(f, 0.5, 0.34), x0 = -0.4, x1 = 0.22, zb = -0.3, zf = 0.0;
@@ -620,6 +775,7 @@ export function addCafeFurniture(D) {
     f.col('#c0392b'); f.cyl(x0 + 0.26, zf + 0.08, 0.04, y + 0.03, y + 0.17, 12, 0.032); f.col('#f6f4ef'); f.cyl(x0 + 0.26, zf + 0.08, 0.042, y + 0.17, y + 0.18, 12);   // (a cup, filled, its lid)
     for (let k = 0; k < 2; k++) { const cx = 0.32 + k * 0.1; f.col('#c0392b'); f.cyl(cx, -0.12, 0.04, y, y + 0.3, 12, 0.032); f.col('#f6f4ef'); for (let r = 0; r < 6; r++) f.cyl(cx, -0.12, 0.0405, y + 0.02 + r * 0.05, y + 0.024 + r * 0.05, 12); }   // (cups stacked)
     f.col('#f6f4ef'); f.cyl(0.36, 0.14, 0.05, y, y + 0.08, 12); f.col('#e8e6df'); for (let r = 0; r < 4; r++) f.cyl(0.36, 0.14, 0.051, y + 0.01 + r * 0.02, y + 0.012 + r * 0.02, 12);   // (lids)
+    if (f.useSlot) dispense(f, -0.04, 0.041, y + 0.17, y + 0.035, 0.092, '#753014', '#c0392b', '#f8dabe');
   };
   // the pizza oven, the stove and the wok (2026-10-28: an Italian's, a pizzeria's and an Asian kitchen's)
   D.ou_pizza_oven = f => {   // a wood-fired dome oven on its brick stand: the fire glowing in its mouth, logs stacked below, its flue, a peel
@@ -635,6 +791,19 @@ export function addCafeFurniture(D) {
     f.col('#7a3a22'); f.box(-0.24, 1.14, 0.27, 0.24, 1.2, 0.4);   // (its arch)
     f.col('#3a3d42'); f.cyl(0, -0.2, 0.07, 1.3, 1.95, 12); f.col('#2a2c30'); f.cyl(0, -0.2, 0.09, 1.92, 1.97, 12);   // (the flue)
     f.col('#c9a878'); f.box(0.5, 0.9, 0.0, 0.58, 0.905, 0.36); f.rod([0.54, 0.905, 0.0], [0.54, 1.6, -0.3], 0.014, 6);   // (a peel leaning on it)
+    if (f.useSlot) {
+      for (let i = 0; i < 2; i++) f.motion('fire' + i, [0, 0.946, 0.377], () => {
+        f.col(i ? '#ffdb67' : '#ff8320', 0, 1);
+        for (let j = 0; j < 3; j++) {
+          const x = -0.131 + 0.05 * i + j * 0.101;
+          f.lathe(x, 0.377 + i * 0.006, [[0.019, 0.946], [0.026, 0.984], [0, 1.054 + 0.023 * ((j + i) % 2)]], 6);
+        }
+      }, (m, { t, w }) => {
+        if (w < 0.02) return false;
+        const rise = 0.98 + 0.19 * Math.sin(t * 11 + i * P) + 0.135 * Math.cos(t * 25 - i);
+        m.makeScale(1, rise * w, 1);
+      });
+    }
   };
   D.ou_stove = f => {   // a four-burner range: a stockpot and a saucepan at the back, a pot of water on the boil at the front, a burner free; the oven below
     const y = base(f, 0.5, 0.36);
@@ -650,16 +819,45 @@ export function addCafeFurniture(D) {
     f.col('#c9ced3'); f.cyl(-0.24, 0.16, 0.12, y + 0.05, y + 0.2, 18); f.col('#cfe4ee', 0, 0.15); f.cyl(-0.24, 0.16, 0.112, y + 0.2, y + 0.204, 18);   // (a pot of water on the boil, its water on top)
     f.col(C.black); f.rod([-0.36, y + 0.18, 0.16], [-0.42, y + 0.18, 0.16], 0.012, 6); f.rod([-0.12, y + 0.18, 0.16], [-0.06, y + 0.18, 0.16], 0.012, 6);
     f.col('#2a2c30'); f.box(-0.5, y - 0.1, 0.36, 0.5, y - 0.02, 0.38); f.col(C.black); for (const x of [-0.36, -0.12, 0.12, 0.36]) f.sph(x, y - 0.06, 0.385, 0.025, 0.025, 0.015, 10, 5);   // (its knobs)
+    if (f.useSlot) {
+      bubble(f, -0.24, y + 0.204, 0.16, '#fbffff', 0.09);
+      f.motion('gas', [-0.24, y + 0.035, 0.16], () => {
+        f.col('#58bfff', 0, 1);
+        for (let i = 0; i < 12; i++) {
+          const a = (i + 0.5) * TAU / 12;
+          f.lathe(-0.24 + Math.cos(a) * 0.122, 0.16 + Math.sin(a) * 0.122, [[0.009, y + 0.035], [0, y + 0.076]], 5);
+        }
+      }, (m, { w, t }) => {
+        if (w < 0.01) return false;
+        m.makeScale(1, w * (1 + 0.19 * Math.sin(16 * t)), 1);
+      });
+    }
   };
   D.ou_wok = f => {   // the wok burner: a ring of flame under a black steel wok, its ladle, soy and oil, a bowl of scallions
     const y = base(f, 0.45, 0.36);
     f.col('#2a2c30'); f.box(-0.45, y, -0.36, 0.45, y + 0.02, 0.36);
     f.col('#111214'); f.cyl(-0.08, 0.0, 0.17, y + 0.02, y + 0.06, 18); f.col('#ff7a2a', 0, 1); f.cyl(-0.08, 0.0, 0.12, y + 0.06, y + 0.065, 16); f.col('#4a7ad9', 0, 0.8); f.cyl(-0.08, 0.0, 0.07, y + 0.065, y + 0.07, 12);   // (its ring of flame)
-    f.col('#1b1c1f'); f.cyl(-0.08, 0.0, 0.07, y + 0.07, y + 0.16, 22, 0.22); f.col('#2e3034'); f.cyl(-0.08, 0.0, 0.215, y + 0.158, y + 0.162, 22);   // (the wok, its well)
-    f.col('#1b1c1f'); f.rod([0.13, y + 0.15, 0.0], [0.36, y + 0.18, 0.06], 0.016, 6); f.col('#7a5a3a'); f.rod([0.26, y + 0.165, 0.035], [0.38, y + 0.185, 0.065], 0.02, 6);   // (its handle)
+    f.motion('wok', [-0.08, y + 0.07, 0], () => {
+      f.col('#1b1c1f'); f.cyl(-0.08, 0.0, 0.07, y + 0.07, y + 0.16, 22, 0.22); f.col('#2e3034'); f.cyl(-0.08, 0.0, 0.215, y + 0.158, y + 0.162, 22);   // (the wok, its well)
+      f.col('#1b1c1f'); f.rod([0.13, y + 0.15, 0.0], [0.36, y + 0.18, 0.06], 0.016, 6); f.col('#7a5a3a'); f.rod([0.26, y + 0.165, 0.035], [0.38, y + 0.185, 0.065], 0.02, 6);   // (its handle)
+    }, (m, { u, w }) => {
+      const toss = Math.max(0, Math.sin(TAU * u * 2)) * w;
+      m.makeRotationX(toss * 0.21).setPosition(0, 0.058 * toss, 0.053 * toss);
+    });
     f.col(C.chrome); f.rod([0.2, y + 0.02, -0.26], [0.3, y + 0.25, -0.26], 0.008, 5); f.sph(0.2, y + 0.03, -0.26, 0.04, 0.02, 0.04, 10, 5);   // (the ladle, resting)
     for (const [x, c] of [[0.3, '#2a1608'], [0.38, '#d9b84a']]) { f.col(c); f.cyl(x, -0.12, 0.028, y + 0.02, y + 0.2, 10); f.col(C.black); f.cyl(x, -0.12, 0.012, y + 0.2, y + 0.24, 8); }   // (soy and oil)
     f.col('#f6f4ef'); f.cyl(0.32, 0.2, 0.07, y + 0.02, y + 0.08, 14, 0.05); f.col('#6fb03a'); f.cyl(0.32, 0.2, 0.062, y + 0.075, y + 0.085, 14);   // (scallions)
+    if (f.useSlot) f.motion('stirFry', [-0.08, y + 0.162, 0], () => {
+      for (let i = 0; i < 13; i++) {
+        const x = -0.08 + Math.cos(2.39 * i) * Math.sqrt(i) * 0.035;
+        const z = Math.sin(2.39 * i) * Math.sqrt(i) * 0.035;
+        f.col(['#c57735', '#8fb63e', '#cf492e'][i % 3]).boxC(x, y + 0.176, z, 0.023, 0.013, 0.014, i);
+      }
+    }, (m, { u, w }) => {
+      if (w < 0.02) return false;
+      const toss = Math.max(0, Math.sin(TAU * u * 2)) * w;
+      m.makeRotationY(1.36 * toss).setPosition(0, 0.209 * toss, 0.042 * toss);
+    });
   };
   D.ou_popcorn = f => {   // the arcade's popcorn machine: a red-framed glass cabinet on its counter, its kettle hung in the top, popcorn heaped below, its sign lit
     const y = base(f, 0.4, 0.34), x0 = -0.3, x1 = 0.3, z0 = -0.26, z1 = 0.22, top = y + 0.62;
@@ -674,6 +872,16 @@ export function addCafeFurniture(D) {
     f.glass('#e3f0f5'); f.box(x0 + 0.03, y + 0.05, z1 - 0.01, x1 - 0.03, top, z1); f.box(x0 + 0.03, y + 0.05, z0, x1 - 0.03, top, z0 + 0.01);
     f.box(x0, y + 0.05, z0 + 0.03, x0 + 0.01, top, z1 - 0.03); f.box(x1 - 0.01, y + 0.05, z0 + 0.03, x1, top, z1 - 0.03);   // (its glass)
     f.col('#f6f4ef'); for (const [x, z] of [[0.3, 0.26], [0.34, 0.28]]) { f.cyl(x, z, 0.03, y, y + 0.1, 10, 0.036); f.col('#c0241e'); f.cyl(x, z, 0.031, y + 0.03, y + 0.06, 10, 0.034); f.col('#f6f4ef'); }   // (bags at its side)
+    if (f.useSlot) {
+      for (let k = 0; k < 3; k++) f.motion('pop' + k, [0, top - 0.251, -0.08], () => {
+        f.col('#fff1be').sph(0, top - 0.251, -0.08, 0.019, 0.017, 0.018, 6, 3);
+        f.col('#f5db86').sph(0.011, top - 0.24, -0.08, 0.009, 0.01, 0.009, 5, 3);
+      }, (m, { t, w }) => {
+        if (w < 0.04) return false;
+        const drop = (t * (1.76 + 0.16 * k) + k / 3) % 1;
+        m.makeRotationZ(TAU * drop).setPosition(0.106 * (k - 1) * drop, -0.258 * drop * drop, 0.03 * Math.sin(drop * P));
+      });
+    }
   };
   // the tandoor, the rice cooker, the bamboo steamer and the ice cream freezer (2026-10-28: an Indian's, a Japanese, a dim
   // sum kitchen's; a dessert counter's)
@@ -684,6 +892,17 @@ export function addCafeFurniture(D) {
     f.col('#7a4a2a'); f.rod([-0.24, y + 0.1, -0.08], [-0.33, y + 0.06, -0.22], 0.006, 5);
     f.col(C.chrome); for (const z of [-0.26, -0.2]) f.rod([0.16, y + 0.012, z], [0.42, y + 0.012, z], 0.005, 5);   // (skewers)
     f.col('#f2ead8'); f.box(0.2, y, 0.02, 0.42, y + 0.004, 0.28); f.col('#e0b46a'); f.sph(0.31, y + 0.012, 0.15, 0.09, 0.008, 0.06, 12, 4); f.col('#7a4a1a'); for (const [x, z] of [[0.28, 0.13], [0.33, 0.17], [0.3, 0.18]]) f.sph(x, y + 0.02, z, 0.01, 0.003, 0.01, 6, 3);   // (a naan on its cloth)
+    if (f.useSlot) f.motion('skewer', [-0.08, y + 0.143, 0], () => {
+      f.col(C.chrome).rod([-0.08, y + 0.143, -0.183], [-0.08, y + 0.143, 0.235], 0.005, 5);
+      f.col(C.walnut).rod([-0.08, y + 0.143, 0.186], [-0.08, y + 0.143, 0.313], 0.012, 6);
+      for (let i = 0; i < 6; i++) {
+        const z = -0.12 + i * 0.047;
+        f.col(['#be5628', '#a8b343', '#ec853c'][i % 3]).box(-0.104, y + 0.12, z - 0.019, -0.056, y + 0.166, z + 0.019);
+      }
+    }, (m, { w, u }) => {
+      if (w < 0.02) return false;
+      m.makeRotationZ(TAU * u).setPosition(0, 0.024 * reach(2 * u), 0);
+    });
   };
   D.ou_rice = f => {   // the rice station: two rice cookers keeping it warm, one open on its rice, a paddle, a stack of bowls
     const y = base(f, 0.4, 0.34);
@@ -693,13 +912,35 @@ export function addCafeFurniture(D) {
       if (k) { f.col('#f4f2ec'); f.sph(x, y + 0.17, -0.08, 0.13, 0.05, 0.13, 18, 6); f.col('#8e959b'); f.cyl(x, -0.08, 0.02, y + 0.21, y + 0.23, 8); }   // (closed)
       else { f.col('#fbfbf6'); f.cyl(x, -0.08, 0.115, y + 0.17, y + 0.175, 18); f.col('#f4f2ec'); f.box(x - 0.13, y + 0.17, -0.22, x + 0.13, y + 0.4, -0.2); }   // (open: its rice, the lid up behind)
     }
-    f.col('#f6f4ef'); f.box(0.0, y + 0.18, 0.0, 0.03, y + 0.19, 0.16);   // (the paddle)
+    f.motion('paddle', [0.015, y + 0.18, 0], () => {
+      f.col('#f6f4ef'); f.box(0.0, y + 0.18, 0.0, 0.03, y + 0.19, 0.16);   // (the paddle)
+    }, (m, { w, u }) => {
+      const scoop = reach(u), travel = w * (0.4 + 0.6 * scoop);
+      m.makeRotationX(-0.465 * w).setPosition(-0.219 * travel, 0.098 * (1 - scoop) * w, -0.087 * travel);
+    });
     for (let k = 0; k < 4; k++) { f.col('#f6f4ef'); f.cyl(0.32, 0.14, 0.07 - k * 0.002, y + k * 0.03, y + 0.028 + k * 0.03, 14, 0.05); }   // (bowls)
   };
   D.ou_bamboo = f => {   // the bamboo steamer: its baskets stacked over a pot on the boil, the top one open, its lid aside, dipping sauce
     const y = base(f, 0.45, 0.36), x = -0.1;
     f.col('#3a3d42'); f.cyl(x, 0, 0.17, y, y + 0.08, 18);   // (the pot under it)
-    for (let k = 0; k < 3; k++) { f.col(k % 2 ? '#c9a46a' : '#d6b47a'); f.cyl(x, 0, 0.16, y + 0.08 + k * 0.06, y + 0.135 + k * 0.06, 20); f.col('#a8834a'); f.cyl(x, 0, 0.163, y + 0.13 + k * 0.06, y + 0.14 + k * 0.06, 20); }   // (its baskets)
+    for (let k = 0; k < 3; k++) {
+      const basket = () => {
+        f.col(k % 2 ? '#c9a46a' : '#d6b47a'); f.cyl(x, 0, 0.16, y + 0.08 + k * 0.06, y + 0.135 + k * 0.06, 20); f.col('#a8834a'); f.cyl(x, 0, 0.163, y + 0.13 + k * 0.06, y + 0.14 + k * 0.06, 20);
+      };
+      if (k < 2) basket();
+      else f.motion('upperTray', [x, y + 0.2, 0], () => {
+        basket();
+        if (!f.useSlot) return;
+        for (let j = 0; j < 5; j++) {
+          const px = x + 0.09 * Math.cos(j * TAU / 5), pz = 0.09 * Math.sin(j * TAU / 5);
+          f.col('#fff5db').sph(px, y + 0.266, pz, 0.039, 0.025, 0.036, 7, 4);
+          f.col('#ecbe7e').sph(px, y + 0.288, pz, 0.012, 0.007, 0.011, 5, 3);
+        }
+      }, (m, { u, w }) => {
+        const lift = reach(u) * w;
+        m.makeRotationY(0.19 * lift).setPosition(0.019 * lift, 0.097 * lift, 0.078 * lift);
+      });
+    }
     f.col('#d6b47a'); f.sph(0.24, y + 0.02, -0.18, 0.12, 0.05, 0.12, 16, 6); f.col('#a8834a'); f.cyl(0.24, -0.18, 0.02, y + 0.06, y + 0.08, 8);   // (its lid, aside)
     f.col('#f6f4ef'); f.cyl(0.26, 0.16, 0.05, y, y + 0.025, 14, 0.04); f.col('#3a1a0a'); f.cyl(0.26, 0.16, 0.042, y + 0.02, y + 0.024, 14);   // (soy to dip in)
   };
@@ -710,9 +951,21 @@ export function addCafeFurniture(D) {
     f.col('#c9ced3'); f.box(-0.5, 0.86, -0.34, 0.5, 0.88, 0.34);
     const T = ['#f6eccf', '#5a3420', '#f2a8b8', '#a8dcb0', '#f2d06a', '#c8b4e8'];
     for (let k = 0; k < 6; k++) { const x = -0.3 + (k % 3) * 0.3, z = -0.14 + Math.floor(k / 3) * 0.2; f.col('#d8dadc'); f.box(x - 0.13, 0.84, z - 0.09, x + 0.13, 0.885, z + 0.09); f.col(T[k]); f.sph(x, 0.885, z, 0.11, 0.025, 0.075, 12, 5); }   // (its tubs)
-    f.glass('#e3f0f5'); f.box(-0.48, 0.9, -0.34, 0.48, 0.905, 0.1); f.box(-0.48, 0.905, -0.34, 0.48, 1.12, -0.33);   // (its glass)
+    f.glass('#e3f0f5'); f.motion('guard', [0, 0.9, -0.34], () => {
+      f.box(-0.48, 0.9, -0.34, 0.48, 0.905, 0.1);
+    }, (m, { w }) => m.makeRotationX(-0.57 * w)); f.box(-0.48, 0.905, -0.34, 0.48, 1.12, -0.33);   // (its glass)
     f.col(C.chrome); f.box(0.36, 0.88, 0.16, 0.48, 0.95, 0.3); f.col('#cfe4ee', 0, 0.2); f.box(0.37, 0.94, 0.17, 0.47, 0.945, 0.29); f.rod([0.4, 0.95, 0.22], [0.44, 1.05, 0.26], 0.006, 5);   // (the scoops' well)
     for (let k = 0; k < 3; k++) { f.col('#d9a25e'); f.cyl(-0.42, 0.24, 0.025, 0.88 + k * 0.03, 0.92 + k * 0.03, 10, 0.004); }   // (cones, stacked)
+    if (f.useSlot) f.motion('scoop', [0, 0.918, 0.084], () => {
+      f.col(C.chrome).rod([0.022, 0.922, 0.09], [0.122, 1.021, 0.282], 0.009, 6);
+      f.col(C.black).rod([0.073, 0.974, 0.188], [0.122, 1.021, 0.282], 0.014, 6);
+      f.col(C.chrome).sph(0, 0.922, 0.084, 0.035, 0.02, 0.032, 8, 5);
+      f.col(T[4]).sph(0, 0.941, 0.084, 0.032, 0.033, 0.032, 8, 5);
+    }, (m, { w, u }) => {
+      if (w < 0.93) return false;
+      const lift = reach(u);
+      m.makeTranslation(-0.043 * Math.sin(TAU * u), 0.132 * lift, 0.109 * lift);
+    });
   };
   // the bar's (2026-10-28: lounges and clubs, "Drinks and maybe drinking appetizers for lounges, bars, clubs")
   D.ou_taps = f => {   // the beer taps: a chrome font with four taps and their handles over a drip tray, pint glasses upside down, beer mats
@@ -721,13 +974,18 @@ export function addCafeFurniture(D) {
     f.col('#8e959b'); f.box(-0.46, y + 0.42, fz - 0.06, 0.26, y + 0.43, fz + 0.06);
     for (const [k, x] of [-0.38, -0.25, -0.1, 0.05].entries()) {
       f.col(C.chrome); f.rod([x, y + 0.36, fz + 0.04], [x, y + 0.33, fz + 0.12], 0.012, 8); f.rod([x, y + 0.33, fz + 0.12], [x, y + 0.27, fz + 0.12], 0.009, 6);   // (its spout)
-      f.col(['#c99a2e', '#1b1c1f', '#b5482a', '#e8d9a8'][k]); f.box(x - 0.018, y + 0.42, fz - 0.018, x + 0.018, y + 0.6, fz + 0.018);   // (its handle)
-      f.col(C.black); f.box(x - 0.022, y + 0.56, fz - 0.024, x + 0.022, y + 0.6, fz + 0.024);
+      const handle = () => {
+        f.col(['#c99a2e', '#1b1c1f', '#b5482a', '#e8d9a8'][k]); f.box(x - 0.018, y + 0.42, fz - 0.018, x + 0.018, y + 0.6, fz + 0.018);   // (its handle)
+        f.col(C.black); f.box(x - 0.022, y + 0.56, fz - 0.024, x + 0.022, y + 0.6, fz + 0.024);
+      };
+      if (k === 3) f.motion('pull', [x, y + 0.42, fz], handle, (m, { t, w }) => m.makeRotationX(0.535 * valve(t) * w));
+      else handle();
     }
     f.col('#2a2c30'); f.box(-0.46, y, 0.0, 0.14, y + 0.025, 0.2); f.col(C.chrome); for (let x = -0.44; x < 0.13; x += 0.035) f.box(x, y + 0.025, 0.02, x + 0.012, y + 0.03, 0.18);   // (the drip tray)
     for (const [x, z] of [[0.3, -0.18], [0.4, -0.18], [0.3, -0.06], [0.4, -0.06]]) { f.glass('#e3f0f5'); f.cyl(x, z, 0.042, y, y + 0.15, 12, 0.036); }   // (pint glasses, upside down)
     f.col('#2a2c30'); f.box(0.24, y, -0.25, 0.46, y + 0.005, 0.01);
     for (const [x, z, c] of [[0.3, 0.14, '#b5482a'], [0.4, 0.16, '#2e6b4a']]) { f.col(c); f.cyl(x, z, 0.045, y, y + 0.004, 14); }   // (beer mats)
+    if (f.useSlot) dispense(f, 0.05, fz + 0.12, y + 0.27, y + 0.03, 0.16, '#db912b', null, '#fff0c8');
   };
   D.ou_wine = f => {   // the wine fridge: a lit glass door on its bottles laid in their racks, an ice bucket of champagne, two bottles open, a corkscrew
     f.col('#2a2c30'); f.box(-0.38, 0, -0.32, 0.38, 0.08, 0.3);
@@ -741,7 +999,9 @@ export function addCafeFurniture(D) {
       f.col(r % 2 ? C.brass : '#7a1424'); f.rod([x, yy, 0.22], [x, yy, 0.25], 0.013, 8);
       f.col('#7a5a3a'); f.box(-0.35, yy - 0.045, -0.26, 0.35, yy - 0.035, 0.24);
     }
-    f.glass('#dde8ec'); f.box(-0.35, 0.12, 0.305, 0.35, 0.84, 0.315); f.col(C.chrome); f.rod([0.3, 0.3, 0.36], [0.3, 0.7, 0.36], 0.012, 6);   // (its glass door and handle)
+    f.motion('wineDoor', [-0.35, 0, 0.315], () => {
+      f.glass('#dde8ec'); f.box(-0.35, 0.12, 0.305, 0.35, 0.84, 0.315); f.col(C.chrome); f.rod([0.3, 0.3, 0.36], [0.3, 0.7, 0.36], 0.012, 6);   // (its glass door and handle)
+    }, (m, { u, w }) => m.makeRotationY(-w * (0.24 + 0.15 * reach(u))));
     f.col('#dfe3e7'); f.box(-0.41, 0.88, -0.35, 0.41, 0.92, 0.35);
     const y = 0.92;
     f.col(C.chrome); f.cyl(-0.24, -0.16, 0.09, y, y + 0.2, 16, 0.1); f.col('#eaf6fb', 0, 0.2); f.cyl(-0.24, -0.16, 0.088, y + 0.16, y + 0.19, 16);   // (the ice bucket)
@@ -768,6 +1028,13 @@ export function addCafeFurniture(D) {
     f.col(C.chrome); f.cyl(-0.3, 0.12, 0.018, y, y + 0.03, 10, 0.024); f.cyl(-0.3, 0.12, 0.024, y + 0.03, y + 0.06, 10, 0.016);   // (a jigger)
     f.rod([-0.42, y + 0.004, 0.02], [-0.18, y + 0.004, 0.16], 0.004, 4);   // (a bar spoon)
     f.col('#2a2c30'); f.box(-0.12, y, -0.04, 0.12, y + 0.008, 0.2);   // (the mat the shaker stands on)
+    if (f.useSlot) f.motion('shaker', [0, y + 0.13, 0.08], () => {
+      f.col(C.chrome).lathe(0, 0.08, [[0, y + 0.008], [0.039, y + 0.008], [0.053, y + 0.174], [0.05, y + 0.195], [0.023, y + 0.219], [0.023, y + 0.247], [0, y + 0.247]], 12);
+      f.col(C.steel).lathe(0, 0.08, [[0.054, y + 0.172], [0.054, y + 0.183]], 12);
+    }, (m, { u, w }) => {
+      const shake = Math.sin(6 * TAU * u);
+      m.makeRotationZ(w * (0.55 + 0.32 * shake)).setPosition(w * shake * 0.081, w * (0.145 + 0.039 * shake), w * 0.112);
+    });
   };
   D.ou_plating = f => {   // the plating counter: clean plates stacked, garnish trays, a squeeze bottle
     const y = base(f, 0.6, 0.34);
@@ -782,7 +1049,12 @@ export function addCafeFurniture(D) {
     f.col(C.chrome); for (const x of [-0.78, 0.78]) f.box(x - 0.025, 1.05, -0.025, x + 0.025, 1.85, 0.025); f.box(-0.8, 1.82, -0.12, 0.8, 1.86, 0.12);
     for (const x of [-0.4, 0.4]) { f.col('#3e4246'); f.cyl(x, 0, 0.09, 1.66, 1.82, 12, 0.05); f.col('#ff5a2a', 0, 1); f.cyl(x, 0, 0.07, 1.65, 1.67, 12); }
     f.col(C.brass); f.sph(0.55, 1.07, 0.18, 0.06, 0.05, 0.06, 10, 6); f.cyl(0.55, 0.18, 0.012, 1.11, 1.14, 6);
-    f.col('#f6f6f2'); f.cyl(-0.3, 0.0, 0.13, 1.05, 1.07, 14); f.col('#c98b4a'); f.sph(-0.3, 1.1, 0.0, 0.08, 0.04, 0.06, 8, 5);
+    f.motion('serve', [-0.3, 1.05, 0], () => {
+      f.col('#f6f6f2'); f.cyl(-0.3, 0.0, 0.13, 1.05, 1.07, 14); f.col('#c98b4a'); f.sph(-0.3, 1.1, 0.0, 0.08, 0.04, 0.06, 8, 5);
+    }, (m, { w, u }) => {
+      const push = w * reach(u);
+      m.makeTranslation(0.15 * push, 0, 0.155 * push);
+    });
   };
   D.ou_dishes = f => {   // the dish return: a rack of used plates and cups, a tub
     f.col(C.chrome); for (const [x, z] of [[-0.42, -0.3], [0.42, -0.3], [-0.42, 0.3], [0.42, 0.3]]) f.box(x - 0.02, 0, z - 0.02, x + 0.02, 1.4, z + 0.02);
@@ -794,7 +1066,20 @@ export function addCafeFurniture(D) {
     const y = base(f, 0.7, 0.34);
     f.col('#7e858b'); for (const x of [-0.42, -0.06]) f.box(x - 0.16, y - 0.005, -0.2, x + 0.16, y + 0.002, 0.16);
     f.col('#c9e3ee'); f.box(-0.57, y + 0.002, -0.19, -0.27, y + 0.004, 0.15);
-    f.col(C.chrome); f.rod([-0.24, y, -0.26], [-0.24, y + 0.38, -0.26], 0.015, 6); f.rod([-0.24, y + 0.38, -0.26], [-0.24, y + 0.32, -0.05], 0.012, 6);
+    f.col(C.chrome); f.rod([-0.24, y, -0.26], [-0.24, y + 0.38, -0.26], 0.015, 6); f.motion('swivel', [-0.24, y + 0.38, -0.26], () => {
+      f.rod([-0.24, y + 0.38, -0.26], [-0.24, y + 0.32, -0.05], 0.012, 6);
+    }, (m, { w }) => m.makeRotationY(-0.72 * w));
+    if (f.useSlot) {
+      const x = -0.24 - 0.21 * Math.sin(0.72), z = -0.26 + 0.21 * Math.cos(0.72);
+      f.motion('stream', [x, y + 0.32, z], () => {
+        f.col('#97e7ff').lathe(x, z, [[0.018, y + 0.004], [0.008, y + 0.025], [0.01, y + 0.32]], 7);
+      }, (m, { w, t }) => {
+        if (w < 0.995) return false;
+        const r = 0.94 + 0.06 * Math.sin(29 * t);
+        m.makeScale(r, 1, r);
+      });
+      bubble(f, x, y + 0.004, z, '#effbff', 0.042);
+    }
     f.col(C.chrome); f.box(0.18, y, -0.2, 0.66, y + 0.02, 0.18); for (let k = 0; k < 6; k++) { f.col('#f6f6f2'); f.sph(0.24 + k * 0.08, y + 0.14, 0.0, 0.01, 0.12, 0.12, 4, 10); }
   };
   D.ou_bin = f => { f.col(C.chrome); f.cyl(0, 0, 0.2, 0, 0.66, 14, 0.18); f.col('#3e4246'); f.cyl(0, 0, 0.21, 0.66, 0.72, 14); f.col(C.black); f.box(-0.08, 0, 0.17, 0.08, 0.03, 0.26); };

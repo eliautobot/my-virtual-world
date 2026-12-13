@@ -30,6 +30,7 @@ import { econAdminTab, useEconAdmin } from './econ-admin.js';
 import { freeWillAdminTab, useFreeWillAdmin } from './free-will.js';
 import { mindAdmin, useMindAdmin } from './mind.js';
 import { voiceTab as voiceSettings } from './voice-settings.js';
+import { clockTab } from './clock-settings.js';
 
 const say = (a, m) => { if (a && a.toast) a.toast(m); };
 
@@ -40,6 +41,7 @@ const TABS = [
   ['player', '🎮 Player', 'Player', () => true],
   ['account', '👤 Account', 'Account', () => !!auth.account && auth.can('account.self')],
   ['settings', '⚙️ General', 'General', () => auth.can('settings.view')],
+  ['clock', '🕒 World clock', 'World clock', () => auth.can('world.clock')],
   ['users', '👥 Users', 'Users', () => auth.can('users.manage')],
   ['invites', '✉️ Invites', 'Invites', () => auth.can('invites.manage')],
   ['permissions', '🔑 Permissions', 'Permissions', () => auth.can('permissions.manage')],
@@ -79,7 +81,7 @@ export function open(a, want = 'display') {
     d.q('.err').classList.add('hidden');
     body.innerHTML = '';
     ({
-      display: displayTab, sound: soundTab, player: playerTab, account: accountTab, settings: generalTab,
+      display: displayTab, sound: soundTab, player: playerTab, account: accountTab, settings: generalTab, clock: (d2, b) => clockTab(d2, b, { app, say: m => say(app, m) }),
       users: usersTab, invites: invitesTab, permissions: permissionsTab, audit: auditTab,
       connections: connectionsTab, agents: (d2, b) => agentSlotsTab(d2, b, app), voice: voiceTab, data: dataTab, residents: residentsTab(app), promo: promoTab, economy: econAdminTab, freewill: freeWillAndMindTab, limits: agentLimitsTab, radio: (d2, b) => radioTab(d2, b, { app }), licence: licenceTab, about: aboutTab,
     })[k](d, body);

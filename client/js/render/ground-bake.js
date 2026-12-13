@@ -1,23 +1,21 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
 // Baked ground materials (render flag 'bake', core/render-flags.js; the reference renderer bakes its procedural
 // materials once at start and only samples them after): the ground detail that cost the most per pixel —
-// render/ground-detail.js's rock plates (gRockPlane), loose stones and river pebbles (gStones), sand ripples and shells,
-// the meadow's fine grain and wild-flower specks (gDots) — drawn once into a stack of tiling textures (a texture array,
-// mipmapped, so far ground fades to its average by itself instead of shimmering). Each layer is the same pattern as the
+// render/ground-detail.js's rock plates (gRockPlane), loose stones and river pebbles (gStones), sand ripples and shells —
+// drawn once into a mipmapped texture array, so far ground fades to its average instead of shimmering.
+// Each layer is the same pattern as the
 // per-pixel version, laid out to repeat seamlessly across its tile (its noise and cells wrap); the ground shader samples
 // it twice, placed differently, and blends the two by a slow noise so the repeat never shows.
 //   layer 0 ROCK   tile 32 m  (rock plates, joints 3.2 m)   r tone · g crack · b height
 //   layer 1 CLIFF  tile 65 m  (cliff blocks, joints 6.5 m)  r tone · g crack · b height
 //   layer 2 STONES 64 cells   (scree 0.6 m, pebbles 0.3 m)  r stone (disc) · g dome · b the stone's id
-//   layer 3 SAND   tile 16 m                                 r ripple · g shell
-//   layer 4 MEADOW tile 10 m                                 r fine grain · g flower speck · b its id
-//   layer 5 MEADOW tile 10 m (the second, larger specks)     r speck · g its id
+//   layer 3 SAND   tile 16 m                                 r ripple · g shell · b grit · a drift
 // Heights are packed: h (m) = (b − 0.45) · 0.24 · joint spacing.
 import * as THREE from 'three';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 
-export const BAKE = { ROCK: 0, CLIFF: 1, STONES: 2, SAND: 3, MEADOW: 4, MEADOW2: 5, tiles: { rock: 32, cliff: 65, sand: 16, meadow: 10, stoneCells: 64 } };
-const LAYERS = 6;
+export const BAKE = { ROCK: 0, CLIFF: 1, STONES: 2, SAND: 3, tiles: { rock: 32, cliff: 65, sand: 16, stoneCells: 64 } };
+const LAYERS = 4;
 
 const FRAG = /* glsl */`
 precision highp float;
@@ -84,13 +82,9 @@ void main() {
     float ph = uv.x * 6.28318 * 18.0 + warp * 3.0;
     float rip = (sin(ph) + 0.3 * sin(ph * 2.0 + 1.0)) * 0.4 + 0.5;
     vec2 sh = dots(uv, 23.0, 0.06, 71.0);
-    o = vec4(rip, sh.x * step(sh.y, 0.05), 0.0, 1.0);
-  } else if (uLayer == 4) {
-    vec2 a = dots(uv, 32.0, 0.17, 1.0);
-    o = vec4(pn(uv * 17.0 + 13.0, vec2(17.0)), a.x, a.y, 1.0);
-  } else {
-    vec2 b = dots(uv, 21.0, 0.13, 2.0);
-    o = vec4(b.x, b.y, 0.0, 1.0);
+    float grain = pn(uv * 132.0, vec2(132.0)) * 0.48 + pn(uv * 275.0, vec2(275.0)) * 0.52;
+    float drift = pn(uv * vec2(6.0, 21.0) + warp * 0.65, vec2(6.0,21.0));
+    o = vec4(rip, sh.x * step(sh.y, 0.05), grain, drift);
   }
   gl_FragColor = o;
 }`;

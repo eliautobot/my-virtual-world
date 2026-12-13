@@ -14,6 +14,11 @@ export const CROSS_SPEED = 1.6;
 export const DEFAULT_DAY_SCALE = 16;  // world seconds per sim second (1 world day = 90 real minutes at 1x)
 export const ELEVATOR_BASE = 3.5, ELEVATOR_PER_FLOOR = 0.9;
 export const MAX_FLOORS = 48;
+// Roof has a stable address above the editable range, not a saved level.
+// The last two codes in a 16-bit context packet are reserved for sentinels.
+export const ROOF = 60;
+export const onRoof = ctx => ctx >= 0 && (ctx & 63) === ROOF;
+export const floorNumber = (B, f) => f === ROOF ? B.floors : f;
 export const SIDEWALK = 4.5;          // sidewalk width (curb -> lot line)
 export const WALK_BAND = 2.75;        // sidewalk walking centre-line distance from the curb
 export const WALL_T = 0.25;           // exterior wall thickness
@@ -33,7 +38,7 @@ export const baseOf = B => (B && B.base) || 0;
  *  module's: shared/world-modules.js terminalSpec, B.shell 'custom'), its own height to the top of its roof (B.top). */
 export const bodyH = B => (B ? (B.top > 0 ? B.top : B.floors * FLOOR_H) : 0);
 /** Height of floor f of building B (its base included). */
-export function floorAt(B, f) { return floorY(f) + baseOf(B); }
+export function floorAt(B, f) { return (f === ROOF ? GROUND_Y + bodyH(B) : floorY(f)) + baseOf(B); }
 export function smooth(t) { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); }
 
 // ---- Traffic signals: deterministic from sim time, so server + every client agree ----

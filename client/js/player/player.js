@@ -15,16 +15,18 @@ import { blockAt } from '/shared/city.js';
 import { CATALOG, USES } from '/shared/catalog.js';
 import { PROP } from '/shared/anims.js';
 import { mayEnter } from '../ui/flats.js';
-import { buildGrid, walkable, nearestFree, cellCenter, nearWall, wallBetween, furnitureOnly } from '/shared/navgrid.js';
+import { buildGrid, lineFree, walkable, nearestFree, cellCenter, nearWall, wallBetween, furnitureOnly } from '/shared/navgrid.js';
 import { STEP, GRAVITY, JUMP_V, topUnder, tallUnder, PARK_EDGE, parkEdgeTop } from '/shared/standable.js';
 import { bridgePiers } from '/shared/island-roads.js';
 import { airPhase, landPhase, hipLift, LAND_T } from './jump-pose.js';
 import { servedNow } from './meals.js';
 import { eatClip } from '../render/char-props.js';
 import { getJSON } from '../core/net.js';
-import { elevatorStops } from '/shared/building.js';
+import { ROOF, onRoof } from '/shared/constants.js';
+import { liftStops, roofAccess, roofEntries, roofLevel, deckRise, validFloor } from '/shared/roof-access.js';
 import { interiorBounds } from '/shared/edit.js';
 import { WALL_H } from '../render/interiors.js';
+import { bubbleClip } from '../render/charClips.js';
 import { CLIP, CLIP_DUR, CLIP_STRIDE, SEATED_CLIPS } from '../render/anim.js';
 import { PLAYER_APP } from '../render/agents.js';
 import { GU } from '../render/scene.js';
@@ -32,17 +34,46 @@ import { loadLook, saveLook } from '../ui/customizer.js';
 import { auth } from '../core/auth.js';
 import { PF_OBSERVING, PF_USING } from '/shared/playerproto.js';
 import { PlayerNav, pushApart, RUN_SPEED } from '/shared/playernav.js';
-import { vehicleChaseCamera, CHASE_VIEW } from '/shared/vehicle-camera.js';
+import { vehicleRig } from '../../../shared/vehicle-specs.js';
+import { serviceOf } from '../../../shared/robotaxi.js';
+import { carModelIndex } from '../render/car-variants.js';
+import { updateCockpitDisplay } from '../render/cockpit-display.js';
+import { Matrix4, Vector3 } from 'three';
+import { vehicleChaseCamera, zoomRoadView, CHASE_VIEW } from '/shared/vehicle-camera.js';
 import { OutdoorGround } from '/shared/city-edge.js';
 // The car pose is already smoothed by interpolation, so the chase camera tracks it tighter than the walking camera.
 const DRIVE_CAM_RATES = { follow: 18, turn: 14 };
 // The driving camera is the driver's to adjust (2026-11-13: "right now the camera is fixed while driving"): the mouse or a
 // finger on the world turns it round the car and tilts it, the wheel or a pinch zooms it. How far back and how high it
 // is are kept on this device for the next drive; turned round, it swings back behind the car a moment after the driver
-// stops looking while the car is moving (parked, it stays where it was put). C puts it back to the usual view.
+// stops looking while the car is moving (parked, it stays where it was put). C cycles through the cabin and back to the usual view.
 // DV.set: the camera's goals as written last frame — whatever differs now is what the person did since.
 const DRIVE_VIEW_KEY = 'mvw.driveView', DRIVE_LOOK_HOLD = 1400, DRIVE_LOOK_RETURN = 2.4;
-const DV = { yaw: 0, pitch: null, zoom: 1, set: null, lookAt: -1e9, savedAt: 0, dirty: false };
+const eyeMatrix = new Matrix4(), eyePos = new Vector3(), eyeLook = new Vector3();
+function cockpitAsset() {
+  const d = app.driving?.driving;
+  return d && app.traffic?.assets[carModelIndex(d)]?.cockpit;
+}
+const DV = { yaw: 0, pitch: null, zoom: 1, set: null, lookAt: -1e9, savedAt: 0, dirty: false,
+  zoomPush: 0, zoomAt: 0, cabinTilt: 0 };
+function toggleCockpit() {
+  if (!cockpitAsset()) return;
+  cam.cockpit = !cam.cockpit;
+  if (!cam.cockpit) { cam.cabinView = null; app.stage.camera.fov = 62; }
+  DV.zoomPush = DV.cabinTilt = DV.yaw = 0;
+  DV.set = null;
+  DV.lookAt = performance.now();
+  refreshVehicleHud();
+}
+function driveZoom(factor) {
+  if (!app.driving?.id || !cockpitAsset()) return false;
+  const zoom = DV.zoom, now = performance.now();
+  const inside = zoomRoadView(DV, !!cam.cockpit, factor, now);
+  if (zoom !== DV.zoom) DV.dirty = true;
+  DV.lookAt = now;
+  if (inside !== !!cam.cockpit) toggleCockpit();
+  return true;
+}
 try {
   const v = JSON.parse(localStorage.getItem(DRIVE_VIEW_KEY) || 'null');
   if (v && Number.isFinite(v.zoom)) DV.zoom = clamp(v.zoom, CHASE_VIEW.zoomMin, CHASE_VIEW.zoomMax);
@@ -112,29 +143,39 @@ export function init(a) {
   P.sitAt = sitAt;
   P.drivingInput = () => {
     const el = document.activeElement, blocked = app.custOpen || busy || ['INPUT','TEXTAREA','SELECT'].includes(el?.tagName) || el?.isContentEditable;
-    if (blocked) return { throttle: 0, steer: 0, brake: 1, handbrake: false };
+    if (blocked || app.carOccupants?.movingThroughDoor?.()) return { throttle: 0, steer: 0, brake: 1, handbrake: false };
     return { throttle: clamp(Number(keys.has('KeyW') || keys.has('ArrowUp')) - Number(keys.has('KeyS') || keys.has('ArrowDown')) - (joy.on ? joy.y : 0), -1, 1),
       steer: clamp(Number(keys.has('KeyA') || keys.has('ArrowLeft')) - Number(keys.has('KeyD') || keys.has('ArrowRight')) - (joy.on ? joy.x : 0), -1, 1),
       brake: keys.has('ShiftLeft') || keys.has('ShiftRight') || held.brake !== null ? 1 : 0, handbrake: keys.has('Space') || held.handbrake !== null };   // Shift brakes (as does S); with the throttle from a stop: a burnout
   };
   P.onVehicleEnter = (o = {}) => {   // a car, or an aircraft (player/flight.js: o.keys, its own help)
     if (!P.active) return;
-    cam.setFP(false);   // first person is on foot only (its angle back before the walking camera is kept)
+    cam.cockpit=false; cam.cabinView=null; cam.setFP(false);   // first person is on foot only (its angle back before the walking camera is kept)
     driveCam ||= { dist: cam.goalDist, pitch: cam.goalPitch, yaw: cam.goalYaw, fov: cam.fovBase ?? app.stage.camera.fov, minDist: cam.minDist, minPitch: cam.minPitch, maxPitch: cam.maxPitch };
+    DV.zoomPush = DV.cabinTilt = 0;
     DV.set = null; DV.yaw = 0; DV.lookAt = -1e9;   // (a fresh drive starts behind the car, at the driver's own zoom and height)
     P.state = 'drive'; P.slot = null; P.emote = null; P.tween = null; P.vx = P.vz = 0;
     if (E.prompt) { E.prompt.classList.add('hidden'); E.prompt._h = null; }   // (the prompt that offered it)
     letGo(); keys.clear(); joy.x = joy.y = 0;
     const i = agents.extra.indexOf(P.extra); if (i >= 0) agents.extra.splice(i, 1);
     app.stage.camera.fov = 62; cam.rates = DRIVE_CAM_RATES; refreshVehicleHud();
-    app.toast(o.keys || (isTouch() ? 'Stick: drive & steer · hold Brake / Handbrake · drag the world: look around · pinch: zoom · Exit when stopped' : 'W/S throttle, brake & reverse · A/D steer · Shift brake (with W from a stop: burnout) · Space handbrake · mouse: look around · scroll: zoom · C: camera back · H horn · R radio · E exit when stopped'), 'good', 6000);
+    app.toast(o.keys || ((cockpitAsset() ? (isTouch() ? 'View or pinch: cockpit / chase · ' : 'C / B or zoom: cockpit / chase · ') : '') + (isTouch() ? 'Stick: drive & steer · hold Brake / Handbrake · drag the world: look around · pinch: zoom · Exit when stopped' : 'W/S throttle, brake & reverse · A/D steer · Shift brake (with W from a stop: burnout) · Space handbrake · mouse: look around · scroll: zoom · H horn · R radio · E exit when stopped')), 'good', 6000);
   };
   P.onVehicleExit = point => {
-    if (point && Number.isFinite(point.x) && Number.isFinite(point.z)) { P.x = point.x; P.y = point.y; P.z = point.z; P.ctx = -1; }
+    cam.driveZoom=null;cam.cockpit=false;cam.cabinView=null;updateCockpitDisplay(null,null);
+    if (point && Number.isFinite(point.x) && Number.isFinite(point.z)) { P.x = point.x; P.y = point.y; P.z = point.z; P.ctx = point.ctx ?? -1; }
+    // A release can arrive between the player update and the render.
+    // Seed the on-foot slot now; it hasn't run since before boarding.
+    Object.assign(P.extra, { x: P.x, y: P.y, z: P.z, yaw: P.yaw, clip: CLIP.idle, w: 0 });
     P.state = 'walk'; P.vx = P.vz = 0; P.tween = null; letGo(); keys.clear(); cam.rates = null;
     DV.set = null; DV.yaw = 0; saveDriveView(true);
     if (driveCam) { Object.assign(cam, { minPitch: driveCam.minPitch ?? cam.minPitch, maxPitch: driveCam.maxPitch ?? cam.maxPitch }); cam.goalDist = driveCam.dist; cam.goalPitch = driveCam.pitch; app.stage.camera.fov = driveCam.fov; cam.minDist = driveCam.minDist; driveCam = null; }
-    cam.follow = () => ({ x: P.x, y: P.y + 1.1, z: P.z });
+    // Physics is already at the exit point. Follow the visible actor
+    // through the door instead of jumping the camera to the pavement.
+    cam.follow = () => {
+      const at = app.carOccupants?.placed.get('me') || P;
+      return { x: at.x, y: at.y + 1.1, z: at.z };
+    };
     if (P.active && !agents.extra.includes(P.extra)) agents.extra.push(P.extra);
     NET.last = ''; promptT = 0; if (E.prompt) E.prompt._h = null; refreshVehicleHud();
   };
@@ -149,7 +190,7 @@ export function init(a) {
   window.addEventListener('keyup', e => { keys.delete(e.code); if (P.state === 'drive') app.driving?.sendInput(); });
   window.addEventListener('blur', () => { keys.clear(); letGo(); });
   bus.on('mode', (m, prev) => { if (m === 'play') enter(); else if (prev === 'play') leave(); });
-  bus.on('world', ev => { grids.clear(); pnav = null; if (ev && ev.blds && ev.blds.size) { rebuildHash(); checkGone(); } });
+  bus.on('world', ev => { grids.clear(); pnav = null; if (ev && ev.blds && ev.blds.size) { rebuildHash(); checkGone(ev.blds); } });
   bus.on('decor', () => rebuildHash());
   bus.on('stations', () => rebuildHash());
   bus.on('wmods', () => rebuildHash());   // a world module placed, moved or removed: its buildings and aircraft
@@ -194,7 +235,7 @@ function correct(m, notice) {
   P.x = m.x; P.z = m.z; P.ctx = m.ctx; P.y = groundY(); P.vx = P.vz = 0; P.tween = null; P.air = false; P.vy = 0;
   if (Number.isFinite(m.y) && m.y > P.y) P.y = supportY(m.y + 0.05);   // standing on something
   if (P.state === 'use') { P.state = 'walk'; P.slot = null; }
-  if (P.ctx >= 0) setFocus(P.ctx >> 6, P.ctx & 63); else if (S.focus.b >= 0) setFocus(-1);
+  if (P.ctx >= 0 && !onRoof(P.ctx)) setFocus(P.ctx >> 6, P.ctx & 63); else if (S.focus.b >= 0) setFocus(-1);
   if (m.home) { P.state = 'walk'; P.slot = null; P.emote = null; cam.target.set(P.x, P.y + 1.1, P.z); cam.goal.copy(cam.target); }
   NET.last = '';
 }
@@ -259,6 +300,7 @@ function rebuildHash() {
   }
 }
 function gridFor(B, f) {
+  if (f === ROOF) return roofLevel(B).grid;
   const lv = B.lv[f], key = B.idx * 64 + f + ':' + lv;
   let gr = grids.get(key);
   if (!gr) { gr = buildGrid(B, S.world.levels[lv]); grids.set(key, gr); }
@@ -301,6 +343,10 @@ function outBlocked(x, z) {
   return false;
 }
 function inBlocked(B, f, x, z) {
+  if (f === ROOF) {
+    const p = toLocal(B, x, z, _l);
+    return !walkable(gridFor(B, f), p.x, p.z);
+  }
   const l = toLocal(B, x, z, _l), ib = interiorBounds(B);
   const door = f === 0 && B.door && Math.abs(l.x - B.door.x) < B.door.w / 2 - R && l.z > ib.z1 - 1.0 && l.z < B.d / 2 + 1.2;
   if (door) return false;
@@ -319,6 +365,7 @@ function throughWall(x0, z0, x1, z1) {
   const B = bld(P.ctx >> 6);
   if (!B) return false;
   const a = toLocal(B, x0, z0), b = toLocal(B, x1, z1);
+  if (onRoof(P.ctx)) return !lineFree(gridFor(B, ROOF), a.x, a.z, b.x, b.z);
   return wallBetween(gridFor(B, P.ctx & 63), a.x, a.z, b.x, b.z);
 }
 function blocked(x, z) {
@@ -341,7 +388,11 @@ function moveBy(dx, dz) {
 const nearCity = (x, z) => x > g.minX - 40 && x < g.maxX + 40 && z > g.minZ - 40 && z < g.maxZ + 40;
 /** The ground under the player: the floor indoors, the city's streets and sidewalks, its apron, then the island's terrain
  *  (the same height function the server checks against). */
-function groundY() {
+function groundY(x = P.x, z = P.z) {
+  if (onRoof(P.ctx)) {
+    const B = bld(P.ctx >> 6), l = toLocal(B, x, z);
+    return floorAt(B, ROOF) + deckRise(roofLevel(B), l.x, l.z);
+  }
   if (P.ctx >= 0) return floorAt(bld(P.ctx >> 6), P.ctx & 63);
   const dk = deckHere(); if (dk !== null) return dk;   // on a dock's deck over the water
   const u = underDeck(); if (u) return u.h;   // under a bridge: what lies beneath it, not its deck
@@ -350,6 +401,7 @@ function groundY() {
 /** What the feet rest on at the player's spot for feet no higher than `feet`: the ground or floor, or the top of a
  *  decoration / piece of furniture under the body (shared/standable.js) that is not above feet + STEP. */
 function supportY(feet = P.y) {
+  if (onRoof(P.ctx)) return groundY();
   const base = groundY(), pad = R * 0.55;
   let top = -Infinity;
   if (P.ctx >= 0) {
@@ -412,6 +464,15 @@ function roomCap(ox, sp, oz, dist) {
   if (P.ctx < 0 || cam.fp) return dist;
   const B = bld(P.ctx >> 6), f = P.ctx & 63;
   if (!B || B.type === 'park') return dist;
+  if (f === ROOF) {
+    // No cutaway or ceiling. Keep the chase camera this side of the lift house.
+    const c = roofAccess(B).plan.core, t = cam.target, y = floorAt(B, f);
+    for (let d = .2; d < dist; d += .2) {
+      const l = toLocal(B, t.x + ox * d, t.z + oz * d, _cl), h = t.y + sp * d - y;
+      if (h < .28 || (h < 3.1 && Math.abs(l.x - c.x) < c.rx + .15 && Math.abs(l.z - c.z) < c.rz + .15)) return Math.max(.35, d - .25);
+    }
+    return dist;
+  }
   const t = cam.target, ceil = floorAt(B, f) + WALL_H.fp - 0.3, ib = interiorBounds(B), gr = gridFor(B, f), m = 0.3;
   let d = sp > 0.01 ? Math.min(dist, Math.max(0.35, (ceil - t.y) / sp)) : dist;
   toLocal(B, t.x, t.z, _cp);
@@ -491,6 +552,7 @@ function eyes() {
   return _eye;
 }
 function onFirstPerson(on) {
+  if (onRoof(P.ctx) && S.focus.b >= 0) setFocus(-1);
   if (S.focus.b >= 0) app.applyFocus();   // (the walls: full height under a ceiling in Play mode, main.js wallMode)
   if (on) app.toast('First person · zoom out to step back', '', 1800);
 }
@@ -523,7 +585,8 @@ function enter() {
   const sp = me ? { x: me.x, z: me.z, ctx: me.ctx, yaw: me.yaw || 0 } : spawnPoint();
   Object.assign(P, sp, { active: true, tyaw: sp.yaw, vx: 0, vz: 0, speed: 0, state: 'walk', slot: null, emote: null, tween: null, jumpT: -9, landT: -9, air: false, vy: 0, swim: false, diving: false, wade: false, clip: CLIP.idle, pclip: CLIP.idle, fadeT: -9 });
   P.y = groundY();
-  if (P.ctx >= 0) setFocus(P.ctx >> 6, P.ctx & 63);
+  if (P.ctx >= 0 && !onRoof(P.ctx)) setFocus(P.ctx >> 6, P.ctx & 63);
+  if (onRoof(P.ctx) && S.focus.b >= 0) setFocus(-1);
   if (S.focus.b >= 0) app.applyFocus();   // full walls and a ceiling in Play mode (main.js wallMode)
   saved = { minDist: cam.minDist, minPitch: cam.minPitch, maxPitch: cam.maxPitch };
   cam.follow = () => ({ x: P.x, y: P.y + 1.1, z: P.z });
@@ -549,7 +612,7 @@ function enter() {
 }
 function leave() {
   if (!P.active) return;
-  cam.setFP(false, true); cam.fpEye = null; cam.onFP = null; cam.distCap = null;   // out of first person before the camera is saved
+  cam.driveZoom=null;cam.cockpit=false;cam.cabinView=null;updateCockpitDisplay(null,null);cam.setFP(false, true); cam.fpEye = null; cam.onFP = null; cam.distCap = null;   // out of first person before the camera is saved
   if (networked()) {
     sendState(nowS(), true);   // the last state, whatever the throttle says
     app.net.send({ t: 'pcam', dist: cam.goalDist, pitch: cam.goalPitch });
@@ -568,10 +631,20 @@ function leave() {
   keys.clear(); joy.on = false; joy.x = joy.y = 0;
   app.applyFocus();
 }
-function checkGone() {
+function checkGone(changed) {
   if (!P.active || P.ctx < 0) return;
   const B = S.world.buildings[P.ctx >> 6];
-  if (B && !B.gone && (P.ctx & 63) < B.floors) return;
+  if (!changed.has(P.ctx >> 6)) return;
+  if (P.elev) closeElevator();
+  P.target = null; promptT = 0;
+  if (validFloor(B, P.ctx & 63)) {
+    // The server follows with the authoritative point for this new deck.
+    if (onRoof(P.ctx)) {
+      P.state = 'walk'; P.slot = P.tween = null; P.air = false;
+      P.y = groundY(); cam.goal.y = cam.target.y = P.y + 1.1;
+    }
+    return;
+  }
   const d = B ? toWorld(B, B.door ? B.door.x : 0, B.d / 2 + 1.5) : { x: P.x, z: P.z };
   P.ctx = -1; P.x = d.x; P.z = d.z; P.state = 'walk'; P.slot = null; P.tween = null;
   P.y = groundY();
@@ -598,32 +671,77 @@ function refreshVehicleHud() {
   // On foot the stick runs when pushed all the way, so the third button is Chat (like the sim's); driving, it is Brake.
   brakeButton.classList.toggle('hidden', !driving); E.btns.querySelector('[data-a="chat"]').classList.toggle('hidden', driving);
   brakeButton.classList.toggle('on', held.brake !== null);
-  const text = observing ? 'Your vehicle is controlled in another tab' : driving ? (isTouch() ? 'Stick: drive & steer · hold Brake / Handbrake · drag the world: look around · pinch: zoom' : 'W/S throttle, brake & reverse · A/D steer · Shift brake · Space handbrake · mouse: look · scroll: zoom · C: camera back · E exit when stopped')
+  const cabin = cockpitAsset(), passenger = app.driving?.passenger && driving;
+  E.btns.querySelector('[data-a="view"]').classList.toggle('hidden',!cabin);
+  jumpButton.classList.toggle('hidden',!!passenger);brakeButton.classList.toggle('hidden',!driving||!!passenger);
+  const text = passenger ? 'Passenger · E or Exit to get out when stopped' : observing ? 'Your vehicle is controlled in another tab' : driving ? (isTouch() ? 'Stick: drive & steer · hold Brake / Handbrake · drag the world: look around · pinch: zoom' : 'W/S throttle, brake & reverse · A/D steer · Shift brake · Space handbrake · mouse: look · scroll: zoom · E exit when stopped')
     : P.swim ? (isTouch() ? 'Drag the stick to swim · ⤓ dives' : `WASD swim · Shift faster · Space ${P.diving ? 'come up' : 'dive'} · Esc leave`)
     : isTouch() ? 'Stick: walk (all the way: run) · drag the world: look · E: interact or talk · keep zooming in: first person' : 'Mouse look · WASD walk · Shift run · E interact · Space jump · Z/X/C emotes · scroll in: first person · Esc frees the cursor, again leaves';
-  E.hud.querySelector('.keys').textContent = text;
+  E.hud.querySelector('.keys').textContent = text + (cabin ? (isTouch() ? ' · View or pinch: cockpit / chase' : ' · C / B or zoom: cockpit / chase') : '');
 }
 function updateDriving(dt, t) {
   const d = app.driving.driving || app.driving.observedDriver; if (!d) { P.vx = P.vz = 0; return; }
   if (!driveCam) P.onVehicleEnter();
+  cam.driveZoom = driveZoom;
   P.x = d.x; P.y = d.y; P.z = d.z; P.ctx = -1; P.yaw = P.tyaw = d.yaw + Math.PI / 2; P.speed = Math.abs(d.v);
   // what the driver did to the camera since the last frame: turned or tilted it (the mouse, a finger), zoomed it (the wheel, a pinch)
   const now = performance.now();
   if (DV.set) {
-    const dy = angDiff(DV.set.yaw, cam.goalYaw), dp = cam.goalPitch - DV.set.pitch, dz = DV.set.dist > 0 ? cam.goalDist / DV.set.dist : 1;
-    if (Math.abs(dy) > 1e-5) { DV.yaw = angDiff(0, DV.yaw + dy); DV.lookAt = now; }
-    if (Math.abs(dp) > 1e-5) { DV.pitch = clamp(DV.set.pitch + dp, CHASE_VIEW.pitchMin, CHASE_VIEW.pitchMax); DV.lookAt = now; DV.dirty = true; }
+    const dy = cam.goalYaw - DV.set.yaw, dp = cam.goalPitch - DV.set.pitch, dz = DV.set.dist > 0 ? cam.goalDist / DV.set.dist : 1;
+    if (Math.abs(dy) > 1e-5) { DV.yaw = cam.cockpit ? DV.yaw + dy : angDiff(0, DV.yaw + dy); DV.lookAt = now; }
+    if (Math.abs(dp) > 1e-5) {
+      if (cam.cockpit) DV.cabinTilt = clamp(DV.cabinTilt + dp, -.2, .7);
+      else { DV.pitch = clamp(DV.set.pitch + dp, CHASE_VIEW.pitchMin, CHASE_VIEW.pitchMax); DV.dirty = true; }
+      DV.lookAt = now;
+    }
     if (Math.abs(dz - 1) > 1e-4) { DV.zoom = clamp(DV.zoom * dz, CHASE_VIEW.zoomMin, CHASE_VIEW.zoomMax); DV.dirty = true; }
   }
   // turned round while the car is moving: back behind it a moment after the driver stops looking
   if (DV.yaw && Math.abs(d.v) > 2.5 && now - DV.lookAt > DRIVE_LOOK_HOLD) { DV.yaw *= Math.exp(-dt * DRIVE_LOOK_RETURN); if (Math.abs(DV.yaw) < 0.003) DV.yaw = 0; }
   saveDriveView();
-  const rig = app.driving.rigs[d.k], chase = vehicleChaseCamera(d, rig?.halfLength || 2.3, S.world, DV);
+  // Show the boarding side first; ease back to the saved chase view. No
+  // persistent camera change; any deliberate look input takes over immediately.
+  const r=app.carOccupants?.tracks.get('me');
+  const remaining=r&&!r.exit&&r.car===d.id?r.route.duration+r.start-now/1000:0;
+  const board=remaining>0&&DV.lookAt<0&&!cam.cockpit?Math.min(1,remaining/.62):0;
+  const view=board?{...DV,yaw:-r.seats[r.n].side*board*1.12,zoom:(DV.zoom||1)*(1-.34*board)}:DV;
+  const rig = vehicleRig(app.driving.rigs,d), chase = vehicleChaseCamera(d, rig?.halfLength || 2.3, S.world, view);
   cam.minDist = 1.5; cam.minPitch = CHASE_VIEW.pitchMin; cam.maxPitch = CHASE_VIEW.pitchMax;
-  cam.goalDist = chase.dist; cam.goalPitch = chase.pitch;
+  cam.goalDist = chase.dist; cam.goalPitch = cam.cockpit ? .25 + DV.cabinTilt : chase.pitch;
   cam.goalYaw = cam.yaw + angDiff(cam.yaw, chase.yaw);
   DV.set = { yaw: cam.goalYaw, pitch: cam.goalPitch, dist: cam.goalDist };
   cam.follow = () => chase.focus;
+  const cabin=cam.cockpit && cockpitAsset();
+  if(cabin){
+    app.traffic.carMatrix(d,eyeMatrix);eyePos.fromArray(cabin.eye);
+    eyeLook.fromArray(cabin.aim).sub(eyePos);
+    // Passengers keep their own view and get no driving authority.
+    const occupant = app.carOccupants?.tracks.get('me');
+    let offset = 0, reverse = false;
+    if (app.driving.passenger) {
+      // A low-floor bus has shared doors, not one boarding track per
+      // seat. Its passenger view follows the server-assigned place.
+      let seat = occupant?.car === d.id ? occupant.seats[occupant.n] : null;
+      if (cabin.kind === 'bus' || cabin.taxi) {
+        const pid = app.net.playerYou?.pid;
+        const place = app.net.vseats?.get(d.id)?.find(s => s.kind === 'player' && s.id === pid);
+        seat = place && app.traffic.assets[carModelIndex(d)].seats[place.seat];
+      }
+      if (seat) {
+        eyePos.set(seat.x, Math.min(seat.lining - .09, seat.top + .72), seat.back + .125);
+        if (seat.reverse) { eyePos.z*=-1; reverse=true; }
+        if (seat.row && seat.x !== 0) offset = seat.side * .33;
+      }
+    }
+    // The cabin faces +Z: screen right is -X, and looking right decreases camera yaw.
+    // Limit the stored turn too, so a long drag can't wrap or leave a dead zone on return.
+    DV.yaw = clamp(DV.yaw, offset - 1.45, offset + 1.45);
+    const yaw = DV.yaw - offset + (reverse ? Math.PI : 0), len = eyeLook.z;
+    eyeLook.set(Math.sin(yaw)*len,eyeLook.y-DV.cabinTilt*len,Math.cos(yaw)*len).add(eyePos);
+    eyePos.applyMatrix4(eyeMatrix);eyeLook.applyMatrix4(eyeMatrix);
+    cam.cabinView={eye:eyePos,look:eyeLook};
+  }else cam.cabinView=null;
+  updateCockpitDisplay(app.stage.scene,cabin&&!cabin.taxi?eyeMatrix:null,d,now,cabin,app.traffic?.g,app.vehicleSound);
   if (S.focus.b >= 0) setFocus(-1);
   GU.uFade.value.set(P.x, P.y + 1.0, P.z, 3.4);
   if (t - promptT > .12) { promptT = t; findTarget(); refreshVehicleHud(); }
@@ -648,7 +766,7 @@ function update(dt, t) {
   if (app.driving?.id || app.driving?.observedDriver) { updateDriving(dt, t); return; }
   if (P.state === 'drive' && !app.flight?.active && !app.boating?.active) P.onVehicleExit();
   let ix = 0, iz = 0;
-  const free = !app.custOpen && !app.mapOpen && !busy && E.elev.classList.contains('hidden');
+  const free = !app.custOpen && !app.mapOpen && !busy && !app.carOccupants?.movingThroughDoor?.() && E.elev.classList.contains('hidden');
   if (free) {
     if (keys.has('KeyD') || keys.has('ArrowRight')) ix += 1;
     if (keys.has('KeyA') || keys.has('ArrowLeft')) ix -= 1;
@@ -688,7 +806,9 @@ function update(dt, t) {
   // game machine played for real, where the camera is in the player's eyes: play/machine-play.js)
   const seen = cam.fpK < 0.6 && !((app.arcade?.playing || app.machinePlay?.active) && P.state === 'use'), xi = agents.extra.indexOf(P.extra);
   if (seen && xi < 0) agents.extra.push(P.extra); else if (!seen && xi >= 0) agents.extra.splice(xi, 1);
-  if (S.focus.b < 0) GU.uFade.value.set(P.x, P.y + 1.0, P.z, 3.4);
+  // The street occlusion cone would punch a hole through our own paving,
+  // elevator and seating. The roof camera already avoids the lift housing.
+  if (S.focus.b < 0) GU.uFade.value.set(P.x, P.y + 1.0, P.z, onRoof(P.ctx) ? 0 : 3.4);
   if (t - promptT > 0.12) { promptT = t; findTarget(); }
   sendState(t);
 }
@@ -741,19 +861,26 @@ function pose(t) {
     const e = sv.sip ? clip : eatClip(clip, sv.item);
     if (e !== clip) { clip = e; item = sv.item; ph = t / Math.max(0.3, CLIP_DUR[clip]); }
   }
+  if (!prop && !sv && app.remote?.me && app.remote.says?.size) {
+    const line = bubbleClip(clip, app.remote.says.get(app.remote.me.pid), t);
+    if (line !== clip) { clip = line; ph = t / CLIP_DUR[clip]; }
+  }
   ph -= Math.floor(ph);
   if (clip !== P.clip) { P.pclip = P.clip; P.pph = P.ph; P.fadeT = t; P.clip = clip; }
   P.ph = ph;
   const w = Math.max(0, 1 - (t - P.fadeT) / 0.22);
   const X = P.extra;
   X.x = P.x; X.y = P.y - lift; X.z = P.z; X.yaw = P.yaw; X.clip = clip; X.ph = ph; X.pclip = P.pclip; X.pph = P.pph; X.w = w; X.prop = prop;
-  X.flags = P.ctx >= 0 ? 4 : 0;
+  X.flags = P.ctx >= 0 && !onRoof(P.ctx) ? 4 : 0;
   X.food = food; X.food2 = side; X.raw = raw; X.item = item;
 }
 
 // ------------------------------------------------------------------ interaction
 function findTarget() {
   if (!P.active) return;
+  if (app.carOccupants?.movingThroughDoor?.()) {
+    P.target = null; E.prompt._h = null; E.prompt.classList.add('hidden'); return;
+  }
   const drive = app.driving;
   if (drive?.observedDriver) { P.target = null; E.prompt._h = null; E.prompt.innerHTML = 'Your vehicle is controlled in another tab'; E.prompt.classList.remove('hidden'); return; }
   if (drive?.id || drive?.pending) {
@@ -763,11 +890,11 @@ function findTarget() {
     E.prompt.innerHTML = '<kbd>E</kbd> ' + text; E.prompt.classList.remove('hidden'); return;
   }
   const car = P.state === 'walk' ? drive?.nearby(P) : null;
-  if (car) { E.prompt._h = null; P.target = { k: 'vehicle', car }; E.prompt.innerHTML = '<kbd>E</kbd> Drive ' + esc(drive.rigs[car.k]?.kind || 'vehicle'); E.prompt.classList.remove('hidden'); return; }
+  if (car) { E.prompt._h = null; P.target = { k: 'vehicle', car }; E.prompt.innerHTML = '<kbd>E</kbd> ' + (serviceOf(car)||car.driver?'Ride in ':'Drive ') + esc(app.traffic?.assets[carModelIndex(car)]?.cockpit?.name || drive.rigs[car.k]?.kind || 'vehicle'); E.prompt.classList.remove('hidden'); return; }
   let best = null, bd = 1e9;
   if (P.state === 'use') { best = { k: 'stand' }; }
   else if (!P.tween) {
-    const f = P.ctx & 63, list = P.ctx >= 0 ? inter.foc.entries : [...inter.park.entries, ...decorNear(P.x, P.z)];
+    const f = P.ctx & 63, list = onRoof(P.ctx) ? roofEntries(bld(P.ctx >> 6)) : P.ctx >= 0 ? inter.foc.entries : [...inter.park.entries, ...decorNear(P.x, P.z)];
     // the places people work at across a counter, a bar or up on a stage (a 'staff' slot: a bartender, the DJ, a barista,
     // a receptionist): someone there is talked to from the other side, and first when the player faces them
     const posts = [];
@@ -776,7 +903,7 @@ function findTarget() {
       if (P.ctx >= 0 && (e.b !== (P.ctx >> 6) || e.f !== f)) continue;
       const def = CATALOG[e.t]; if (!def?.slots) continue;
       const c = Math.cos(e.yaw), s = Math.sin(e.yaw);
-      for (const sl of def.slots) if (sl.use === 'staff') posts.push(e.x + sl.x * c + sl.z * s, e.z - sl.x * s + sl.z * c);
+      for (const sl of e.slots || def.slots) if (sl.use === 'staff') posts.push(e.x + sl.x * c + sl.z * s, e.z - sl.x * s + sl.z * c);
     }
     const fx = Math.sin(P.yaw), fz = Math.cos(P.yaw);
     let faced = 0;   // how straight ahead the person at a post being looked at is (a seat must be straighter ahead to win)
@@ -801,7 +928,7 @@ function findTarget() {
       if (P.ctx >= 0 && (e.b !== (P.ctx >> 6) || e.f !== f)) continue;
       const def = CATALOG[e.t]; if (!def || !def.slots || !def.slots.length) continue;
       const c = Math.cos(e.yaw), s = Math.sin(e.yaw);
-      for (const sl of def.slots) {
+      for (const sl of e.slots || def.slots) {
         const sx = e.x + sl.x * c + sl.z * s, sz = e.z - sl.x * s + sl.z * c;
         const al = sl.ax ?? sl.x, bl = sl.az ?? sl.z, ax = e.x + al * c + bl * s, az = e.z - al * s + bl * c;
         let d = Math.min(Math.hypot(sx - P.x, sz - P.z), Math.hypot(ax - P.x, az - P.z));
@@ -812,16 +939,19 @@ function findTarget() {
         }
         if (d >= 1.15 || d >= bd) continue;
         let taken = false;
-        for (let n = 0; n < agents.nDrawn && !taken; n++) { const i = agents.drawn[n]; taken = Math.hypot(agents.rx[i] - sx, agents.rz[i] - sz) < 0.4; }
+        for (let n = 0; n < agents.nDrawn && !taken; n++) { const i = agents.drawn[n]; taken = Math.abs(agents.ry[i] - P.y) < 1.2 && Math.hypot(agents.rx[i] - sx, agents.rz[i] - sz) < 0.4; }
+        if (onRoof(P.ctx)) for (const r of app.remote?.byPid.values() || []) {
+          if (!r.you && !r.gone && r.ctx === P.ctx && Math.hypot(r.extra.x - sx, r.extra.z - sz) < .42) taken = true;
+        }
         if (taken) continue;
         bd = d; best = { k: 'slot', e, sl, sx, sz, ax, az };
       }
     }
     if (P.ctx >= 0) {
       const B = bld(P.ctx >> 6);
-      if (B && B.floors > 1) elevatorStops(B).forEach((st, k) => {
+      if (B && (B.floors > 1 || canRideRoof(B))) liftStops(B, f).forEach((st, k) => {
         const w = toWorld(B, st.x, st.z), d = Math.hypot(w.x - P.x, w.z - P.z);
-        if (d < 1.5 && d < bd) { bd = d; best = { k: 'elev', b: B.idx, stop: k }; }
+        if (d < 1.5 && (d < bd || d < .78)) { bd = d < .78 ? 0 : d; best = { k: 'elev', b: B.idx, stop: k }; }
       });
     }
   }
@@ -844,7 +974,7 @@ function findTarget() {
     else {
       const def = CATALOG[best.e.t], an = CLIP[best.sl.anim];
       const verb = app.arcade?.playable(best.e.t) ? '🕹️ Play' : an === CLIP.lie ? 'Lie down' : SEATED_CLIPS.has(an) ? 'Sit down' : (USES[best.sl.use]?.label || 'Use it');
-      html = K + `${esc(verb)} <span class="dim">· ${esc(def.name)}</span>`;
+      html = K + `${esc(verb)} <span class="dim">· ${esc(best.e.name || def.name)}</span>`;
     }
   }
   if (E.prompt._h !== html) { E.prompt._h = html; E.prompt.innerHTML = html; E.prompt.classList.toggle('hidden', !html); }
@@ -868,7 +998,7 @@ async function order() {
   app.econ.openMenu(biz);
 }
 function interact() {
-  if (!P.active || busy || app.custOpen) return;
+  if (!P.active || busy || app.custOpen || app.carOccupants?.movingThroughDoor?.()) return;
   if (!E.elev.classList.contains('hidden')) return;
   const t = P.target;
   if (!t) return;
@@ -927,9 +1057,14 @@ function sitAt(e, k) {
 }
 function useSlot(t) {
   const sl = t.sl, now = nowS();
-  P.slot = { x: P.x, z: P.z, ax: t.ax, az: t.az, outY: P.ctx < 0 ? P.y : null, use: sl.use || '' };   // (outY: where it stood up from, outdoors)
+  P.slot = { x: P.x, z: P.z, ax: t.ax, az: t.az, outY: P.ctx < 0 ? P.y : null, use: sl.use || '',
+    furniture: t.e.id, type: t.e.t, slotIndex: (t.e.slots || CATALOG[t.e.t]?.slots || []).indexOf(sl) };   // (outY: where it stood up from, outdoors)
   P.state = 'use'; P.emote = null; P.vx = P.vz = 0;
-  P.useClip = CLIP[sl.anim] ?? CLIP.idle; P.useProp = PROP[sl.prop || 'none'] || 0;
+  P.useClip = CLIP[sl.anim] ?? CLIP.idle;
+  // Match the specialized resident gestures, also sent in the existing player stream.
+  if (sl.anim === 'use' && sl.use === 'work') P.useClip = CLIP.stand_work;
+  if (sl.anim === 'use' && sl.use === 'prep') P.useClip = CLIP.prep;
+  P.useProp = PROP[sl.prop || 'none'] || 0;
   P.yaw = P.tyaw = t.e.yaw + sl.yaw;
   P.tween = { x0: P.x, z0: P.z, y0: P.y, x1: t.sx, z1: t.sz, y1: t.e.y + (sl.y || 0), t0: now, dur: 0.35 };
   findTarget();
@@ -942,7 +1077,7 @@ function standUp() {
   let x1 = P.x, z1 = P.z;
   if (s) { if (!blocked(s.ax, s.az)) { x1 = s.ax; z1 = s.az; } else { x1 = s.x; z1 = s.z; } }
   // (outdoors, beyond the city the land has its own height: a bench on a dock stands well above the city's ground)
-  const y1 = P.ctx >= 0 ? floorAt(bld(P.ctx >> 6), P.ctx & 63) : s?.outY ?? GROUND_Y;
+  const y1 = P.ctx >= 0 ? groundY(x1, z1) : s?.outY ?? GROUND_Y;
   P.tween = { x0: P.x, z0: P.z, y0: P.y, x1, z1, y1, t0: nowS(), dur: 0.3 };
 }
 async function talk(i) {
@@ -969,37 +1104,65 @@ function emote(n) {
   if (P.emote && P.emote.name === n) { P.emote = null; return; }
   P.emote = { name: n, clip: CLIP[n], t0: nowS(), dur: n === 'dance' ? 1e9 : n === 'wave' ? 2.6 : 2.2 };
 }
+function canRideRoof(B) { return !!(S.world.roofAccess && roofAccess(B)); }
 function openElevator(b, stop) {
   const B = bld(b); if (!B) return;
-  P.elev = { b, stop };
+  P.elev = { b, stop, ctx: P.ctx };
   const cur = P.ctx & 63;
   E.elevT.textContent = `🛗 ${B.name}`;
   E.elevGrid.innerHTML = Array.from({ length: B.floors }, (_, f) => `<button class="btn${f === cur ? ' on' : ''}" data-f="${f}" title="Floor ${f + 1}">${f + 1}</button>`).join('');
+  // Keep the final stop outside the scroller so it is visible on a phone
+  // even in a 48-storey tower, without covering any numbered button.
+  E.elev.querySelector('.roof-stop')?.remove();
+  if (canRideRoof(B)) {
+    const btn = document.createElement('button');
+    btn.className = 'btn roof-stop' + (cur === ROOF ? ' on' : '');
+    btn.dataset.f = ROOF; btn.title = 'Roof above floor ' + B.floors;
+    btn.textContent = cur === ROOF ? 'Roof · You are here' : '↑ Roof';
+    btn.onclick = () => ride(ROOF);
+    E.elev.appendChild(btn);
+  }
   E.elev.classList.remove('hidden');
+  E.elevGrid.scrollTop = 0;
 }
 function closeElevator() { if (E.elev) E.elev.classList.add('hidden'); P.elev = null; }
 async function ride(f2) {
   const el = P.elev; closeElevator();
   if (!el || !P.active) return;
-  const B = bld(el.b); if (!B || f2 === (P.ctx & 63) || f2 < 0 || f2 >= B.floors) return;
+  const B = bld(el.b);
+  if (!B || f2 === (P.ctx & 63) || !validFloor(B, f2) || (f2 === ROOF && !canRideRoof(B))) return;
+  const floors = B.floors;
   busy = true; E.fade.classList.add('on');
   await sleep(280);
-  if (!P.active) { busy = false; E.fade.classList.remove('on'); return; }
-  const stops = elevatorStops(B), st = stops[el.stop] || stops[0], w = toWorld(B, st.x, st.z);
+  const src = liftStops(B, el.ctx & 63)[el.stop], stops = liftStops(B, f2), st = stops[el.stop] || stops[0];
+  const l = toLocal(B, P.x, P.z);
+  if (!P.active || P.ctx !== el.ctx || B !== bld(el.b) || floors !== B.floors || !src || !st ||
+      !validFloor(B, f2) || Math.hypot(l.x - src.x, l.z - src.z) > 2) {
+    busy = false; E.fade.classList.remove('on'); return;
+  }
+  const w = toWorld(B, st.x, st.z);
   P.x = w.x; P.z = w.z; P.ctx = ctxOf(B.idx, f2); P.y = floorAt(B, f2); P.air = false; P.vy = 0;
   P.yaw = P.tyaw = bRot(B) + st.yaw + Math.PI; P.vx = P.vz = 0; P.state = 'walk'; P.slot = null; P.emote = null; P.tween = null;
-  setFocus(B.idx, f2);
+  if (f2 === ROOF) {
+    setFocus(-1);
+    cam.yaw = cam.goalYaw = P.yaw + (cam.fp ? Math.PI : .62);
+    if (!cam.fp) cam.pitch = cam.goalPitch = .52;
+  } else setFocus(B.idx, f2);
+  sendState(nowS(), true);
+  P.target = null; promptT = 0;
   cam.target.set(P.x, P.y + 1.1, P.z); cam.goal.copy(cam.target);
   await sleep(170);
   E.fade.classList.remove('on'); busy = false;
-  app.toast(`Floor ${f2 + 1}${B.floors > 1 ? ` of ${B.floors}` : ''}`, '', 1300);
+  app.toast(f2 === ROOF ? 'Roof' : `Floor ${f2 + 1}${B.floors > 1 ? ` of ${B.floors}` : ''}`, '', 1300);
 }
 
 // ------------------------------------------------------------------ input + HUD
 function onKey(e) {
   if (!P.active) return false;
   const c = e.code;
+  if (c === 'KeyY' && app.taxi?.available) { if (!e.repeat) app.taxi.toggle(); return true; }
   if (c === 'Escape') {
+    if (app.taxi?.dismiss()) return true;
     // the first Esc frees the captured mouse (the browser does that itself); only the next one leaves
     if (cam.locked || performance.now() - cam.lockEndedAt < 400) { cam.unlockMouse(); return true; }
     if (app.driving?.id) { if (!e.repeat) leaveDriving(); return true; }
@@ -1012,7 +1175,16 @@ function onKey(e) {
   if (c === 'KeyO' && orderPlace()) { if (!e.repeat) order(); return true; }
   if (c === 'Space') { if (!app.driving?.id && !e.repeat) jump(); return true; }
   if (app.driving?.id) {
-    if (c === 'KeyC') { if (!e.repeat) { resetDriveView(); app.toast('Camera: the usual view behind the car', '', 1500); } return true; }   // (the driving camera)
+    if (c === 'KeyB' && cockpitAsset()) { if (!e.repeat) toggleCockpit(); return true; }
+    if (c === 'KeyC') {
+      if (!e.repeat) {
+        const cabin = cockpitAsset();
+        if (cam.cockpit || !cabin) resetDriveView();
+        if (cabin) toggleCockpit();
+        app.toast(cam.cockpit ? 'Inside · zoom out for chase view' : 'Chase camera reset', '', 1500);
+      }
+      return true;
+    }
     return EAT_CODES.has(c) || ['KeyZ', 'KeyX'].includes(c);
   }
   if (c === 'KeyZ') { if (!e.repeat) emote('wave'); return true; }
@@ -1038,7 +1210,7 @@ function buildHud(root) {
   E.elevGrid.onclick = e => { const b = e.target.closest('[data-f]'); if (b) ride(+b.dataset.f); };
   E.fade = root.appendChild(h('<div id="fade"></div>'));
   E.joy = root.appendChild(h('<div id="joy" class="hidden"><i></i></div>'));
-  E.btns = root.appendChild(h('<div id="pbtns" class="hidden"><button class="btn" data-a="e" title="Interact">E</button><button class="btn" data-a="jump" title="Jump">⤒</button><button class="btn hidden" data-a="brake" title="Brake (hold; with the stick forward from a stop: burnout)">Brake</button><button class="btn chat" data-a="chat" title="Chats with your agents">💬</button></div>'));
+  E.btns = root.appendChild(h('<div id="pbtns" class="hidden"><button class="btn" data-a="e" title="Interact">E</button><button class="btn" data-a="jump" title="Jump">⤒</button><button class="btn hidden" data-a="brake" title="Brake (hold; with the stick forward from a stop: burnout)">Brake</button><button class="btn hidden" data-a="view" title="Cockpit / chase camera">View</button><button class="btn chat" data-a="chat" title="Chats with your agents">💬</button></div>'));
   const knob = E.joy.querySelector('i');
   const moveJoy = e => {
     const r = E.joy.getBoundingClientRect(), r0 = r.width / 2;
@@ -1070,6 +1242,7 @@ function buildHud(root) {
     if (b.dataset.a === 'e') interact();
     else if (b.dataset.a === 'jump') { if (app.driving?.id) hold('handbrake', b, e); else jump(); }
     else if (b.dataset.a === 'brake') { if (app.driving?.id) hold('brake', b, e); }
+    else if (b.dataset.a === 'view') toggleCockpit();
     else if (b.dataset.a === 'chat') document.querySelector('#floatbtns .fb-chat .chat:not([disabled])')?.click();   // the chat window (ui/chat.js)
   });
 }

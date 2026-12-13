@@ -1,11 +1,12 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+import { updatePlantings } from './render/urban-plants.js';
 // Boot + frame loop. Modules register here; everything else talks through core/state.js (S + bus).
 import * as THREE from 'three';
 import { S, bus, setWorld, setFocus, select, viewGrid } from './core/state.js';
 import { AutoResolution } from './core/autores.js';
 import { FramePace } from './core/framepace.js';
 import { rf } from './core/render-flags.js';
-import { Net, getJSON } from './core/net.js';
+import { Net } from './core/net.js';
 import { auth } from './core/auth.js';
 import { pref } from './core/prefs.js';
 import { readEnvelope, homeEnvelope, applyFrame } from './core/home-frame.js';
@@ -13,6 +14,7 @@ import { Stage, GU } from './render/scene.js';
 import { CityCamera } from './render/camera.js';
 import { UnderwaterFX } from './render/underwater-fx.js';
 import { City } from './render/city.js';
+import { configureSignalLamps } from './render/road-signals.js';
 import { Buildings } from './render/buildings.js';
 import { Interiors } from './render/interiors.js';
 import { GOODS, DRESS } from './render/surface-items.js';
@@ -37,9 +39,8 @@ const nextFrame = () => new Promise(r => requestAnimationFrame(() => r()));
 
 // The optional UI / feature modules, started after the core (a failure in one never blocks the world), in this order.
 const MODS = ['./core/sync.js', './core/agents.js', './core/prefs.js', './core/theme.js', './render/traffic.js', './render/weather.js', './audio/mixer.js', './audio/engine.js', './audio/ambience.js', './audio/footsteps.js', './audio/vehicle-sound.js', './audio/radio.js', './audio/voices.js', './core/music.js', './audio/nightlife-music.js', './audio/score.js', './render/venue-motion.js', './render/kitchen-fx.js', './render/labels.js', './ui/docks.js', './ui/ui.js', './render/promo-aircraft.js', './render/ferries.js', './render/airport.js', './render/radio-station.js', './render/art-center.js', './render/docks.js', './render/sea-probe.js', './render/resident-cars.js', './render/car-occupants.js', './render/boats.js', './render/fountains.js', './ui/perfhud.js', './ui/chat.js', './ui/talk-bar.js', './ui/notify.js', './ui/account.js', './ui/editors.js', './ui/place-tool.js', './ui/world-menu.js', './ui/walls-tool.js', './ui/modules-tool.js', './ui/station-panel.js', './render/studio-signs.js', './ui/home.js', './ui/activity.js', './ui/customizer.js', './ui/profile.js', './ui/property.js', './ui/economy.js', './ui/inventory.js', './ui/free-will.js', './ui/mind.js', './ui/agent-studio.js', './ui/sel-feeds.js', './ui/work.js', './ui/roads.js', './ui/lot-tools.js', './ui/ferry-tools.js', './ui/world-modules.js', './ui/terrain-tools.js', './ui/coast-tools.js', './ui/decor-tools.js', './ui/marketing.js', './render/signs.js', './render/art-frames.js', './render/art-lobby.js', './render/debate-hall.js', './render/debate-room.js', './player/vehicles.js', './player/flight.js', './player/boating.js', './render/boat-crew.js', './play/airport-game.js', './play/fishing-game.js', './audio/aircraft-sound.js', './player/player.js', './player/remote.js', './ui/worldmap.js', './ui/social.js', './ui/licence.js', './ui/updates.js', './ui/agent-providers.js', './ui/guide.js', './render/pc-screens.js', './play/machine-play.js', './play/order-up.js', './play/arcade.js', './ui/post-menu.js', './ui/home-base.js', './ui/floor-settings.js', './ui/companions.js', './ui/companion-trade.js', './ui/companion-voice.js', './ui/see-for-agent.js', './ui/music-panel.js', './ui/radio-stations.js'];
-// What isn't in the first picture, started only once the world is on screen (2026-11-24): the animals — their 43
-// species files and their shaders held the loading screen 1 s on a phone's return visit, 5 s on its first, for herds far
-// out in the countryside; the server sends each browser its herds every 2 s, so none is missed by starting later.
+// Wildlife uses its own small shader group. Let its catalogue arrive during
+// lighting without making the first controllable frame wait for all species.
 const LATER = ['./render/wildlife.js'];
 // Each module's download (begun by importMods, all at once: the browser fetches them side by side) and, once the world
 // stands, its start-up (initMod, one after another in the order given). app.bootTimes keeps how long each took, ms:
@@ -92,7 +93,8 @@ async function boot() {
   // 20 seconds). Their code only defines things when it arrives; each is started (init) in MODS order further down.
   importMods(MODS);
   progress(0.05, 'Checking your account…', 'account');
-  await auth.refresh();
+  const { accountReady, takeCity } = await import('./core/startup.js');
+  await accountReady;
   // the residents' library (render/characters.js): the largest download, begun as soon as this visitor may watch
   if (!auth.me?.caps || auth.me.caps['world.view']) crowdPrefetch();
   // a website link (#register, #signin): its dialog at once, over the loading screen; the city keeps loading behind it
@@ -101,8 +103,7 @@ async function boot() {
   progress(0.08, 'Loading the city…', 'city');
   let wj, pj;
   try {
-    if (auth.me && auth.me.caps && !auth.me.caps['world.view']) throw Object.assign(new Error('Sign in to watch'), { status: 401 });
-    [wj, pj] = await Promise.all([getJSON('/api/world'), getJSON('/api/people')]);
+    [wj, pj] = await takeCity();
   } catch (e) {
     if (e.status !== 401 && e.status !== 403) throw e;
     progress(0.05, 'Sign in to watch this world', 'signin');   // the owner or an admin requires sign-in to watch
@@ -114,6 +115,8 @@ async function boot() {
   S.people = pj.people; S.presence = pj.presence || {};
   progress(0.3, 'Building streets…', 'streets'); await nextFrame();
   const stage = app.stage = new Stage(canvas, Q.get('q') || S.quality);
+  configureSignalLamps(stage);
+  stage.atmosphere.suspendMaps=true; // terrain/fog caches must not compete with the first playable view
   const cam = app.cam = new CityCamera(stage.camera, canvas);
   const uwfx = new UnderwaterFX(stage);   // under water: specks and the view's dark edge (render/underwater-fx.js)
   const g = viewGrid(S.world);   // (the city, or without one its island's plain)
@@ -143,6 +146,7 @@ async function boot() {
     const { Terrain } = await import('./render/terrain.js');
     app.terrain = new Terrain(stage, S.world, { quality: stage.q.name });
     stage.scene.add(app.terrain.group);
+    app.terrain.prime?.(stage.camera);
     stage.bigWorld = true;
     cam.bounds = app.terrain.bounds();
     bus.on('terrain', () => { cam.bounds = app.terrain.bounds(); });   // islands of the chain widen the world (WP4.15)
@@ -187,7 +191,10 @@ async function boot() {
   agents.chars.tableTop = (x, z, highest, far) => inter.tableTopAt(x, z, highest, far);   // (a laptop on the table's own top)
   bus.on('focus', () => applyFocus());
   net.connect();
-  await new Promise(res => { if (net.synced) res(); else { const off = bus.on('synced', () => { off(); res(); }); setTimeout(res, 5000); } });
+  if (!net.synced) await new Promise(resolve => {
+    const finish = () => { off(); clearTimeout(timer); resolve(); };
+    const off = bus.on('synced', finish), timer = setTimeout(finish, 5000);
+  });
   // optional UI / feature modules (loaded after the core so a failure there never blocks the world)
   progress(0.8, 'Waking the city…', 'waking');
   for (const [mi, mod] of MODS.entries()) {
@@ -216,6 +223,7 @@ async function boot() {
     // The camera rides on the ground over the island's hills — except while looking inside a building, where it sits at
     // the floor being looked at (riding the ground pulled it back down to the street: broken since the island arrived).
     if (app.terrain && !app.player?.active && S.focus.b < 0) app.terrain.followGround(cam, dt);
+    cam.inspectFloor = S.mode === 'explore' && S.focus.b >= 0 && !cam.follow;
     cam.update(dt);
     if (app.terrain) app.terrain.keepCameraAbove(stage.camera, cam);
     // the camera under water (diving, in first person — any other camera stays over the water): the water's look
@@ -226,6 +234,7 @@ async function boot() {
     const inB = app.blds ? app.blds.cameraIn(stage.camera.position, stage.camera.near) : -1;
     GU.uInB.value = inB === S.focus.b ? -1 : inB;   // a building looked inside keeps its own cut
     stage.update(S.hour, cam.target, cam.dist, now / 1000);
+    updatePlantings(app);
     if (stage.q.shadows) city.updateShadowSplit(stage.sun.target.position.x, stage.sun.target.position.z, stage.sun.shadow.camera.right);
     GU.uIndoor.value = 0.1 + 0.32 * stage.state.night;
     { const u = agents.chars.uniforms; u.uIndoor.value = GU.uIndoor.value; u.uNight.value = GU.uNight.value;
@@ -254,10 +263,13 @@ async function boot() {
     || cam.goal.distanceToSquared(cam.target) > 0.01 || Math.abs(cam.goalDist - cam.dist) > 0.05 || Math.abs(cam.goalYaw - cam.yaw) > 0.002 || Math.abs(cam.goalPitch - cam.pitch) > 0.002);
   bus.on('postframe', (dt, now) => { if (pace.idle || pace.mode === '30' || pace.covered) AR.rest(now); else AR.frame(now); });   // (slowed on purpose: not a GPU falling behind)
   // Compile the scene's shaders and draw one frame while the loading screen still covers it, so the first visible frame
-  // is not the long one. Bounded: a slow driver never holds the loading screen longer than 4 s. The sky's light (the
-  // scene's environment map) is made first: a material compiled without it is a different shader from the one it draws with.
+  // is not the long one. Make the sky's environment map first: a material compiled
+  // without it uses a different shader from the one it draws with.
   stage.update(hourOverride ?? (net.clock ? hourAt(net.clock, net.simNow()) : 12), cam.target, cam.dist, performance.now() / 1000);
+  updatePlantings(app);
   progress(0.93, 'Lighting up the world…', 'lighting');
+  importMods(LATER);
+  const late = Promise.all(LATER.map(initMod));
   // the residents' models that have arrived go up now, behind the loading screen, and are compiled with the rest below
   // (render/characters.js settle) — not one a frame once the world shows
   await agents.chars.settle();
@@ -266,14 +278,37 @@ async function boot() {
   // and what the first floor looked into is drawn with, people's shadows and what they hold, food on tables (stand-ins:
   // render/warm.js), so opening the first buildings compiles nothing (it held ~1.2 s on the phone, 2026-11-06)
   const stand = { draw: [], shadow: [] }; inter.standIns(stand); agents.chars.standIns(stand); agents.food.standIns(stand);
+  // A transparent material seen from both sides is drawn by three.js in two passes, back then front, and each pass marks it
+  // changed: its program is looked up again twice an object, every frame (on a phone, a tenth of the frame's JavaScript).
+  // The see-through things here are flat (water, banners, glows, beams): one pass draws them alike. A sweep every two
+  // seconds catches those made since; userData.twoPass keeps a material's two passes.
+  const singlePass = o => {
+    const m = o.material;
+    if (!m) return;
+    for (const x of Array.isArray(m) ? m : [m]) {
+      if (x.transparent && x.side === THREE.DoubleSide && !x.userData.twoPass) x.forceSinglePass = true;
+    }
+  };
+  // Set the drawing policy *before* compiling, not after the expensive first
+  // frame. Otherwise each flat material warms two passes we won't draw again.
+  stage.scene.traverse(singlePass);
+  stand.draw.forEach(singlePass);
+  let passAt = performance.now();
+  bus.on('postframe', (dt, now) => {
+    if (now - passAt < 2000) return;
+    passAt = now;
+    stage.scene.traverse(singlePass);
+  });
   // (compiled the way this quality draws them, render/scene.js; the phone needs ~5 s for them all, so up to 10 s here)
-  await Promise.race([Promise.all([stage.compileForDrawing(), compileStandIns(stage, stand)]), new Promise(r => setTimeout(r, 10000))]).catch(() => {});
+  await Promise.race([Promise.all([stage.compileForDrawing(), compileStandIns(stage, stand), stage.postCompile]), new Promise(r => setTimeout(r, 10000))]).catch(() => {});
   if (warm) { stage.scene.remove(warm); warm.userData.dispose(); }
   if (chWarm) stage.scene.remove(chWarm);
   stage.warmPasses();
+  // Priming already ran alongside the city. Only on a late worker, allow
+  // the shared base cover to arrive before the first draw, never all details.
+  const coverUntil = performance.now() + 1200;
+  while (app.terrain?.waitingForCover?.() && performance.now() < coverUntil) await nextFrame();
   step(performance.now());
-  if (window.__mvwLoading) window.__mvwLoading.done('Welcome!');   // the art bursts, then the screen fades (class 'done')
-  else setTimeout(() => document.getElementById('loading')?.classList.add('done'), 150);
   app.step = step;
   app.hold = false;
   // How often the sun's shadows are redrawn. Phones drawing 60 a second: every other frame (the sun barely moves; a
@@ -306,20 +341,16 @@ async function boot() {
   // (whether a window covers the world, looked at ten times a second, not at every display frame: 120 a second on some phones)
   let coverAt = -1e9, coverNow = false;
   const loop = (now) => { requestAnimationFrame(loop); if (now - coverAt > 100) { coverAt = now; coverNow = covered(); } pace.cover(coverNow, now); if (!app.hold && pace.due(now, camBusy())) step(now); };
-  // A transparent material seen from both sides is drawn by three.js in two passes, back then front, and each pass marks it
-  // changed: its program is looked up again twice an object, every frame (on a phone, a tenth of the frame's JavaScript).
-  // The see-through things here are flat (water, banners, glows, beams): one pass draws them alike. A sweep every two
-  // seconds catches those made since; userData.twoPass keeps a material's two passes.
-  let passAt = 0;
-  bus.on('postframe', (dt, now) => {
-    if (now - passAt < 2000) return; passAt = now;
-    stage.scene.traverse(o => { const m = o.material; if (!m) return; for (const x of Array.isArray(m) ? m : [m]) if (x.transparent && x.side === THREE.DoubleSide && !x.forceSinglePass && !x.userData.twoPass) x.forceSinglePass = true; });
-  });
+  stage.atmosphere.suspendMaps=false;
   requestAnimationFrame(loop);
+  // Let the real input/render loop present a frame before starting the fade.
+  // No sleep or dependency on optional downloads, shader caches or a target FPS.
+  await nextFrame();
   app.ready = true;
+  if (window.__mvwLoading) window.__mvwLoading.done('Welcome!');   // the art bursts, then the screen fades (class 'done')
+  else setTimeout(() => document.getElementById('loading')?.classList.add('done'), 150);
   aboPrefetch(S.world, 1500, () => dressPrefetch(S.world, DRESS.q));   // (the Amazon models the world's pieces use, then the dressing's, readied in the background: render/abo-models.js)
   bus.emit('ready');   // (a link from a notification opens what it is about: ui/notify.js)
-  // then what waited for the world to show (LATER), one after another, a frame apart from the first
-  requestAnimationFrame(async () => { importMods(LATER); for (const mod of LATER) await initMod(mod); app.lateReady = true; });
+  late.then(() => { app.lateReady = true; });
 }
 boot().catch(err => { console.error('[mvw] boot failed', err); progress(0, 'Failed to start: ' + (err && err.message || err), 'error'); });

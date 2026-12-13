@@ -12,10 +12,20 @@
 // fragment passes on half-float targets: one to move the spectrum on in time, log2(n) butterflies each way (Stockham,
 // both directions in one atlas holding every cascade side by side), one to assemble each cascade's maps.
 import * as THREE from 'three';
+import { seaState } from './water-state.js';
+export { seaState } from './water-state.js';
 
 const G = 9.81;
 /** The waves repeat every LOOP_S seconds (their frequencies are rounded to it): keeps the GPU's phases precise. */
 const LOOP_S = 240;
+
+/** Float wave targets are optional in WebGL2. Keep animated analytic water when a device cannot render them. */
+export function createOceanWaves(renderer, options) {
+  if (!options) return null;
+  const extensions = renderer.extensions;
+  if (!extensions.has('EXT_color_buffer_float') && !extensions.has('EXT_color_buffer_half_float')) return null;
+  return new OceanWaves(renderer, options);
+}
 
 /** A seeded random stream: the sea's phases are fixed; the wind only scales and turns its waves. */
 function rng(seed) {
@@ -42,28 +52,17 @@ function jonswap(w, wp, gamma = 3.3) {
  * The sea state for a weather: wind (m/s) and where it blows to (radians, x toward z), the wind sea's significant
  * height (fetch-limited JONSWAP over `fetch` m of open water) and peak, and a long swell rolling in from offshore.
  */
-export function seaState({ wind = 3, dir = 0, storm = 0, fetch = 30000, swellH = 0.75, swellLen = 140, swellDir = null } = {}) {
-  // (2026-10-03: "a big improvement on the waves ... on the sea": a calm day still has a long swell rolling through
-  // and a lively wind sea on it — the waves read from the shore and from the air)
-  const U = Math.max(2.5, wind + 9 * storm);
-  return {
-    windDir: dir,
-    windHs: Math.min(3.4, 0.0024 * U * Math.sqrt(fetch / G) * (1 + 0.6 * storm)),
-    windWp: 22 * Math.pow(G * G / (U * fetch), 1 / 3),
-    swellHs: swellH * (1 + 1.5 * storm),
-    swellWp: Math.sqrt(G * 2 * Math.PI / swellLen),
-    swellDir: swellDir ?? dir + 0.35,
-  };
-}
 
 const QUAD_VS = /* glsl */`
 in vec3 position;
 void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`;
 
+// RawShaderMaterial does not receive three.js precision defaults. GLSL ES samplers otherwise default to lowp:
+// mobile drivers can lose signed wave coefficients even when float arithmetic is highp. Declare both.
 // Moves the spectrum on to time uT and writes the eight fields' spectra, two to a complex number (A + iB: after the
 // inverse transform, A is the real part and B the imaginary, both fields being real).
 const TIME_FS = /* glsl */`
-precision highp float; precision highp int;
+precision highp float; precision highp int; precision highp sampler2D;
 uniform sampler2D uH0A, uH0B;
 uniform float uT, uW0, uMix;
 uniform vec3 uL;
@@ -79,22 +78,25 @@ void main() {
   vec2 k = 6.2831853 / L * vec2(float(i < uN / 2 ? i : i - uN), float(j < uN / 2 ? j : j - uN));
   float kl = length(k);
   vec4 h0 = mix(texelFetch(uH0A, p, 0), texelFetch(uH0B, p, 0), uMix);   // (a change of wind: waves are linear in the spectrum)
-  float w = floor(sqrt(9.81 * kl) / uW0) * uW0, ph = w * uT;
+  float w = floor(sqrt(9.81 * kl) / uW0) * uW0, ph = -w * uT; // inverse FFT uses +ikx: -wt propagates along the declared wind/swell heading
   vec2 e = vec2(cos(ph), sin(ph));
   vec2 h = cm(h0.xy, e) + cm(h0.zw, vec2(e.x, -e.y));
-  vec2 u = kl > 1e-6 ? k / kl : vec2(0.0);
+  // Nyquist indices are their own negative. Odd derivative operators must
+  // vanish there or the packed second field leaks imaginary energy into height.
+  vec2 oddK=vec2(i==uN/2?0.:k.x,j==uN/2?0.:k.y);
+  vec2 u = kl > 1e-6 ? oddK / kl : vec2(0.0);
   float ik = kl > 1e-6 ? 1.0 / kl : 0.0;
   vec2 mi = vec2(h.y, -h.x), pi = vec2(-h.y, h.x);   // -i h, i h
-  vec2 Dx = mi * u.x, Dz = mi * u.y, Dy = h;
-  vec2 Dyx = pi * k.x, Dyz = pi * k.y;
-  vec2 Dxx = h * (k.x * k.x * ik), Dzz = h * (k.y * k.y * ik), Dxz = h * (k.x * k.y * ik);
+  vec2 Dx = pi * u.x, Dz = pi * u.y, Dy = h; // compress crests, not troughs
+  vec2 Dyx = pi * oddK.x, Dyz = pi * oddK.y;
+  vec2 Dxx = -h * (oddK.x * oddK.x * ik), Dzz = -h * (oddK.y * oddK.y * ik), Dxz = -h * (oddK.x * oddK.y * ik);
   o0 = vec4(Dx + iB(Dz), Dy + iB(Dxz));
   o1 = vec4(Dyx + iB(Dyz), Dxx + iB(Dzz));
 }`;
 
 // One butterfly stage of the inverse FFT along x (within each cascade's block) or z (Stockham: in and out in order).
 const FFT_FS = /* glsl */`
-precision highp float; precision highp int;
+precision highp float; precision highp int; precision highp sampler2D;
 uniform sampler2D uA, uB;
 uniform int uN, uS, uHoriz;
 layout(location = 0) out vec4 o0;
@@ -118,10 +120,11 @@ void main() {
 // A cascade's maps from the transformed fields; foam where the surface folds (its Jacobian drops toward zero), kept and
 // fading where it formed.
 const ASSEMBLE_FS = /* glsl */`
-precision highp float; precision highp int;
+precision highp float; precision highp int; precision highp sampler2D;
 uniform sampler2D uA, uB, uPrev;
 uniform int uN, uC;
 uniform float uLambda, uDecay, uFoamBias, uFoamGain;
+uniform vec3 uBandSigma;
 layout(location = 0) out vec4 oDisp;
 layout(location = 1) out vec4 oDer;
 void main() {
@@ -129,7 +132,11 @@ void main() {
   vec4 a = texelFetch(uA, q, 0), b = texelFetch(uB, q, 0);   // a: Dx, Dz, Dy, Dxz; b: Dyx, Dyz, Dxx, Dzz
   float jxx = 1.0 + uLambda * b.z, jzz = 1.0 + uLambda * b.w, jxz = uLambda * a.w;
   float J = jxx * jzz - jxz * jxz;
-  float foam = max(texelFetch(uPrev, p, 0).w * uDecay, clamp((uFoamBias - J) * uFoamGain, 0.0, 1.0));
+  float sigma=uC==0?uBandSigma.x:uC==1?uBandSigma.y:uBandSigma.z;
+  // Birth belongs to compressed, raised crests; retained foam then thins on the back of the wave.
+  float crest=smoothstep(-.05*sigma,max(.006,1.1*sigma),a.z);
+  float birth=clamp((uFoamBias-J)*uFoamGain,0.0,1.0)*crest*(uC==0?1.0:.35);
+  float foam=max(texelFetch(uPrev,p,0).w*uDecay,birth);
   oDisp = vec4(a.x * uLambda, a.z, a.y * uLambda, foam);
   oDer = vec4(b.x, b.y, uLambda * b.z, uLambda * b.w);
 }`;
@@ -138,8 +145,8 @@ void main() {
 /** How many points the boats' probe answers a frame. */
 export const PROBES = 96;   // (a boat's hull: 35; the moored nearest: 18; a lure, checks)
 const PROBE_FS = /* glsl */`
-precision highp float; precision highp int;
-uniform sampler2D uD0, uD1, uD2, uDr0, uDr1;
+precision highp float; precision highp int; precision highp sampler2D;
+uniform sampler2D uD0, uD1, uD2, uDr0, uDr1, uDr2;
 uniform vec3 uL;
 uniform float uAmp, uN, uW2;
 uniform vec4 uPts[96];
@@ -147,20 +154,28 @@ out vec4 oCol;
 // the sea as its mesh is displaced near the camera (OCEAN_GLSL ocDisp with a metre's sample): all three cascades, each
 // as finely as the mesh takes it (2026-10-15: the finest left out, and the others sharper than drawn, the boats rode a
 // sea a little different from the one on the screen)
-float ocLod(float L) { return max(0.0, log2(uN / L)); }
-vec3 disp(vec2 p) {
-  return textureLod(uD0, p / uL.x, ocLod(uL.x)).xyz + textureLod(uD1, p / uL.y, ocLod(uL.y)).xyz + textureLod(uD2, p / uL.z, ocLod(uL.z)).xyz * uW2;
+float probeWeight(float L,float px){return 1.0-smoothstep(L/24.0,L/6.0,px);}
+vec3 disp(vec2 p,float px) {
+  return textureLod(uD0,p/uL.x,max(0.0,log2(px*uN/uL.x))).xyz*probeWeight(uL.x*4.0,px)
+    + textureLod(uD1,p/uL.y,max(0.0,log2(px*uN/uL.y))).xyz*probeWeight(uL.y,px)
+    + textureLod(uD2,p/uL.z,max(0.0,log2(px*uN/uL.z))).xyz*probeWeight(uL.z,px)*uW2;
 }
 void main() {
   int i = int(gl_FragCoord.x);
-  vec2 p = uPts[i].xy;
+  // Ocean callers keep their >=1 m mesh footprint; refined inland meshes
+  // explicitly request sub-metre footprints and must not be flattened here.
+  vec2 p = uPts[i].xy; float px = max(0.00001,uPts[i].w);
   // (where the displacement moved the water from: two steps back)
-  vec2 q = p - disp(p).xz * uAmp;
-  q = p - disp(q).xz * uAmp;
-  float h = disp(q).y * uAmp * uPts[i].z;
-  vec2 s = (textureLod(uDr0, q / uL.x, 2.0).xy + textureLod(uDr1, q / uL.y, 3.0).xy) * uAmp * uPts[i].z;
+  vec2 q = p - disp(p,px).xz * uAmp * uPts[i].z;
+  q = p - disp(q,px).xz * uAmp * uPts[i].z;
+  q = p - disp(q,px).xz * uAmp * uPts[i].z;
+  float h = disp(q,px).y * uAmp * uPts[i].z;
+  vec4 dr = textureLod(uDr0,q/uL.x,max(0.0,log2(px*uN/uL.x)))*probeWeight(uL.x*4.0,px)
+    + textureLod(uDr1,q/uL.y,max(0.0,log2(px*uN/uL.y)))*probeWeight(uL.y,px)
+    + textureLod(uDr2,q/uL.z,max(0.0,log2(px*uN/uL.z)))*probeWeight(uL.z,px)*uW2;
+  vec2 s = dr.xy*uAmp*uPts[i].z / max(vec2(0.35),vec2(1.0)+dr.zw*uAmp*uPts[i].z);
   float hv = clamp(h / 16.0 + 0.5, 0.0, 1.0) * 65535.0;
-  oCol = vec4(floor(hv / 256.0) / 255.0, mod(hv, 256.0) / 255.0, clamp(s * 2.0 + 0.5, 0.0, 1.0));
+  oCol = vec4(floor(hv / 256.0) / 255.0, mod(hv, 256.0) / 255.0, clamp(s * 0.5 + 0.5, 0.0, 1.0));
 }`;
 
 export class OceanWaves {
@@ -196,7 +211,8 @@ export class OceanWaves {
     const L = new THREE.Vector3(...this.sizes);
     this.timeMat = mat(TIME_FS, { uH0A: { value: this.h0[0] }, uH0B: { value: this.h0[0] }, uMix: { value: 1 }, uT: { value: 0 }, uW0: { value: 2 * Math.PI / LOOP_S }, uL: { value: L }, uN: { value: n } });
     this.fftMat = mat(FFT_FS, { uA: { value: null }, uB: { value: null }, uN: { value: n }, uS: { value: 2 }, uHoriz: { value: 1 } });
-    this.asmMat = mat(ASSEMBLE_FS, { uA: { value: null }, uB: { value: null }, uPrev: { value: null }, uN: { value: n }, uC: { value: 0 }, uLambda: { value: lambda }, uDecay: { value: 0.985 }, uFoamBias: { value: 0.55 }, uFoamGain: { value: 2.2 } });
+    this.bandSigma=new THREE.Vector3(.3,.1,.02);this.targetSigma=this.bandSigma.clone();this.foamTarget=.89;
+    this.asmMat = mat(ASSEMBLE_FS, { uA: { value: null }, uB: { value: null }, uPrev: { value: null }, uN: { value: n }, uC: { value: 0 }, uLambda: { value: lambda }, uDecay: { value: 0.985 }, uFoamBias: { value: 0.55 }, uFoamGain: { value: 3.5 }, uBandSigma: { value: this.bandSigma } });
     this.quad = new THREE.Mesh(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3)), this.timeMat);
     this.quad.frustumCulled = false;
     this.scene = new THREE.Scene(); this.scene.add(this.quad);
@@ -205,13 +221,13 @@ export class OceanWaves {
     this.uniforms = {
       uOcD0: { value: this.maps[0][0].textures[0] }, uOcD1: { value: this.maps[Math.min(1, this.C - 1)][0].textures[0] }, uOcD2: { value: this.maps[this.C - 1][0].textures[0] },
       uOcN0: { value: this.maps[0][0].textures[1] }, uOcN1: { value: this.maps[Math.min(1, this.C - 1)][0].textures[1] }, uOcN2: { value: this.maps[this.C - 1][0].textures[1] },
-      uOcL: { value: L }, uOcAmp: { value: 1 }, uOcN: { value: n },
+      uOcL: { value: L }, uOcAmp: { value: 1 }, uOcN: { value: n }, uOcRms: { value: .35 },
     };
     this.state = null; this.fadeS = 1;
     // probes (boats): positions in, heights and slopes out a frame or two later
     this.probeRT = new THREE.WebGLRenderTarget(PROBES, 1, { depthBuffer: false, stencilBuffer: false });
-    const w2 = this.C >= 3 ? 1 - THREE.MathUtils.smoothstep(1, L.z / 24, L.z / 6) : 0;   // (the finest cascade as the mesh near the camera takes it)
-    this.probeMat = mat(PROBE_FS, { uD0: { value: null }, uD1: { value: null }, uD2: { value: null }, uDr0: { value: null }, uDr1: { value: null }, uL: { value: L }, uAmp: this.uniforms.uOcAmp, uN: { value: n }, uW2: { value: w2 }, uPts: { value: Array.from({ length: PROBES }, () => new THREE.Vector4()) } });
+    const w2 = this.C >= 3 ? 1 : 0;   // (the finest cascade as the mesh near the camera takes it)
+    this.probeMat = mat(PROBE_FS, { uD0: { value: null }, uD1: { value: null }, uD2: { value: null }, uDr0: { value: null }, uDr1: { value: null }, uDr2: { value: null }, uL: { value: L }, uAmp: this.uniforms.uOcAmp, uN: { value: n }, uW2: { value: w2 }, uPts: { value: Array.from({ length: PROBES }, () => new THREE.Vector4()) } });
     this.probeBuf = new Uint8Array(PROBES * 4); this.probeBusy = false; this.probeOut = new Float32Array(PROBES * 3); this.probeCount = 0;
   }
   _gauss(count) {
@@ -224,30 +240,40 @@ export class OceanWaves {
    * is scaled so its significant height comes out as asked.
    */
   setSea(state, fadeS = 4) {
-    const n = this.n, W = n * this.C, raw = new Float32Array(W * n * 2), dk2 = this.sizes.map(L => (2 * Math.PI / L) ** 2);
+    const n = this.n, W = n * this.C, raw = new Float32Array(W * n * 3), dk2 = this.sizes.map(L => (2 * Math.PI / L) ** 2);
     const kBand = c => [c === 0 ? 1e-6 : 2 * Math.PI / this.sizes[c] * 6, c + 1 < this.C ? 2 * Math.PI / this.sizes[c + 1] * 6 : 1e9];
-    let m0w = 0, m0s = 0;
+    let m0w = 0, m0s = 0, m0c=0;
     for (let c = 0; c < this.C; c++) {
       const L = this.sizes[c], [k0, k1] = kBand(c);
       for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
-        const kx = 2 * Math.PI / L * (i < n / 2 ? i : i - n), kz = 2 * Math.PI / L * (j < n / 2 ? j : j - n), k = Math.hypot(kx, kz), o = (j * W + c * n + i) * 2;
+        const kx = 2 * Math.PI / L * (i < n / 2 ? i : i - n), kz = 2 * Math.PI / L * (j < n / 2 ? j : j - n), k = Math.hypot(kx, kz), o = (j * W + c * n + i) * 3;
         if (k < k0 || k >= k1) continue;
         const w = Math.sqrt(G * k), dwdk = G / (2 * w), th = Math.atan2(kz, kx), cut = Math.exp(-((k * 0.012) ** 2));
         // wind sea: spreading narrow at the peak, wider for the short waves (Mitsuyasu)
         const sw = 9 * Math.pow(w / state.windWp, w <= state.windWp ? 5 : -2.5) + 0.6;
         raw[o] = jonswap(w, state.windWp) * spread(th - state.windDir, sw) * dwdk / k * cut * dk2[c];
         // swell: long, narrow, steady
-        raw[o + 1] = jonswap(w, state.swellWp, 6) * spread(th - state.swellDir, 24) * dwdk / k * cut * dk2[c];
-        m0w += raw[o]; m0s += raw[o + 1];
+        raw[o + 1] = jonswap(w, state.swellWp, 4.5) * spread(th - state.swellDir, 14) * dwdk / k * cut * dk2[c];
+        raw[o + 2] = state.crossHs>0 ? jonswap(w,state.crossWp,2.4)*spread(th-state.crossDir,9)*dwdk/k*cut*dk2[c] : 0;
+        m0w += raw[o]; m0s += raw[o + 1]; m0c+=raw[o+2];
       }
     }
-    const sw = m0w > 0 ? (state.windHs / 4) ** 2 / m0w : 0, ss = m0s > 0 ? (state.swellHs / 4) ** 2 / m0s : 0;
+    const sw = m0w > 0 ? (state.windHs / 4) ** 2 / m0w : 0, ss = m0s > 0 ? (state.swellHs / 4) ** 2 / m0s : 0, sc=m0c>0?(state.crossHs/4)**2/m0c:0;
+    const variance=[0,0,0],power=o=>raw[o*3]*sw+raw[o*3+1]*ss+raw[o*3+2]*sc;
     // into the spare spectrum: h0(k) = ξ·sqrt(S Δk² / 4) (ξ: a complex gaussian; with its partner at −k each wave
     // gets the variance S Δk²), and conj(h0(−k)); then blended to from the one shown
     const T = this.timeMat.uniforms, shown = T.uH0B.value, next = shown === this.h0[0] ? this.h0[1] : this.h0[0], d = next.image.data, g = this.gauss;
+    // A new forecast can arrive before the previous blend finishes. Start from the sea actually on screen,
+    // not the previous target (which caused a visible snap during changing storms). Collapse before reusing next.
+    if (this.state && T.uMix.value < 1) {
+      const a = T.uH0A.value.image.data, b = shown.image.data, k = T.uMix.value;
+      for (let i = 0; i < b.length; i++) b[i] = a[i] + (b[i] - a[i]) * k;
+      shown.needsUpdate = true;
+    }
     for (let c = 0; c < this.C; c++) for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
-      const o = j * W + c * n + i, a = Math.sqrt(Math.max(0, raw[o * 2] * sw + raw[o * 2 + 1] * ss) / 4);
-      const im = (n - i) % n, jm = (n - j) % n, om = jm * W + c * n + im, am = Math.sqrt(Math.max(0, raw[om * 2] * sw + raw[om * 2 + 1] * ss) / 4);
+      const o = j * W + c * n + i, a = Math.sqrt(Math.max(0, power(o)) / 4);
+      variance[c]+=power(o);
+      const im = (n - i) % n, jm = (n - j) % n, om = jm * W + c * n + im, am = Math.sqrt(Math.max(0, power(om)) / 4);
       d[o * 4] = g[o * 4] * a; d[o * 4 + 1] = g[o * 4 + 1] * a;
       d[o * 4 + 2] = g[om * 4] * am; d[o * 4 + 3] = -g[om * 4 + 1] * am;
     }
@@ -255,7 +281,9 @@ export class OceanWaves {
     T.uH0A.value = this.state ? shown : next; T.uH0B.value = next; T.uMix.value = this.state ? 0 : 1;
     // whitecaps come easier as the wind rises: scattered on a breezy day, everywhere in a gale
     // (capped: the bigger waves of a gale fold more by themselves; more than this laid a net of foam over everything)
-    this.asmMat.uniforms.uFoamBias.value = Math.min(0.74, 0.5 + 0.28 * state.windHs);
+    this.targetSigma.set(...variance.map(v=>Math.sqrt(Math.max(0,v))));
+    this.foamTarget=.78+.12*Math.min(1,state.windHs/3.0);
+    if(!this.state){this.bandSigma.copy(this.targetSigma);this.asmMat.uniforms.uFoamBias.value=this.foamTarget;this.uniforms.uOcRms.value=this.bandSigma.length();}
     this.fadeS = Math.max(0.1, fadeS);
     this.state = state;
   }
@@ -263,6 +291,9 @@ export class OceanWaves {
   /** Moves the sea on to time t (s). Call once a frame before drawing. */
   update(t, dt) {
     if (!this.state) return;
+    const response=1-Math.exp(-Math.max(0,dt)/Math.max(.3,this.fadeS*.35));
+    this.bandSigma.lerp(this.targetSigma,response);this.uniforms.uOcRms.value=this.bandSigma.length();
+    this.asmMat.uniforms.uFoamBias.value+=(this.foamTarget-this.asmMat.uniforms.uFoamBias.value)*response;
     const T = this.timeMat.uniforms; if (T.uMix.value < 1) T.uMix.value = Math.min(1, T.uMix.value + dt / this.fadeS);
     const r = this.r, prevRT = r.getRenderTarget(), prevXR = r.xr.enabled, ac = r.autoClear;
     r.xr.enabled = false; r.autoClear = false;
@@ -275,7 +306,7 @@ export class OceanWaves {
       this._pass(this.fftMat, dst); [src, dst] = [dst, src];
     }
     const A = this.asmMat.uniforms, k = (this.frame + 1) & 1;
-    A.uA.value = src.textures[0]; A.uB.value = src.textures[1]; A.uDecay.value = Math.exp(-Math.min(dt, 0.1) / 3.2);
+    A.uA.value = src.textures[0]; A.uB.value = src.textures[1]; A.uDecay.value = Math.exp(-Math.min(dt, 0.1) / 2.2);
     for (let c = 0; c < this.C; c++) {
       A.uC.value = c; A.uPrev.value = this.maps[c][1 - k].textures[0];
       this._pass(this.asmMat, this.maps[c][k]);
@@ -288,24 +319,24 @@ export class OceanWaves {
     r.setRenderTarget(prevRT); r.xr.enabled = prevXR; r.autoClear = ac;
   }
   /**
-   * Asks for the surface at up to PROBES points ({ x, z, k }: k scales the waves there, e.g. the shallows' damping); the
+   * Asks for the surface at up to PROBES points ({ x, z, k, px }: k is shoaling attenuation; optional px is the rendered mesh footprint in metres); the
    * answers (height, slope x, slope z) arrive a frame or two later in probeOut, in the order asked.
    */
   probe(points) {
     const P = this.probeMat.uniforms.uPts.value, n = Math.min(PROBES, points.length);
-    for (let i = 0; i < n; i++) P[i].set(points[i].x, points[i].z, points[i].k ?? 1, 0);
+    for (let i = 0; i < n; i++) P[i].set(points[i].x, points[i].z, points[i].k ?? 1, points[i].px ?? 1);
     this.probeWant = n;
   }
   _probe(k) {
     if (!this.probeWant || this.probeBusy) return;
     const U = this.probeMat.uniforms, n = this.probeWant;
     U.uD0.value = this.maps[0][k].textures[0]; U.uD1.value = this.maps[Math.min(1, this.C - 1)][k].textures[0]; U.uD2.value = this.maps[this.C - 1][k].textures[0];
-    U.uDr0.value = this.maps[0][k].textures[1]; U.uDr1.value = this.maps[Math.min(1, this.C - 1)][k].textures[1];
+    U.uDr0.value = this.maps[0][k].textures[1]; U.uDr1.value = this.maps[Math.min(1, this.C - 1)][k].textures[1]; U.uDr2.value = this.maps[this.C - 1][k].textures[1];
     this._pass(this.probeMat, this.probeRT);
     this.probeBusy = true;
     this.r.readRenderTargetPixelsAsync(this.probeRT, 0, 0, PROBES, 1, this.probeBuf).then(() => {
       const b = this.probeBuf, o = this.probeOut;
-      for (let i = 0; i < n; i++) { o[i * 3] = ((b[i * 4] * 256 + b[i * 4 + 1]) / 65535 - 0.5) * 16; o[i * 3 + 1] = (b[i * 4 + 2] / 255 - 0.5) / 2; o[i * 3 + 2] = (b[i * 4 + 3] / 255 - 0.5) / 2; }
+      for (let i = 0; i < n; i++) { o[i * 3] = ((b[i * 4] * 256 + b[i * 4 + 1]) / 65535 - 0.5) * 16; o[i * 3 + 1] = (b[i * 4 + 2] / 255 - 0.5) * 2; o[i * 3 + 2] = (b[i * 4 + 3] / 255 - 0.5) * 2; }
       this.probeCount = n; this.probeBusy = false;
     }, () => { this.probeBusy = false; });
   }
@@ -323,9 +354,9 @@ export class OceanWaves {
  * one vertex or pixel covers.
  */
 export const OCEAN_GLSL = /* glsl */`
-uniform sampler2D uOcD0, uOcD1, uOcD2, uOcN0, uOcN1, uOcN2;
+uniform highp sampler2D uOcD0, uOcD1, uOcD2, uOcN0, uOcN1, uOcN2;
 uniform vec3 uOcL;
-uniform float uOcAmp, uOcN;
+uniform float uOcAmp, uOcN, uOcRms;
 // how much of a cascade shows when one sample covers px metres (its waves span its tile over the map's texels)
 float ocW(float L, float px) { return 1.0 - smoothstep(L / 24.0, L / 6.0, px); }
 vec3 ocDisp(vec2 p, float px) {
@@ -336,12 +367,19 @@ vec3 ocDisp(vec2 p, float px) {
   if (w2 > 0.0) d += textureLod(uOcD2, p / uOcL.z, max(0.0, log2(px * uOcN / uOcL.z))).xyz * w2;
   return d * uOcAmp;
 }
-// slopes (x, z), stretching (dx/dx, dz/dz) and foam at a point; the hardware's mipmaps average the waves out with distance
-void ocSurf(vec2 p, float px, out vec2 slope, out vec2 stretch, out float foam) {
-  vec4 n0 = texture(uOcN0, p / uOcL.x), n1 = texture(uOcN1, p / uOcL.y), n2 = texture(uOcN2, p / uOcL.z);
+// Explicit footprint also lets the coast replace ONLY wavelengths its grid can resolve. Implicit mip selection
+// cannot provide that low-pass sample, and replacing the entire normal erased ripples as the camera approached.
+vec4 ocGradient(vec2 p, float px) {
+  vec3 lod = max(vec3(0.0), log2(max(px, 1e-5) * uOcN / uOcL));
+  vec4 n0 = textureLod(uOcN0, p / uOcL.x, lod.x), n1 = textureLod(uOcN1, p / uOcL.y, lod.y), n2 = textureLod(uOcN2, p / uOcL.z, lod.z);
   float w1 = ocW(uOcL.y * 2.0, px), w2 = ocW(uOcL.z * 2.0, px);
-  slope = (n0.xy + n1.xy * w1 + n2.xy * w2) * uOcAmp;
-  stretch = (n0.zw + n1.zw * w1 + n2.zw * w2) * uOcAmp;
+  return (n0 + n1 * w1 + n2 * w2) * uOcAmp;
+}
+// Slopes, stretching and foam at a point; fine ripples filter out only when smaller than a screen pixel.
+void ocSurf(vec2 p, float px, out vec2 slope, out vec2 stretch, out float foam) {
+  vec4 gradient = ocGradient(p, px);
+  slope = gradient.xy; stretch = gradient.zw;
+  float w1 = ocW(uOcL.y * 2.0, px), w2 = ocW(uOcL.z * 2.0, px);
   foam = texture(uOcD0, p / uOcL.x).w + texture(uOcD1, p / uOcL.y).w * w1;
   #ifdef OC_FOAM2
   foam += texture(uOcD2, p / uOcL.z).w * w2 * 0.5;

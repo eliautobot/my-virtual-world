@@ -8,6 +8,7 @@
 // bass, a microphone). Item-local frame as render/furniture.js: +z the front, y up; the sizes match shared/catalog.js.
 // Light: col(hex, tint, emit): 1 a soft glow by day and night (lamp shades, niches), 2 a lamp at night, 3 bright, 4 flicker
 // (the fire); glass with a glow (halo, emit 7: seen only after dark) for the light round lamps and the stage's beams.
+import { loungePalm } from './potted-palms.js';
 import * as THREE from 'three';
 import { trackPath, gapU, barStools } from '/shared/bar-shape.js';
 import { SINGER, BASSIST, MIC, BASS, BASS_SHAPE, stringZ } from '/shared/stage.js';
@@ -367,15 +368,7 @@ export function addLoungeFurniture(D) {
     f.col('#b5653a'); f.lathe(0.15, 0.08, [[0, 0], [0.12, 0], [0.19, 0.18], [0.16, 0.36], [0.07, 0.44], [0.08, 0.5], [0, 0.48]], 16);
     f.col('#f6f2ea'); for (let k = 0; k < 16; k++) { const a = k / 16 * TAU; f.sph(0.28 + Math.sin(a) * 0.11, 0.18 + Math.cos(a) * 0.11, -0.1, 0.07, 0.07, 0.06, 8, 5); }
   };
-  D.planter_palm = f => {
-    f.tint(); f.lathe(0, 0, [[0, 0], [0.32, 0], [0.42, 0.45], [0.43, 0.5], [0.38, 0.5], [0, 0.46]], 20);
-    f.col('#3d2b1e'); f.cyl(0, 0, 0.38, 0.44, 0.48, 16);
-    for (let i = 0; i < 11; i++) {
-      const a = i * 2.39, lean = 0.25 + (i % 4) * 0.12, len = 1.0 + (i % 3) * 0.35, tx = Math.sin(a) * Math.sin(lean) * len, tz = Math.cos(a) * Math.sin(lean) * len, ty = 0.48 + Math.cos(lean) * len;
-      f.col('#4c6b3c'); f.rod([0, 0.48, 0], [tx, ty, tz], 0.012, 4);
-      f.push(tx, ty, tz, a); rotX(f, -lean - 0.3); f.col(i % 2 ? '#3f6b3a' : '#5a8a4c'); f.sph(0, 0.22, 0, 0.11, 0.28, 0.025, 8, 6); f.pop();
-    }
-  };
+  D.planter_palm = loungePalm;
   D.wall_niche = f => {
     f.col('#e7ddcd'); f.box(-0.6, 0, -0.26, -0.48, 2.45, 0.26); f.box(0.48, 0, -0.26, 0.6, 2.45, 0.26); f.box(-0.6, 2.25, -0.26, 0.6, 2.45, 0.26); f.box(-0.6, 0, -0.26, 0.6, 0.5, 0.26);
     f.col('#f1dfbf', 0, 1); f.box(-0.48, 0.5, -0.26, 0.48, 2.25, -0.2);

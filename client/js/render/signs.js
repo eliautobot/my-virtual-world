@@ -116,8 +116,8 @@ function animateBadges() {
 const keyOf = cr => { let h = 2166136261; const s = JSON.stringify(cr); for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36); };
 /** How much a face glows by day and how much more at night: lit panels (street and metro signs) most, printed
  *  billboards a little (their lamps light them at night), signs inside hardly (the rooms are lit). */
-const GLOW = { lit: [0.26, 0.45], board: [0.07, 0.5], roof: [0.05, 0.45], inside: [0.02, 0.08] };
-const glowOf = s => (s.kind === 'metro' || s.t === 'street_sign' ? 'lit' : s.kind === 'asset' ? 'board' : s.kind === 'roof' ? 'roof' : 'inside');
+const GLOW = { digital: [0.49, 0.64], lightbox: [0.2, 0.64], lit: [0.26, 0.45], board: [0.07, 0.5], roof: [0.05, 0.45], inside: [0.02, 0.08] };
+const glowOf = s => (s.kind === 'metro' || s.t === 'street_sign' ? 'lit' : s.kind === 'asset' ? 'board' : s.kind === 'roof' ? (s.display || 'roof') : 'inside');
 let G = 'board';   // the glow class of the sign being painted (contentOf sets it)
 function material(key, shape, paint, src) {
   const k = `${key}|${shape}|${G}`;
@@ -125,6 +125,20 @@ function material(key, shape, paint, src) {
   if (m) return m;
   const map = texOf(shape).get(`${key}|${shape}`, aspectOf(shape), paint, src);
   m = new THREE.MeshStandardMaterial({ map, emissive: 0xffffff, emissiveMap: map, emissiveIntensity: GLOW[G][0], roughness: 0.88, metalness: 0 });
+  if (G === 'digital') {
+    // Physical diode pitch fades away before subpixel sizes. The image is still the owner's static creative.
+    m.roughness = .35;
+    m.onBeforeCompile = sh => {
+      sh.fragmentShader = sh.fragmentShader.replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+        vec2 cell = vMapUv * vec2(240.,80.);
+        vec2 fw = fwidth(cell);
+        float edge = max(abs(fract(cell.x)-.5),abs(fract(cell.y)-.5));
+        float mask = 1. - .58*smoothstep(.34,.49,edge)*(1.-smoothstep(.12,.54,max(fw.x,fw.y)));
+        diffuseColor.rgb *= mask;
+        totalEmissiveRadiance *= mask;`);
+    };
+    m.customProgramCacheKey = () => 'roof-led-1';
+  }
   m.userData.key = k; m.userData.tex = `${key}|${shape}`; m.userData.glow = GLOW[G];
   mats.set(k, m);
   return m;
@@ -183,7 +197,7 @@ function buildRoof() {
     B.roofSigns.forEach((sg, k) => {
       const F = roofSignFace(B, sg), g = new THREE.Group();
       g.position.set(F.x, F.y, F.z); g.rotation.y = F.yaw; group.add(g);
-      const s = { key: `r:${B.idx}:${k}`, kind: 'roof', b: B.idx, k, g, faces: [face({ x: 0, y: 0, z: 0.012, w: F.w, h: F.h, yaw: 0 }, g)], space: null, slot: roofSlot(B, k), shape: 'wide', cr: sg.cr || null, blocked: !!sg.blocked, mine: mine(B), reach: 'aim', label: `${B.name}'s rooftop billboard`, next: 0 };
+      const s = { key: `r:${B.idx}:${k}`, kind: 'roof', display: sg.display === 'digital' || sg.display === 'lightbox' ? sg.display : null, b: B.idx, k, g, faces: [face({ x: 0, y: 0, z: 0.012, w: F.w, h: F.h, yaw: 0 }, g)], space: null, slot: roofSlot(B, k), shape: 'wide', cr: sg.cr || null, blocked: !!sg.blocked, mine: mine(B), reach: 'aim', label: `${B.name}'s rooftop billboard`, next: 0 };
       signs.push(s);
       if (!sg.blocked) addBadge(s, F);
     });

@@ -1,6 +1,7 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
 // Renderer, scene, sky dome, sun/moon, fog, environment map, time of day, post-processing.
 import * as THREE from 'three';
+import {InlandCapture} from './inland-capture.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
@@ -9,19 +10,11 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { Outline } from './outline.js';
 import { rf } from '../core/render-flags.js';
 import { clamp, smoothstep } from '../core/util.js';
-import { SNOW_LINE } from '/shared/terrain.js';
+import { AtmospherePass, AtmosphereRenderPass } from './atmosphere.js';
+import { compilePostProcessing } from './warm.js';
 
-/**
- * The atmosphere (2026-10-04: "some kind of atmosphere haze, not fog because I don't want it to fully block far
- * distances, but a bit hazy so that details like waterfalls don't get made out from farther distances. Also around
- * mountains there should be a mist around those heights with snow ... and around very tall mountains fog/mist"), for
- * every material that takes fog (three's fog chunks, replaced once here):
- * - haze: aerial perspective — the view fades toward the horizon's colour with distance, a fifth at 1 km, two fifths at
- *   2.5 km (halved since: a tenth at 1 km, a fifth at 2.5 km), thinner where the line of sight runs high;
- * - mountain mist: a patchy band from a little under the snowline (shared/terrain.js SNOW_LINE) up past the peaks,
- *   seen more the farther off it is, a little brighter than the haze by day;
- * - the weather's fog (the scene's linear Fog: fog banks and rain close the view in) on top, as before.
- */
+/** Aerial perspective remains in material fog. Local mist/cloud density is integrated once in AtmospherePass,
+ * clipped by scene depth; there is no permanent snowline band and no extra water-material sampler. */
 const HAZE_MAX = 0.31, HAZE_D = 2400;   // (half what it was: 2026-10-04, "reduce the world haze by 50%")
 THREE.ShaderChunk.fog_pars_vertex = `#ifdef USE_FOG
 varying float vFogDepth;
@@ -51,15 +44,7 @@ float mvwFog(out float mist) {
   float d = length(vFogView);
   float hAvg = max(0.0, 0.5 * (cameraPosition.y + wp.y));
   float haze = ${HAZE_MAX.toFixed(2)} * (1.0 - exp(-d / ${HAZE_D.toFixed(1)})) * mix(1.0, 0.5, smoothstep(180.0, 1100.0, hAvg));
-  float L = ${SNOW_LINE.toFixed(1)};
-  float band = smoothstep(L - 130.0, L - 40.0, wp.y) * (1.0 - smoothstep(L + 260.0, L + 420.0, wp.y));
-  mist = 0.0;
-  if (band > 0.0) {
-    // it drifts with the wind (mvwMistOff, metres blown so far), the finer layer a little faster so the banks change shape
-    vec2 q = (wp.xz - mvwMistOff) * 0.0035 + wp.y * 0.002;
-    float n = mvwN(q) * 0.65 + mvwN((q - mvwMistOff * 0.0021) * 2.7 + 5.0) * 0.35;
-    mist = band * smoothstep(0.32, 0.74, n) * 0.68 * smoothstep(40.0, 700.0, d);
-  }
+  mist = 0.0; // terrain-aware 3D mist is composited by the volume pass
   #ifdef FOG_EXP2
   float wf = 1.0 - exp(- fogDensity * fogDensity * vFogDepth * vFogDepth);
   #else
@@ -86,9 +71,9 @@ if (mvwMap > 0.0) {
 }
 #endif`;
 /**
- * The mist's drift reaches every material: three gives each material its own copy of the fog uniforms, so one shared
- * value is handed to each material's uniforms as its shader is built — every material's onBeforeCompile (its own, if it
- * sets one, runs first) adds GU.uMistOff. The program cache key stays the material's own hook's text.
+ * Shared fog/property-map uniforms reach each material's compile hook. Local volume density is now a separate
+ * depth-aware pass; keep the legacy drift uniform compatible with custom materials. Program cache keys remain
+ * the material's own hook text.
  */
 const mistHook = (sh) => { if (sh.uniforms) { sh.uniforms.mvwMistOff = GU.uMistOff; sh.uniforms.mvwMap = GU.uMap; } };
 mistHook.toString = THREE.Material.prototype.onBeforeCompile.toString.bind(THREE.Material.prototype.onBeforeCompile);
@@ -207,7 +192,7 @@ void main() {
   vec3 d = normalize(vDir);
   float h = d.y;
   vec3 col = mix(uHorizon, uZenith, pow(clamp(h, 0.0, 1.0), 0.5));
-  col = mix(col, uGround, smoothstep(0.0, -0.15, h));
+  col = mix(col, uGround, (1.0 - smoothstep(-0.15, 0.0, h)));
   float sd = max(dot(d, uSunDir), 0.0);
   col += uSunCol * (pow(sd, 6.0) * 0.28 + pow(sd, 90.0) * 0.7) * uSunVis;
   col += uSunCol * smoothstep(0.99955, 0.99985, sd) * 14.0 * uSunVis;
@@ -216,13 +201,14 @@ void main() {
   col += vec3(0.22, 0.28, 0.45) * pow(md, 20.0) * 0.35 * uNight;
   if (uNight > 0.02 && h > 0.02) {
     vec3 p = d * 440.0; vec3 c = floor(p); float r = h3(c);
-    if (r > 0.9968) { vec3 f = fract(p) - 0.5; float s = smoothstep(0.24, 0.0, length(f));
+    if (r > 0.9968) { vec3 f = fract(p) - 0.5; float s = (1.0 - smoothstep(0.0, 0.24, length(f)));
       col += vec3(0.9, 0.93, 1.0) * s * uNight * (0.55 + 0.45 * sin(uTime * 1.7 + r * 91.0)) * smoothstep(0.02, 0.25, h); }
   }
   // Overcast skies go grey toward the horizon; storms darker still.
   vec3 grey = mix(vec3(0.6, 0.63, 0.68), vec3(0.24, 0.26, 0.3), uStorm) * (1.0 - 0.85 * uNight) + vec3(0.03, 0.035, 0.05) * uNight;
   col = mix(col, grey, smoothstep(0.55, 1.0, uCover) * 0.85 * smoothstep(-0.05, 0.1, h));
-  if (h > 0.0) {
+  if (h > 0.0 && uCloud > 0.001) {
+    // The main view skips this cheap reflection preview when the volumetric pass is active.
     // Clouds drift with the wind (uCloudOff); cover sets how much of the sky they fill.
     vec2 uv = d.xz / (h + 0.12) * 1.4 + uCloudOff;
     float cl = n2(uv) * 0.55 + n2(uv * 2.3) * 0.3 + n2(uv * 5.1) * 0.15;
@@ -269,7 +255,8 @@ void main() {
 export class Stage {
   constructor(canvas, qualityName) {
     this.q = QUALITY[qualityName] || QUALITY.high;
-    const r = this.renderer = new THREE.WebGLRenderer({ canvas, antialias: this.q.aa && !this.q.bloom, powerPreference: 'high-performance', stencil: false });
+    const r = this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', stencil: false });
+    this.hdr=r.extensions.has('EXT_color_buffer_float')||r.extensions.has('EXT_color_buffer_half_float');
     r.setPixelRatio(this.q.pr);
     r.setSize(window.innerWidth, window.innerHeight, false);
     r.outputColorSpace = THREE.SRGBColorSpace;
@@ -320,28 +307,39 @@ export class Stage {
     this.under = null; this._uwCol = { sea: new THREE.Color('#1c6d7c'), lake: new THREE.Color('#2a6b5a'), river: new THREE.Color('#3a6e5c') }; this._white = new THREE.Color(1, 1, 1);
     this._air = { col: new THREE.Color(), near: 0, far: 0 }; this._fogKeep = new THREE.Color(); this._v2 = new THREE.Vector3(); this.aboveRT = null;
     this.underOnly = [];   // things drawn only under the water (left out of the world above: render/underwater-fx.js)
-    if (this.q.bloom) this.initComposer();
+    this.atmosphere = new AtmospherePass(this);
+    this.inlandOptics = new InlandCapture(this,qualityName);
+    this.initComposer();
+    this.postCompile=compilePostProcessing(this).catch(e=>console.warn('[mvw] effect precompile deferred:',e.message));
     this.outline = new Outline(this);   // (what is picked or under the pointer: outlined over the finished picture)
     window.addEventListener('resize', () => this.resize());
   }
   initComposer() {
     const r = this.renderer, w = window.innerWidth, h = window.innerHeight;
-    const rt = new THREE.WebGLRenderTarget(w * this.q.pr, h * this.q.pr, { type: THREE.HalfFloatType, samples: 4 });
+    const type=this.hdr?THREE.HalfFloatType:THREE.UnsignedByteType;
+    const samples=Math.min(this.q.aa?4:0,r.capabilities.maxSamples);
+    this.sceneTarget=samples?new THREE.WebGLRenderTarget(w,h,{type,samples,depthTexture:new THREE.DepthTexture(w,h,THREE.UnsignedIntType)}):null;
+    // Non-AA Low keeps its two original buffers; a third color buffer would waste memory there.
+    const rt = new THREE.WebGLRenderTarget(w,h,{type,depthBuffer:!samples,depthTexture:samples?null:new THREE.DepthTexture(w,h,THREE.UnsignedIntType)});
     this.composer = new EffectComposer(r, rt);
     this.composer.setPixelRatio(this.q.pr);
     this.composer.setSize(w, h);
-    this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.scenePass=this.sceneTarget?new AtmosphereRenderPass(this,this.sceneTarget):new RenderPass(this.scene,this.camera);
+    this.composer.addPass(this.scenePass);
+    if(!this.sceneTarget)this.composer.addPass(this.atmosphere);
+    if(this.q.bloom&&this.hdr){
     // A pixel any shader got wrong (NaN or infinite, e.g. pow() of a negative number on Direct3D) is put to black here:
     // the bloom's blur would otherwise spread it into black blocks over the screen (2026-10-05: the screen turned
     // black zoomed out over one spot).
     this.composer.addPass(new ShaderPass(SanitizeShader));
     this.bloom = new UnrealBloomPass(new THREE.Vector2(w / 2, h / 2), 0.10, 0.40, 0.88);
     this.composer.addPass(this.bloom);
+    }
     this.composer.addPass(new OutputPass());
     if (rf('sharpen')) { this.sharpen = new ShaderPass(SharpenShader); this.sharpen.enabled = false; this.composer.addPass(this.sharpen); }
   }
   /**
-   * Medium and Low with sharp upscaling, while drawing fewer pixels: the scene is drawn straight into a corner of the
+   * Legacy direct-screen fallback with sharp upscaling (the atmosphere path now uses the composer at every tier): the scene is drawn straight into a corner of the
    * canvas at pr × scale, copied into a texture and drawn back over the whole canvas through the sharpen. (It used to be
    * drawn into a render target, which needs every material's other shader variant — linear, not tone-mapped: the first
    * time the resolution dropped, the phone froze 3.7 s compiling them all, 2026-10-04. Drawn to the canvas, the
@@ -377,23 +375,26 @@ export class Stage {
     r.render(this.upQuad, this.upCam);
   }
   /**
-   * Compile the scene's shaders for how this quality draws them (main.js, under the loading screen): High draws through
-   * the bloom's render target — linear, not tone-mapped — so its materials compile with that target bound (compiled for
+   * Compile the scene's shaders for their linear offscreen target (all atmosphere-enabled quality levels). High
+   * additionally uses bloom. Compile with the target bound (compiled for
    * the canvas, every one of them was built again in the first frame: 4.6 s on the phone, 2026-10-04); the passes after
-   * the scene (bloom, output, sharpen) and Medium's upscale compile here too, so none waits for the first time
+   * the scene (atmosphere, optional bloom, output, sharpen) compile here too, so none waits for the first time
    * automatic resolution drops. obj: only these (stand-ins for what is drawn later: render/warm.js), lit by the scene.
    */
   compileForDrawing(camera = this.camera, obj = this.scene) {
     const r = this.renderer;
-    r.setRenderTarget(this.composer ? this.composer.renderTarget1 : null);
+    r.setRenderTarget(this.sceneTarget || this.composer?.renderTarget1 || null);
     const done = r.compileAsync(obj, camera, this.scene);
     r.setRenderTarget(null);
     return done;
   }
-  /** Draw the passes after the scene once (High: with the sharpen on), or compile Medium's upscale, under the loading screen. */
+  /** Prime effect targets only. The first real step already draws the world under the loading cover;
+   * drawing the entire city/shadows here as well doubled that startup work. */
   warmPasses() {
-    if (this.composer && this.sharpen) { this.sharpen.enabled = true; this.composer.render(); this.sharpen.enabled = (this.resScale ?? 1) < 0.99; }
-    else if (!this.composer && rf('sharpen')) { if (!this.upQuad) this.initUpscale(); this.renderer.compile(this.upQuad, this.upCam); }
+    if(!this.composer)return;
+    const pass=this.scenePass,scene=pass.scene,sharpen=this.sharpen?.enabled;
+    pass.scene=new THREE.Scene();if(this.sharpen)this.sharpen.enabled=true;
+    try{this.composer.render();}finally{pass.scene=scene;if(this.sharpen)this.sharpen.enabled=sharpen;}
   }
   /** Render resolution as a fraction of the quality's pixel ratio (automatic resolution). */
   setResScale(s) {
@@ -408,7 +409,7 @@ export class Stage {
     const w = window.innerWidth, h = window.innerHeight;
     this.camera.aspect = w / h; this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h, false);
-    if (this.composer) { this.composer.setSize(w, h); this.bloom.setSize(w / 2, h / 2); }
+    if (this.composer) { this.composer.setSize(w, h); this.bloom?.setSize(w / 2, h / 2); }
     if (rf('sharpen') && (this.resScale ?? 1) < 0.99) this.sizeUpscale();
   }
   /** Update lighting for world hour h; camTarget/camDist position the shadow frustum. */
@@ -452,7 +453,7 @@ export class Stage {
       this.scene.fog.far = this.scene.fog.near + 1500 + camDist * 2.5;
     }
     // Fog and rain close the view in (fog banks most of all).
-    const thick = Math.max(W.fog, W.rain * 0.55);
+    const thick = this.atmosphere ? W.rain*.18 : Math.max(W.fog, W.rain * 0.55);
     if (thick > 0.01) { const f = this.scene.fog, k = Math.pow(thick, 0.7); f.near += (15 - f.near) * thick; f.far += (f.near + 380 + camDist * 0.9 - f.far) * k; }
     // Under water (2026-10-06: diving, the whole island showed as if through air): the view closes in to the water's
     // own colour, darker the deeper and at night; the sky goes, so the only light from above is what the surface lets
@@ -488,14 +489,18 @@ export class Stage {
     } else {
       L.target.position.copy(camTarget); L.position.copy(camTarget).addScaledVector(dir, 500); L.target.updateMatrixWorld();
     }
+    this.atmosphere.update(hour,t);
+    // Environment reflections retain the inexpensive cloud approximation; the main view uses real volume density.
     // environment map from the sky (refresh when the hour moves on)
-    if (Math.abs(hour - this.envHour) > 0.2 || Math.abs(cover - (this.envCover ?? -1)) > 0.08 || !this.envRT) {
+    if (this.hdr && (Math.abs(hour - this.envHour) > 0.2 || Math.abs(cover - (this.envCover ?? -1)) > 0.08 || !this.envRT)) {
       this.envHour = hour; this.envCover = cover;
       const old = this.envRT;
+      U.uCloud.value=1;
       this.envRT = this.pmrem.fromScene(this.envScene, 0, 0.1, 1000);
       this.scene.environment = this.envRT.texture;
       if (old) old.dispose();
     }
+    U.uCloud.value=this.atmosphere.enabled?0:1;
   }
   /** Under water: whether the surface's window overhead (the sky within ~55° of straight up) can be on the screen. */
   windowInView() {
@@ -511,7 +516,7 @@ export class Stage {
    */
   renderAbove() {
     const r = this.renderer, c = this.camera, dbs = r.getDrawingBufferSize(this._dbsA ??= new THREE.Vector2()), w = Math.max(2, Math.round(dbs.x * 0.7)), h = Math.max(2, Math.round(dbs.y * 0.7));
-    if (!this.aboveRT) { this.aboveRT = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType }); GU.uAbove.value = this.aboveRT.texture; }
+    if (!this.aboveRT) { this.aboveRT = new THREE.WebGLRenderTarget(w, h, { type: this.hdr?THREE.HalfFloatType:THREE.UnsignedByteType }); GU.uAbove.value = this.aboveRT.texture; }
     else if (this.aboveRT.width !== w || this.aboveRT.height !== h) this.aboveRT.setSize(w, h);
     const A = this.aboveCam ??= new THREE.PerspectiveCamera(110, 1, 0.5, 8000);
     c.updateMatrixWorld();
@@ -524,7 +529,8 @@ export class Stage {
     for (const o of hidden) o.visible = false;
     GU.uUwVP.value.multiplyMatrices(A.projectionMatrix, A.matrixWorldInverse);
     const prev = r.getRenderTarget();
-    r.setRenderTarget(this.aboveRT); r.clear(); r.render(this.scene, A); r.setRenderTarget(prev);
+    const cloudPreview=this.skyU.uCloud.value;this.skyU.uCloud.value=1;
+    r.setRenderTarget(this.aboveRT); r.clear(); r.render(this.scene, A); r.setRenderTarget(prev);this.skyU.uCloud.value=cloudPreview;
     for (const o of hidden) o.visible = true;
     f.color.copy(keepCol); f.near = near; f.far = far;
     this.scene.background = bg; this.sky.visible = false; GU.uUnder.value = 1; r.shadowMap.autoUpdate = auto;
@@ -533,6 +539,7 @@ export class Stage {
     this.renderer.info.reset();
     this.sky.position.copy(this.camera.position);
     GU.uAboveOn.value = this.under && this.windowInView() ? (this.renderAbove(), 1) : 0;
+    this.inlandOptics.capture();
     if (this.composer) this.composer.render();
     else if (this.upQuad && (this.resScale ?? 1) < 0.99) this.renderScaled();
     else this.renderer.render(this.scene, this.camera);

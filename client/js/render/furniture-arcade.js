@@ -556,11 +556,28 @@ export function addArcadeFurniture(D) {
     neonLine(f, ring(0, 2.205, 0.045, 12), 0.01, '#22d3ee', 0.008);
   };
   // ---------------------------------------------------------------- the prize corner, the snack bar
+  const ease = t => { const a = Math.min(1, Math.max(0, t)); return a * a * (3 - 2 * a); };
   D.prize_case = f => {
     f.tint(); f.box(-0.75, 0, -0.32, 0.75, 0.55, 0.32);
     f.col('#facc15', 0, 3); f.box(-0.755, 0.5, 0.32, 0.755, 0.53, 0.325);
     f.col('#fef9c3', 0, 1); f.box(-0.72, 0.55, -0.29, 0.72, 0.56, 0.29);
-    for (let i = 0; i < 9; i++) plush(f, -0.6 + i * 0.15, 0.56, (i % 2 ? -0.1 : 0.08), 0.75, PLUSH[(i * 3) % PLUSH.length]);
+    for (let i = 0; i < 9; i++) {
+      const color = PLUSH[(i * 3) % PLUSH.length];
+      if (!f.useSlot || i !== 4) { plush(f, -0.6 + i * 0.15, 0.56, (i % 2 ? -0.1 : 0.08), 0.75, color); continue; }
+      // The featured plush stays inside the glass. Its plinth rises from the lit floor.
+      const lift = c => c.w * ease(c.t / 0.65);
+      f.motion('display-lift', [0, 0.56, 0.08], () => {
+        f.col(C.chrome); f.cyl(0, 0.08, 0.026, 0.56, 0.736, 10);
+      }, (m, c) => m.makeScale(1, Math.max(0.001, lift(c)), 1));
+      f.motion('display-turntable', [0, 0.56, 0.08], () => {
+        f.col(C.dark); f.cyl(0, 0.08, 0.099, 0.543, 0.557, 14);
+        f.col('#facc15'); f.cyl(0, 0.08, 0.099, 0.557, 0.56, 14);
+        plush(f, 0, 0.56, 0.08, 0.75, color);
+      }, (m, c) => {
+        const k = lift(c);
+        m.makeRotationY(k * 0.92 * Math.sin(2.4 * c.t)).setPosition(0, 0.18 * k, 0);
+      });
+    }
     f.col('#38bdf8'); f.sph(-0.35, 0.85, 0.12, 0.06, 0.06, 0.06, 8, 5); f.col('#facc15'); f.box(0.3, 0.56, 0.05, 0.42, 0.68, 0.17);
     f.glass('#e0f2fe'); f.box(-0.74, 0.55, -0.31, 0.74, 1.08, 0.31, 'b');
     f.col(C.chrome); for (const [x, z] of [[-0.74, -0.31], [0.74, -0.31], [-0.74, 0.31], [0.74, 0.31]]) f.box(x - 0.012, 0.55, z - 0.012, x + 0.012, 1.1, z + 0.012);
@@ -572,7 +589,17 @@ export function addArcadeFurniture(D) {
     for (const y of [0.05, 0.5, 0.95, 1.4]) {
       f.col('#e8e1d5'); f.box(-1.15, y, -0.16, 1.15, y + 0.03, 0.2);
       f.col('#fde68a', 0, 1); f.box(-1.15, y + 0.03, 0.19, 1.15, y + 0.045, 0.2);
-      for (let x = -1.0; x <= 1.01; x += 0.25) { plush(f, x, y + 0.03, 0.02, y < 1 ? 0.95 : 1.1, PLUSH[k % PLUSH.length]); k++; }
+      for (let x = -1.0; x <= 1.01; x += 0.25) {
+        const color = PLUSH[k++ % PLUSH.length];
+        if (!f.useSlot || x !== 0 || y !== 0.95) { plush(f, x, y + 0.03, 0.02, y < 1 ? 0.95 : 1.1, color); continue; }
+        // Follow the browse reach, clearing the shelf lip before lifting the bear for a look.
+        f.motion('inspect-prize', [0, 0.98, 0.02], () => plush(f, 0, 0.98, 0.02, 0.95, color), (m, c) => {
+          const reach = c.w * (ease(c.u / 0.2) - ease((c.u - 0.55) / 0.2));
+          const clear = ease((reach - 0.75) * 4);
+          m.makeRotationY(0.45 * clear * Math.sin(TAU * c.u)).setPosition(
+            0.08 * clear, 0.025 * ease(5 * reach) + 0.07 * clear, 0.36 * reach);
+        });
+      }
     }
     f.col('#e8e1d5'); f.box(-1.15, 1.85, -0.16, 1.15, 1.88, 0.2);
     plush(f, 0, 1.88, 0.0, 1.6, '#a16207'); plush(f, -0.7, 1.88, 0.0, 1.3, '#f472b6'); plush(f, 0.7, 1.88, 0.0, 1.3, '#60a5fa');
@@ -581,8 +608,30 @@ export function addArcadeFurniture(D) {
     f.tint(); f.box(-0.34, 0, -0.28, 0.34, 1.6, 0.22);
     screen(f, -0.2, 1.0, 0.2, 1.3, 0.22, '#0c4a6e');
     f.col('#facc15', 0, 1); f.lathe(0, 0.225, [[0.06, 1.13], [0.07, 1.13], [0.07, 1.17], [0.06, 1.17]], 16);
-    f.col(C.black); f.box(-0.12, 0.8, 0.22, 0.12, 0.86, 0.24); f.col(C.chrome); f.box(-0.15, 0.4, 0.22, 0.15, 0.5, 0.28); f.col('#111'); f.box(-0.12, 0.41, 0.24, 0.12, 0.49, 0.285);
-    f.col('#facc15'); for (let i = 0; i < 4; i++) f.cyl(-0.06 + i * 0.04, 0.26, 0.016, 0.415, 0.42, 10);
+    f.col(C.black); f.box(-0.12, 0.8, 0.22, 0.12, 0.86, 0.24);
+    if (!f.useSlot) {
+      f.col(C.chrome); f.box(-0.15, 0.4, 0.22, 0.15, 0.5, 0.28); f.col('#111'); f.box(-0.12, 0.41, 0.24, 0.12, 0.49, 0.285);
+      f.col('#facc15'); for (let i = 0; i < 4; i++) f.cyl(-0.06 + i * 0.04, 0.26, 0.016, 0.415, 0.42, 10);
+    } else {
+      // Spring button and open return tray in place of the baked dark inset.
+      f.motion('vend-button', [0.124, 1.15, 0.224], () => {
+        f.col('#4ade80', 0, 1); f.box(0.09, 1.12, 0.223, 0.158, 1.18, 0.244);
+      }, (m, c) => m.makeTranslation(0, 0, -0.016 * c.w * Math.max(0, Math.sin(2 * TAU * c.u)) ** 2));
+      f.col(C.chrome); f.box(-0.15, 0.4, 0.22, 0.15, 0.412, 0.304); f.box(-0.15, 0.49, 0.22, 0.15, 0.5, 0.28);
+      for (const x of [-0.135, 0.135]) f.box(x - 0.015, 0.412, 0.22, x + 0.015, 0.49, 0.28);
+      f.col('#111'); f.box(-0.12, 0.412, 0.22, 0.12, 0.49, 0.235);
+      for (let i = 0; i < 4; i++) {
+        const x = -0.06 + i * 0.04;
+        f.motion('token-' + i, [x, 0.4145, 0.26], () => {
+          f.col('#facc15'); f.cyl(x, 0.26, 0.016, 0.412, 0.417, 10);
+        }, (m, c) => {
+          const age = c.t - 0.32 - i * 0.13;
+          if (age < 0 || c.w < 0.04) return false;
+          const fall = Math.min(1, age / 0.135), bounce = Math.min(1, Math.max(0, (age - 0.135) / 0.1));
+          m.makeRotationX(0.65 * Math.sin(P * fall)).setPosition(0, 0.068 * (1 - fall * fall) + 0.012 * Math.sin(P * bounce), 0.02 * ease(age / 0.235));
+        });
+      }
+    }
     f.col(C.dark); f.box(-0.34, 1.6, -0.28, 0.34, 1.85, 0.22);
     neonLine(f, ring(0, 1.725, 0.085, 16), 0.235, '#facc15', 0.012);
     f.col('#facc15', 0, 3); f.box(-0.02, 1.68, 0.23, 0.02, 1.77, 0.235);
@@ -596,7 +645,30 @@ export function addArcadeFurniture(D) {
     f.col(C.dark); f.box(-1.6, 0, -0.6, 1.6, 0.92, -0.3);
     f.col('#7f1d1d'); f.box(-1.4, 0.92, -0.55, -0.85, 1.0, -0.3);
     f.glass('#fff7d6'); f.box(-1.38, 1.0, -0.53, -0.87, 1.45, -0.32); f.col('#dc2626'); f.box(-1.4, 1.45, -0.55, -0.85, 1.52, -0.3);
-    f.col('#fde68a', 0, 1); for (let i = 0; i < 26; i++) f.sph(-1.33 + (i % 7) * 0.07, 1.02 + Math.floor(i / 7) * 0.05, -0.5 + (i % 3) * 0.08, 0.025, 0.022, 0.025, 5, 3);
+    f.col('#fde68a', 0, 1);
+    for (let i = 0; i < 26; i++) {
+      const x = -1.33 + (i % 7) * 0.07, y = 1.02 + Math.floor(i / 7) * 0.05, z = -0.5 + (i % 3) * 0.08;
+      if (!f.useSlot || i < 21) { f.sph(x, y, z, 0.025, 0.022, 0.025, 5, 3); continue; }
+      f.motion('popcorn-' + i, [x, y, z], () => f.sph(x, y, z, 0.025, 0.022, 0.025, 5, 3), (m, c) => {
+        const a = Math.min(1, ((c.t + i * 0.31) % 1.17) / 0.43);
+        m.makeTranslation(0, c.w * (0.61 + (i % 3) * 0.12) * a * (1 - a), 0);
+      });
+    }
+    if (f.useSlot) {
+      // Serve the order on the occupied side, sliding it along the worktop to the customer.
+      const x = f.useSlot.x;
+      f.motion('snack-tray', [x, 1.06, 0.18], () => {
+        f.push(x, 1.06, 0.18);
+        f.col(C.dark); f.box(-0.18, 0, -0.12, 0.18, 0.014, 0.12);
+        f.col('#dc2626'); f.cyl(-0.07, 0, 0.063, 0.014, 0.15, 12, 0.088);
+        f.col(C.white); f.cyl(-0.07, 0, 0.072, 0.054, 0.081, 12, 0.077); f.cyl(-0.07, 0, 0.089, 0.14, 0.152, 12);
+        f.col('#fde68a'); f.sph(-0.07, 0.15, 0, 0.08, 0.046, 0.08, 9, 4);
+        for (let j = 0; j < 7; j++) f.sph(-0.07 + 0.055 * Math.cos(TAU * j / 7), 0.167, 0.055 * Math.sin(TAU * j / 7), 0.025, 0.02, 0.025, 5, 3);
+        f.col('#2563eb'); f.cyl(0.095, 0, 0.042, 0.014, 0.17, 10, 0.056);
+        f.col(C.white); f.cyl(0.095, 0, 0.06, 0.17, 0.181, 10); f.cyl(0.095, 0, 0.005, 0.181, 0.253, 6);
+        f.pop();
+      }, (m, c) => m.makeTranslation(0, 0, 0.275 * c.w * ease((c.t - 0.26) / 0.85)));
+    }
     f.col('#cbd5e1'); f.box(-0.4, 0.92, -0.55, 0.4, 1.35, -0.32); f.col('#111'); for (let i = 0; i < 4; i++) f.box(-0.3 + i * 0.2 - 0.03, 1.05, -0.32, -0.3 + i * 0.2 + 0.03, 1.12, -0.29);
     ['#dc2626', '#16a34a', '#2563eb', '#f59e0b'].forEach((c, i) => { f.col(c, 0, 1); f.box(-0.33 + i * 0.2, 1.22, -0.32, -0.27 + i * 0.2, 1.3, -0.318); });
     f.col(C.white); for (let i = 0; i < 4; i++) f.cyl(0.8 + i * 0.12, -0.42, 0.04, 0.92, 1.12 - (i % 2) * 0.05, 10);

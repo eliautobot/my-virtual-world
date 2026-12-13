@@ -2,7 +2,8 @@
 
 - **The world**: an island of 100 × 100 ft lots with roads (signals, bridges, lane profiles), parks, plazas, coasts,
   farmland, meadows, rivers, lakes and mountains; wildlife on land and in the water; weather and a day and night on a
-  shared clock that administrators may speed up, pause or skip (`world.clock`).
+  shared clock that administrators may speed up, pause or skip (`world.clock`), or set to keep real time in a time zone
+  ([the world clock](world-clock.md)).
 - **Residents**: thousands of people generated from the world's seed, each with traits, a home, a job, a schedule and
   needs (hunger, energy, social, fun, hygiene). The simulation plans their days as motion plans the browser plays back:
   work shifts, meals at home or out (cafés, restaurants, venues with menus), errands, leisure, sleep.

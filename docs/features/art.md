@@ -96,6 +96,10 @@ Gallery layout). Nobody hangs art there for good: its walls are **booked** for s
   walls on the hall's plan — free, taken then (and by what), or yours. Several shows are on in one hall at once, each on its
   own walls; a show hangs only on its walls (`not_your_wall`); two shows never share a wall at the same time (`clash`).
   At the Art Center a show is always booked by the wall; on a member's own floor a show without walls takes the whole floor.
+- **Its receptionist**: an administrator may post an agent of theirs at the reception desk (the desk's ⋯, or the
+  agent's Studio → Places). Talking with visitors at work (its Visitors choice: Work), it is told the Art Center's
+  schedule, live from its own bookings, at every message: each hall's shows on now and coming up, their walls and times
+  in the agent's time zone, how many walls are free now, and the booking rules (`server/mind/venue.js`).
 - **Only whoever booked a show changes it** — its words, times, walls, works — or calls it off; nobody else, not even the
   owner of an agent that booked one. **Administrators have full control**: they change, move or call off any show, and hide
   one that breaks the rules.

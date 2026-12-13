@@ -134,6 +134,7 @@ function frame() {
   ctx.kick = ctx.on ? Math.pow(1 - (((ctx.beat % 1) + 1) % 1), 6) : 0;
   GU.uBeat.value = ctx.beat; GU.uBeatOn.value = ctx.on ? 1 : 0;
   users.clear();
+  inter?.motion?.update(app, ctx.t);
   // (a machine being played for real moves its own parts: play/machine-play.js — the moles of the game, its sliding hoop)
   if (inter?.foc?.anim?.length) inter.animateParts((e, part, M) => { const mp = app.machinePlay?.move(e, part, M); if (mp !== undefined) return mp; const fn = MOVES[part.info?.kind]; return fn ? fn(e, part, M, ctx) : false; });
 }

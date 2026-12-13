@@ -10,9 +10,10 @@
 // drive; the dark name block by the road. Built in code in the module's own frame (s across, f along: FB's x and z), one
 // mesh an Art Center.
 import * as THREE from 'three';
+import { Plantings } from './urban-plants.js';
 import { S, bus } from '../core/state.js';
 import { getJSON } from '../core/net.js';
-import { FB, treeRound } from './furniture.js';
+import { FB } from './furniture.js';
 import { makeFurnMat } from './mats.js';
 import { lettering } from './airport.js';
 import { modulesOf } from '/shared/world-modules.js';
@@ -42,7 +43,7 @@ export function init(a) {
 }
 
 // ------------------------------------------------------------------ the grounds and the built things on them
-function grounds(m) {
+function grounds(m, plants) {
   const f = new FB(), G = -0.05, P0 = G - 0.02, P1 = G + 0.015, M1 = G + 0.03;
   f.push(m.x, m.y, m.z, m.rot);
   for (const [s0, f0, s1, f1, kind] of ARTC_SURFACES) if (SURF[kind]) { f.col(SURF[kind]); f.box(s0, P0, f0, s1, P1, f1, 'b'); }
@@ -72,7 +73,10 @@ function grounds(m) {
     f.col(STONE); f.box(B.s0 - 0.3, G, B.f0 - 0.3, B.s1 + 0.3, G + 0.45, B.f1 + 0.3, 'b');
     f.col('#4d5b36'); f.box(B.s0, G + 0.3, B.f0, B.s1, G + 0.5, B.f1, 'b');
     const n = Math.max(1, Math.round((B.f1 - B.f0) / 3.5));
-    for (let i = 0; i < n; i++) { f.push((B.s0 + B.s1) / 2, G + 0.5, B.f0 + (B.f1 - B.f0) * (i + 0.5) / n); treeRound(f, 5.2, 0.8, k * 7 + i, '#5d8a45'); f.pop(); }
+    for (let i = 0; i < n; i++) {
+      const z = B.f0 + (B.f1 - B.f0) * (i + 0.5) / n;
+      plants.add('tree', (B.s0 + B.s1) / 2, G + 0.5, z, k * 7 + i, '#5d8a45', .8);
+    }
   }
   prism(f, G);
   wing(f);
@@ -228,16 +232,19 @@ function build() {
   for (const m of list) {
     const key = `${m.id}:${m.x}:${m.z}:${m.rot}:${m.y}:${m.name}`; keep.add(key);
     if (built.has(key)) continue;
-    const G = grounds(m), mesh = new THREE.Mesh(G.geo, gmat); mesh.receiveShadow = true; mesh.castShadow = true; mesh.name = `artcenter-${m.id}`;
+    const plants = new Plantings(null, m);
+    const G = grounds(m, plants), mesh = new THREE.Mesh(G.geo, gmat); mesh.receiveShadow = true; mesh.castShadow = true; mesh.name = `artcenter-${m.id}`;
     if (G.glass) mesh.add(new THREE.Mesh(G.glass, glassMat));
     // the fountain's water (its show: render/art-fountain.js)
     const FW = fountainWater(), w = new THREE.Mesh(FW.geo, FW.mat), c = toWorldAt(m, ARTC_FOUNTAIN.s, ARTC_FOUNTAIN.f);
     w.position.set(c.x, m.y - 0.05, c.z); w.rotation.y = m.rot; w.renderOrder = 2; w.castShadow = false; w.receiveShadow = false; mesh.add(w);
     const bt = { mesh, banners: extras(m, mesh), at: { x: m.x, z: m.z }, b: Number.isInteger(m.terminal) ? m.terminal : -1, m };
     paintBanners(bt, m);
+    plants.attach(mesh);
     built.set(key, bt); group.add(mesh);
   }
   for (const [key, b] of built) if (!keep.has(key)) {
+    b.mesh.plants.dispose();
     group.remove(b.mesh); b.mesh.geometry.dispose();
     b.mesh.traverse(c => { if (c === b.mesh) return; if (c.geometry !== fountainWater().geo) c.geometry?.dispose(); if (c.material && c.material !== glassMat && c.material !== fountainWater().mat) { c.material.map?.dispose(); c.material.dispose(); } });
     built.delete(key);
@@ -255,6 +262,10 @@ function update() {
   if (!built.size) return;
   const c = app.stage.camera.position;
   let near = false;
-  for (const b of built.values()) { b.mesh.visible = Math.hypot(b.at.x - c.x, b.at.z - c.z) < FAR; near ||= b.mesh.visible; }
+  for (const b of built.values()) {
+    b.mesh.visible = Math.hypot(b.at.x - c.x, b.at.z - c.z) < FAR;
+    if (b.mesh.visible) b.mesh.plants.update(app.stage);
+    near ||= b.mesh.visible;
+  }
   if (near && performance.now() - showsAt > (showsAt ? 120000 : 0)) loadShows();   // (what is on: when one is in sight, every 2 minutes, at once after a change)
 }

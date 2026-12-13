@@ -10,6 +10,7 @@
 import * as THREE from 'three';
 import { bus } from '../core/state.js';
 import { GU } from './scene.js';
+import { waterImpulse } from './water-disturbances.js';
 
 export const HMAX = 0.3;   // m of rise (or fall) a channel's full value stands for
 
@@ -226,6 +227,7 @@ class WaterMarks {
    * first), a patch of foam pr m across (pfoam) and stirred water (aer) fading over plife s.
    */
   splash(x, y, z, { r = 2, life = 1.6, amp = 0.04, lam = 0.3, foam = 0, pfoam = 0, pr = 0.4, aer = 0, plife = 2 } = {}) {
+    waterImpulse(x,y,z,{radius:Math.max(.4,pr*.7),velocity:Math.min(2.5,amp*9)});
     if (this.live.length >= SPOTS) this.live.shift();
     this.live.push({ x, z, t: GU.uTime.value, life, r, amp, lam, foam, pfoam, pr, aer, plife });
     this.level = y;

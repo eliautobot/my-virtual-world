@@ -10,11 +10,13 @@
 // floats, white fascia, fingers with fenders, cleats, power pedestals and guide piles. The store is a building of the
 // world (its own renderer). Lights glow at night (the furniture material's emissive channel). The boats: player/boating.js.
 import * as THREE from 'three';
+import { Plantings } from './urban-plants.js';
 import { S, bus } from '../core/state.js';
 import { FB } from './furniture.js';
 import { makeFurnMat } from './mats.js';
 import { DOCKS, waterOf, rampOf, toWorldAt } from '/shared/dock-layout.js';
 import { modulesOf, boatSlips } from '/shared/world-modules.js';
+import { MarineBatch } from './marine-batch.js';
 import { boatGeometry, HULL_FORM } from './boat-models.js';
 import { hullAt, waterMarks } from './water-marks.js';
 import { boatQuat, BOATS } from '/shared/boat-model.js';
@@ -48,7 +50,7 @@ export function init(a) {
   };
 }
 /**
- * The boats in their slips: one instanced mesh a type. The nearest few ride the sea the screen shows (2026-10-15 — the
+ * The boats in their slips: near and distant batches by type. The nearest few ride the sea the screen shows (2026-10-15 — the
  * product owner: "the boats need to react properly to waves"): its height at the bow and either side of the stern (the
  * probe the boats out use, render/sea-probe.js), they rise, pitch and roll with it, a little behind (their weight); the
  * rest bob gently. Drawn only.
@@ -56,16 +58,14 @@ export function init(a) {
 const ride = new Map();   // a slip → { y, p, r, w (its water: { level, lake }) }
 let rideT = null;
 function mooredBoats(t) {
-  const n = {}, dt = rideT === null ? 0 : Math.min(0.2, Math.max(0, t - rideT)), c = app.stage.camera.position;
+  const dt = rideT === null ? 0 : Math.min(0.2, Math.max(0, t - rideT)), c = app.stage.camera.position;
   rideT = t;
   const dist = s => Math.hypot(s.x - c.x, s.z - c.z);
   const near = new Set(slips.filter(s => !away.has(s.id) && dist(s) < 300).sort((a, b) => dist(a) - dist(b)).slice(0, 6).map(s => s.id));
   const k = 1 - Math.exp(-dt * 8);
   for (const s of slips) {
     if (away.has(s.id)) { ride.delete(s.id); continue; }
-    let im = boats[s.kind];
-    if (!im) { im = boats[s.kind] = new THREE.InstancedMesh(boatGeometry(s.kind), gmat, 10); im.count = 0; im.castShadow = true; im.frustumCulled = false; im.name = `moored-${s.kind}`; group.add(im); }
-    const j = n[s.kind] || 0; if (j >= im.instanceMatrix.count) continue;
+    const batch = boats[s.kind] ||= new MarineBatch(group, `moored-${s.kind}`, far => boatGeometry(s.kind, far), 94, 10);
     let st = ride.get(s.id);
     if (!st) ride.set(s.id, st = { y: s.y - 0.04, p: 0, r: 0, w: waterUnder(s.x, s.z) });
     const ph = s.x * 0.37 + s.z * 0.21;
@@ -78,11 +78,10 @@ function mooredBoats(t) {
     } else { yT = s.y - 0.04 + Math.sin(t * 1.1 + ph) * 0.04; pT = Math.sin(t * 0.9 + ph) * 0.012; rT = Math.sin(t * 0.7 + ph * 1.3) * 0.025; }
     st.y += (yT - st.y) * k; st.p += (pT - st.p) * k; st.r += (rT - st.r) * k;
     const q = boatQuat({ heading: s.yaw, pitch: st.p, roll: st.r });
-    im.setMatrixAt(j, _m.compose(_p.set(s.x, st.y, s.z), _q.set(q.x, q.y, q.z, q.w), _s));
+    batch.place(_m.compose(_p.set(s.x, st.y, s.z), _q.set(q.x, q.y, q.z, q.w), _s), c);
     hullAt(`moored-${s.id}`, HULL_FORM[s.kind], { m: _m });   // (the water keeps out of it and laps at it)
-    n[s.kind] = j + 1;
   }
-  for (const [kind, im] of Object.entries(boats)) { im.count = n[kind] || 0; im.instanceMatrix.needsUpdate = true; }
+  for (const batch of Object.values(boats)) batch.finish();
 }
 
 // a small, steady dice for the planks' and rocks' variety (the same every build)
@@ -95,22 +94,22 @@ function shade(hex, k) {
 
 /** One dock's geometry, in its frame, heights from its land level (m.y): the water at Wr. groundAt(s, f): the ground's
  *  height there (the terrain's, under the pads), from the land level. */
-function dockGeometry(m, groundAt) {
+function dockGeometry(m, groundAt, plants) {
   const K = DOCKS[m.kind], f = new FB(), Wr = waterOf(m) - m.y, G = -0.05, P0 = G - 0.02, P1 = G + 0.015, M1 = G + 0.03;
   const yOf = v => (typeof v === 'number' ? Wr + v : (v?.l || 0) + G);
   f.push(m.x, m.y, m.z, m.rot);
-  land(f, K, G, P0, P1, M1);
+  land(f, K, G, P0, P1, M1, plants);
   quay(f, m, K, G, Wr, groundAt);
   ramp(f, m, K, G, Wr, groundAt);
   for (const d of K.decks) deck(f, d, yOf(d.y0), yOf(d.y1), Wr, K);
   for (const w of K.walls) if (w[4] > 0.98 && w[4] < 1.2) rail(f, w, yOf(w[5]));   // (the rails: 1.05 m)
   fixtures(f, m, K, G, Wr, yOf);
   f.pop();
-  return f.build().geo;
+  const geo=f.build().geo;geo.userData.waterSolids=waterRocks;return geo;
 }
 
 // ------------------------------------------------------------------ the land
-function land(f, K, G, P0, P1, M1) {
+function land(f, K, G, P0, P1, M1, plants) {
   const L = K.plan;
   for (const [s0, f0, s1, f1, kind] of L.surfaces) { f.col(SURF[kind]); f.box(s0, P0, f0, s1, P1, f1, 'b'); }
   // the promenade's expansion joints; the plaza's paver courses
@@ -127,7 +126,7 @@ function land(f, K, G, P0, P1, M1) {
   // the planted islands between the rows: kerbs round them, a hedge
   for (const [s0, f0, s1, f1] of L.islands) {
     f.col('#c9c5bc'); f.box(s0, G, f0, s1, G + 0.15, f0 + 0.2); f.box(s0, G, f1 - 0.2, s1, G + 0.15, f1); f.box(s0, G, f0, s0 + 0.2, G + 0.15, f1); f.box(s1 - 0.2, G, f0, s1, G + 0.15, f1);
-    f.col('#4f7a3c'); f.box(s0 + 0.6, G, f0 + 0.8, s1 - 0.6, G + 0.75, f1 - 0.8);
+    plants.hedge(s0 + 0.6, f0 + 0.8, s1 - 0.6, f1 - 0.8, G, .75, '#4f7a3c');
   }
   // kerbs along the drive where the lawn and the plaza meet it
   f.col('#c9c5bc'); f.box(L.lawn[2] - 0.18, G, L.lawn[1], L.lawn[2], G + 0.14, L.lawn[3]); f.box(L.lawn[0], G, L.lawn[1], L.lawn[2], G + 0.14, L.lawn[1] + 0.18);
@@ -188,10 +187,11 @@ function lampPost(f, s, z, y, h) {
   f.col('#fff1c8', 0, 2); f.lathe(ax, z, [[0.24, top - 0.26], [0.18, top - 0.42], [0.0, top - 0.44]], 10);
 }
 // ------------------------------------------------------------------ the quay: its wall, cap, rocks at its foot
+let waterRocks=[];
 let rocks = 0;   // (how many rocks the last dock built has at its quay: lab checks)
 function quay(f, m, K, G, Wr, groundAt) {
   const L = K.land, R = K.ramp, foot = Wr - 2.2, gap = [R.f0 - 0.6, R.f1 + 0.6];
-  rocks = 0;
+  rocks = 0; waterRocks=[];
   const spans = [[L.f0, gap[0]], [gap[1], L.f1]];
   for (const [a, b] of spans) {
     f.col('#6d7278'); f.box(-0.55, foot, a, -0.35, G - 0.2, b);                       // the steel sheet piles
@@ -206,7 +206,9 @@ function quay(f, m, K, G, Wr, groundAt) {
       const k = hash(z, a), s = -1.2 - k * 2.2, g = groundAt(s, z);
       if (g > G - 0.3) continue;
       const r = 0.25 + 0.35 * hash(z, 7); rocks++;
-      f.col(shade('#7d7a74', (hash(z, 3) - 0.5) * 0.35)); f.sph(s, g + r * 0.3, z, r * (0.8 + 0.4 * hash(z, 9)), r * 0.65, r * (0.8 + 0.4 * hash(z, 11)), 5, 3);
+      const rx=r*(.8+.4*hash(z,9)),rz=r*(.8+.4*hash(z,11)),cs=Math.cos(m.rot),sn=Math.sin(m.rot);
+      waterRocks.push({centre:[m.x+cs*s+sn*z,m.y+g+r*.3,m.z-sn*s+cs*z],radius:[rx,r*.65,rz],yaw:m.rot});
+      f.col(shade('#7d7a74', (hash(z, 3) - 0.5) * 0.35)); f.sph(s, g + r * 0.3, z, rx, r * 0.65, rz, 5, 3);
     }
   }
 }
@@ -407,17 +409,19 @@ function build() {
     const key = `${m.id}:${m.kind}:${m.x}:${m.z}:${m.rot}:${m.y}:${m.wy}:${m.name}`; keep.add(key);
     if (meshes.has(key)) continue;
     const T = app.terrain, at = (s, fz) => { const p = toWorldAt(m, s, fz); return (T?.pointHeight(p.x, p.z) ?? m.y) - m.y; };
-    const mesh = new THREE.Mesh(dockGeometry(m, at), gmat); mesh.receiveShadow = true; mesh.castShadow = true; mesh.name = `dock-${m.id}`;
+    const plants = new Plantings(null, m);
+    const mesh = new THREE.Mesh(dockGeometry(m, at, plants), gmat); mesh.receiveShadow = true; mesh.castShadow = true; mesh.name = `dock-${m.id}`;
     const signs = dockSigns(m); signs.matrixAutoUpdate = false;   // (in world coordinates: the dock's mesh is not moved)
     mesh.add(signs);
     mesh.userData.at = { x: m.x, z: m.z }; mesh.userData.rocks = rocks;
+    plants.attach(mesh);
     meshes.set(key, mesh); group.add(mesh);
   }
   for (const [key, mesh] of meshes) if (!keep.has(key)) unbuild(key, mesh);
   // (the lamps on its land: their light on the ground after dark — render/lamp-light.js; a lamp's head on its arm, +s)
   setLampHeads('docks', list.flatMap(m => DOCKS[m.kind].plan.lamps.map(([s, fz]) => ({ ...toWorldAt(m, s + 0.62, fz), r: 10, k: 0.75 }))));
 }
-function unbuild(key, mesh) { group.remove(mesh); mesh.geometry.dispose(); for (const c of mesh.children) { c.geometry.dispose(); c.material.map?.dispose(); c.material.dispose(); } meshes.delete(key); }
+function unbuild(key, mesh) { mesh.plants.dispose(); group.remove(mesh); mesh.geometry.dispose(); for (const c of mesh.children) { c.geometry.dispose(); c.material.map?.dispose(); c.material.dispose(); } meshes.delete(key); }
 /** Every dock built again on the next frame (the ground changed under them). */
 function drop() { for (const [key, mesh] of [...meshes]) unbuild(key, mesh); }
 let farCheck = 0;
@@ -429,5 +433,8 @@ function update(dt, now) {
   farCheck = performance.now();
   if (harbours.length > CALM_N) calmNear();
   const c = app.stage.camera.position;
-  for (const mesh of meshes.values()) mesh.visible = Math.hypot(mesh.userData.at.x - c.x, mesh.userData.at.z - c.z) < FAR;
+  for (const mesh of meshes.values()) {
+    mesh.visible = Math.hypot(mesh.userData.at.x - c.x, mesh.userData.at.z - c.z) < FAR;
+    if (mesh.visible) mesh.plants.update(app.stage);
+  }
 }

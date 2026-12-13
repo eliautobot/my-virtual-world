@@ -3,15 +3,17 @@
 // build loads only on the first drive. Automatic uses this browser on every device (measured affordable on phone-class
 // CPUs, and instant controls matter most on mobile networks); server physics stays selectable.
 import { buildingPads } from '/shared/island-build.js';
-import { LocalVehicleSim } from '/shared/vehicle-local.js';
 
 let engine = null;
 export function loadDriveEngine() {
   engine ??= (async () => {
-    const R = (await import('@dimforge/rapier3d-compat')).default;
+    // LocalVehicleSim now reaches Rapier through vehicle-tuning. Keep the entire chain (even the fixed step)
+    // off a spectator's critical path. Preloading and first use share this promise.
+    const [{ default: R }, { VehicleDynamics }, { LocalVehicleSim, LOCAL_STEP }] = await Promise.all([
+      import('@dimforge/rapier3d-compat'), import('/shared/driving-classic/vehicle-dynamics.mjs'), import('/shared/vehicle-local.js'),
+    ]);
     await R.init();
-    const { VehicleDynamics } = await import('/shared/driving-classic/vehicle-dynamics.mjs');
-    return { R, VehicleDynamics };
+    return { R, VehicleDynamics, LocalVehicleSim, LOCAL_STEP };
   })();
   engine.catch(() => { engine = null; });
   return engine;
@@ -19,13 +21,17 @@ export function loadDriveEngine() {
 // One local physics world per loaded city, built ahead of the first drive and reused for every drive.
 let shared = null;
 export async function getLocalSim(world) {
-  const { R, VehicleDynamics } = await loadDriveEngine();
+  // Finish importing before checking shared: preloading and boarding can race, but only one constructs the world.
+  const [{ R, VehicleDynamics, LocalVehicleSim, LOCAL_STEP }, terrain] = await Promise.all([
+    loadDriveEngine(), world.terrain ? import('/shared/terrain.js') : null,
+  ]);
   // On an island (WP4.3) the sim gets the terrain (with its roads) for the ground beyond the city.
   const pads = buildingPads(world), padsKey = JSON.stringify(pads);
   if (shared?.world !== world || shared.terrain !== world.terrain || shared.roads !== world.roads || shared.padsKey !== padsKey) {
     shared?.sim.dispose();
-    const island = world.terrain ? new (await import('/shared/terrain.js')).Island(world.terrain, { roads: world.roads || null, pads }) : null;
+    const island = world.terrain ? new terrain.Island(world.terrain, { roads: world.roads || null, pads }) : null;
     shared = { world, terrain: world.terrain, roads: world.roads, padsKey, sim: new LocalVehicleSim({ RAPIER: R, VehicleDynamics, world, island }) };
+    shared.sim.stepSeconds = LOCAL_STEP;
   }
   return shared.sim;
 }

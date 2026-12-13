@@ -327,6 +327,7 @@ export class FreeWill {
     const ver = a.ver, t0 = this.now();
     this.inFlight++; this.dayCalls++; this.agentCalls.set(e.agentId, (this.agentCalls.get(e.agentId) || 0) + 1); this.stats.asked++;
     const job = { ver, T, type, options, t0, connId: conn.id, price: e.price, agentId: e.agentId, place: snap.place, when: `${WEEKDAYS[mod(day, 7)]} ${formatClock(h)}`, late: null };
+    job.expression = sim.faces?.ask(a.i, request.questions);
     this.pending.set(a.i, job);
     Promise.resolve()
       .then(() => this.decideFn(conn, request, Math.round(windowMs)))
@@ -444,6 +445,8 @@ export class FreeWill {
       out = pick ? { pick: pick.value, conf: Number.isFinite(answer.confidence) ? answer.confidence : null,
         probs: (answer.probabilities || []).filter(x => allowed.has(x.value)).map(x => ({ id: x.value, p: r3(Number(x.probability) || 0) })) } : { error: 'invalid_answer' };
     }
+    if (out.pick && job.expression && !job.late && this.sim?.agents[i]?.ver === job.ver &&
+        this.byPerson.get(i)?.agentId === job.agentId) this.sim.faces?.apply(job.expression, res.answers);
     this.settle(i, job, { ...out, ms, tok, micro });
   }
 

@@ -2,7 +2,7 @@
 // The weather in the browser (WP4.18, wp4-world-spec.md §6.1): the region's timeline (shared/weather.js) from the seed
 // and override the server sends, run every frame on the world clock, so everyone sees the same sky. It sets the sky's
 // cloud cover, light, fog and lightning (render/scene.js), the shared wind (GU.uWind: trees, clouds, rain) and how wet
-// the ground is (GU.uWet), and draws rain as streaks in a box around the camera (GPU-animated, one draw call).
+// the ground is (GU.uWet), and draws rain at three distances around the camera (GPU-animated, one draw call).
 import * as THREE from 'three';
 import { bus, S } from '../core/state.js';
 import { GU } from './scene.js';
@@ -23,6 +23,11 @@ export function init(a) {
   bus.on('msg:weather', take);
   rain = new Rain(a.stage.scene, RAIN[a.stage.q.name] || RAIN.high);
   bus.on('preframe', update);
+  // Wrap drops around this frame's eye, after walking, driving and camera movement.
+  bus.on('frame', (dt, now) => {
+    const wind = GU.uWind.value;
+    rain.update(a.stage.camera, fx ? W.rain : 0, wind.x, wind.z, now / 1000, a);
+  });
 }
 function update(dt, now) {
   const net = app.net, stage = app.stage;
@@ -50,8 +55,8 @@ function update(dt, now) {
   flash = flashAt >= 0 && fx ? flashCurve((now - flashAt) / 1000) : 0;
   if (flash <= 0 && flashAt >= 0 && now - flashAt > 1200) flashAt = -1;
   if (app.terrain) app.terrain.weather = W;
+  stage.weather.wind = W.wind;
   stage.weather.cloud = W.cloud; stage.weather.rain = W.rain; stage.weather.fog = W.fog; stage.weather.storm = W.storm; stage.weather.flash = flash;
-  rain.update(app.stage.camera, fx ? W.rain : 0, wx, wz, now / 1000, app);
 }
 /** Lightning in a storm: flash times come from the seed and the clock, so everyone sees the same flashes. */
 function lightning(w, net, now) {
@@ -88,25 +93,34 @@ class Rain {
     g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     g.setAttribute('aSeed', new THREE.BufferAttribute(seedA, 4));
     g.setAttribute('aEnd', new THREE.BufferAttribute(end, 1));
-    this.u = { uCam: { value: new THREE.Vector3() }, uTime: { value: 0 }, uWind: { value: new THREE.Vector2() }, uDrift: { value: new THREE.Vector2() }, uOpacity: { value: 0 }, uNight: GU.uNight };
+    this.u = { uCam: { value: new THREE.Vector3() }, uTime: { value: 0 }, uWind: { value: new THREE.Vector2() }, uDrift: { value: new THREE.Vector2() }, uClear: { value: .42 }, uOpacity: { value: 0 }, uNight: GU.uNight };
     this.wind = null; this.lastT = null;
     const m = new THREE.ShaderMaterial({
       uniforms: Object.assign(THREE.UniformsUtils.clone(THREE.UniformsLib.fog), this.u), transparent: true, depthWrite: false, fog: true,
       vertexShader: /* glsl */`
         attribute vec4 aSeed; attribute float aEnd;
-        uniform vec3 uCam; uniform float uTime; uniform vec2 uWind, uDrift;
+        uniform vec3 uCam; uniform float uTime, uClear; uniform vec2 uWind, uDrift;
         varying float vA;
         #include <fog_pars_vertex>
         void main() {
+          // The ground hides almost all of a 70 m field at eye height. Spend
+          // part of the same draw budget on nearby drops, even at low quality.
+          float band = fract(aSeed.w * 17.0);
+          vec3 span = band < .50 ? vec3(5.0) : band < .76 ? vec3(14.0) : vec3(${BOX}.0, ${HEIGHT}.0, ${BOX}.0);
           float speed = ${FALL.toFixed(1)} * (0.85 + 0.3 * aSeed.w);
           vec3 vel = vec3(uWind.x * 0.6, -speed, uWind.y * 0.6);
           // falling by time; carried sideways by how far the wind has blown (summed each frame: wind × time slid the whole
           // rain back and forth with every gust)
-          vec3 p = aSeed.xyz * vec3(${BOX}.0, ${HEIGHT}.0, ${BOX}.0) + vec3(uDrift.x, -speed * uTime, uDrift.y);
-          // wrap the drop into the box around the camera
-          p = mod(p - (uCam - vec3(${BOX / 2}.0, ${HEIGHT / 2}.0, ${BOX / 2}.0)), vec3(${BOX}.0, ${HEIGHT}.0, ${BOX}.0)) + uCam - vec3(${BOX / 2}.0, ${HEIGHT / 2}.0, ${BOX / 2}.0);
-          p += normalize(vel) * 0.55 * aEnd;
-          vA = 1.0 - aEnd * 0.8;
+          // All widths divide the wind wrap distance. Anchor each layer in
+          // the world and fade its boundaries so turning never exposes a seam.
+          vec3 delta = aSeed.xyz * span + vec3(uDrift.x, -speed * uTime, uDrift.y) - uCam;
+          vec3 rel = mod(delta + span * .5, span) - span * .5;
+          vec3 edge = abs(rel) / span;
+          float fade = 1.0 - smoothstep(.38, .5, max(edge.x, max(edge.y, edge.z)));
+          float d = length(rel);
+          float streak = min(.55, d * .038);
+          vec3 p = uCam + rel + normalize(vel) * streak * aEnd;
+          vA = (1.0 - aEnd * .8) * fade * smoothstep(uClear, uClear + .53, d);
           vec4 mvPosition = modelViewMatrix * vec4(p, 1.0);
           gl_Position = projectionMatrix * mvPosition;
           #include <fog_vertex>
@@ -127,7 +141,7 @@ class Rain {
   update(camera, amount, wx, wz, t, app) {
     // only near the ground, outside, and when it's actually raining
     const T = app.terrain, cp = camera.position, ground = T ? Math.max(T.params.seaLevel, T.heightAt(cp.x, cp.z)) : 0;
-    const show = amount > 0.03 && cp.y - ground < 260 && !(S.focus && S.focus.b >= 0);
+    const show = amount > 0.03 && !app.stage.under && cp.y - ground < 260 && !(S.focus && S.focus.b >= 0);
     this.mesh.visible = show;
     if (!show) return;
     // the rain follows the wind slowly (~10 s), so the slant doesn't swing with every gust (2026-10-05)
@@ -136,6 +150,8 @@ class Rain {
     const k = Math.min(1, dt * 0.1); this.wind.x += (wx - this.wind.x) * k; this.wind.y += (wz - this.wind.y) * k;
     const D = this.u.uDrift.value; D.x = (D.x + this.wind.x * 0.6 * dt) % BOX; D.y = (D.y + this.wind.y * 0.6 * dt) % BOX;   // the box wraps it anyway
     this.u.uCam.value.copy(cp); this.u.uTime.value = t % 1000; this.u.uWind.value.copy(this.wind);
+    // Keep the close layer outside the cabin when looking out through glass.
+    this.u.uClear.value = app.cam?.cockpit ? 1.45 : .42;
     this.u.uOpacity.value = 0.18 + 0.32 * amount;
     this.mesh.geometry.setDrawRange(0, Math.max(2, Math.floor(this.count * Math.min(1, amount * 1.2)) * 2));
   }

@@ -14,6 +14,7 @@ import * as THREE from 'three';
 import { waterMarks } from './water-marks.js';
 import { spray } from './spray.js';
 import { GU } from './scene.js';
+import { waterBodyMotion } from './water-disturbances.js';
 
 const TRAILS = 4, PTS = 110, LIFE = 26, KELVIN = Math.tan(19.5 * Math.PI / 180);
 const RIB = 4, PV = (PTS + 1) * 2;   // ribbons a boat (the waves between, the wash, two arms); vertices a ribbon
@@ -82,6 +83,7 @@ export class BoatFx {
   update(dt, t, boats) {
     const live = new Set();
     for (const b of boats.slice(0, TRAILS)) {
+      waterBodyMotion(b,dt,t);
       live.add(b.key);
       let T = this.trails.get(b.key);
       const fx = Math.sin(b.heading), fz = Math.cos(b.heading), sx = b.x - fx * b.L * 0.5, sz = b.z - fz * b.L * 0.5;

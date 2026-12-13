@@ -1,0 +1,34 @@
+// My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+// Read-only real-world fluid window, GPU/CPU state parity and continuity verification.
+const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict'),{launch,gpuInfo}=require('./lib/browser.cjs');
+(async()=>{const browser=await launch();try{
+ const base=process.argv.find(a=>a.startsWith('http'))||'http://127.0.0.1:8570',out=process.env.MVW_FLUID_CHECK_OUT||'/tmp/mvw-river-fluid';fs.mkdirSync(out,{recursive:true});
+ const page=await browser.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.stack));page.on('console',m=>{if(m.type()==='error')errors.push(m.text())});
+ const html=fs.readFileSync(path.join(__dirname,'../client/index.html'),'utf8'),map='<script type="importmap">'+html.split('<script type="importmap">')[1].split('</script>')[0]+'</script>';
+ await page.route(base+'/river-fluid-check',r=>r.fulfill({contentType:'text/html',body:map+'<canvas></canvas>'}));await page.goto(base+'/river-fluid-check');
+ const response=await page.request.get(base+'/api/world');assert.equal(response.status(),200);const world=(await response.json()).world;
+ const gpu=await gpuInfo(page),rows=await page.evaluate(async world=>{
+  const T=await import('three'),{Island}=await import('/shared/terrain.js'),{RiversLayer}=await import('/js/render/rivers.js'),{GU}=await import('/js/render/scene.js'),{RIVER_FLUID_GLSL}=await import('/js/render/river-fluid.js');
+  const renderer=new T.WebGLRenderer({canvas:document.querySelector('canvas')}),island=new Island(world.terrain),out=[];
+  for(const cells of [25,50]){
+   const R=new RiversLayer(island,null,cells),f=R.fluid,segments=[...new Set([...R.flowIndex.cells.values()].flat())];
+   const reach=segments.filter(r=>r.a.y>10&&r.a.y<90&&r.a.w>5&&r.a.slope<.035).sort((a,b)=>b.a.w-a.a.w)[0].a,pos=new T.Vector3(reach.x,reach.y+8,reach.z);
+   const timings=[],build=[];let old=null;
+   for(let i=0;i<360;i++){GU.uTime.value=i/60;R.update(pos);timings.push(f.stepMs);build.push(f.buildMs);if(i===300)old=f.data.slice();}
+   const s=f.solver,n=s.n,active=Array.from(s.depth).reduce((a,d)=>a+(d>.02),0);let change=0,max=0,saturated=0;for(let i=0;i<s.h.length;i++)if(s.depth[i]>.02){const h=f.data[i*4];change+=Math.abs(h-old[i*4]);max=Math.max(max,Math.abs(h));if(Math.abs(h)>.649)saturated++;}
+   const candidates=[];for(let i=0;i<s.h.length;i++)if(s.depth[i]>.02){const x=f.x+(i%n+.5)*f.cell,z=f.z+(Math.floor(i/n)+.5)*f.cell,p=f.sample(x+.17,z+.31,s.level[i]);if(p?.weight>.5)candidates.push({x:x+.17,z:z+.31,level:s.level[i],sample:p});}
+   const points=Array.from({length:Math.min(32,candidates.length)},(_,i)=>candidates[Math.floor(i*candidates.length/Math.min(32,candidates.length))]);
+   const data=new Float32Array(points.length*4);points.forEach((p,i)=>data.set([p.x,p.z,p.level,0],i*4));const tex=new T.DataTexture(data,points.length,1,T.RGBAFormat,T.FloatType);tex.needsUpdate=true;
+   const mat=new T.ShaderMaterial({uniforms:{...f.uniforms,uPoints:{value:tex},uN:{value:points.length},uTransportMode:{value:0}},vertexShader:'void main(){gl_Position=vec4(position.xy,0.,1.);}',fragmentShader:RIVER_FLUID_GLSL+'uniform sampler2D uPoints;uniform float uN,uTransportMode;void main(){vec3 p=texture2D(uPoints,vec2(gl_FragCoord.x/uN,.5)).xyz;vec4 m=rfRead(uRiverFluidMeta,p.xy),s=rfRead(uRiverFluid,p.xy);gl_FragColor=uTransportMode>.5?rfRead(uRiverFlow,p.xy):vec4(s.r,rfWeight(p.xy,p.z,m),s.a,m.r);}'}),geo=new T.PlaneGeometry(2,2),scene=new T.Scene(),target=new T.WebGLRenderTarget(points.length,1,{type:T.FloatType,depthBuffer:false});scene.add(new T.Mesh(geo,mat));renderer.setRenderTarget(target);renderer.render(scene,new T.Camera());const pixels=new Float32Array(points.length*4);renderer.readRenderTargetPixels(target,0,0,points.length,1,pixels);
+   let gpuError=0;points.forEach((p,i)=>{const cpu=f.sample(Math.fround(p.x),Math.fround(p.z),Math.fround(p.level));for(const [k,key]of ['height','weight','sediment','foam'].entries())gpuError=Math.max(gpuError,Math.abs(cpu[key]-pixels[i*4+k]));});
+   mat.uniforms.uTransportMode.value=1;renderer.render(scene,new T.Camera());renderer.readRenderTargetPixels(target,0,0,points.length,1,pixels);
+   let transportError=0;points.forEach((p,i)=>{const cpu=f.sample(Math.fround(p.x),Math.fround(p.z),Math.fround(p.level),true);for(let c=0;c<4;c++)transportError=Math.max(transportError,Math.abs(cpu.transport[c]-pixels[i*4+c]));});
+   let gap=0,tangentError=0,joins=0,worstTangent=null;const P=R.water.geometry.attributes.position,C=R.curtain.attributes.position,J=R.water.geometry.attributes.aJoin;
+   for(const r of R.rollovers){if(r.riverRow===undefined)continue;joins++;for(let c=0;c<7;c++){for(let k=0;k<3;k++)gap=Math.max(gap,Math.abs(P.array[(r.riverRow+c)*3+k]-C.array[(r.start+c)*3+k]));if(J.getX(r.riverRow+c)!==0)throw Error('Inlet waves not pinned to shared section');const dx=r.firstStep;for(let k=0;k<3;k++){const slope=(C.array[(r.start+7+c)*3+k]-C.array[(r.start+c)*3+k])/dx;const error=Math.abs(slope-r.sheet.tangent[c][k]);if(error>tangentError){tangentError=error;worstTangent={pool:r.drop.pool,kind:r.drop.kind,column:c,axis:k,length:r.sheet.length,firstStep:dx,drawdown:r.sheet.drawdown,slope,expected:r.sheet.tangent[c][k],inlet:r.sheet.inlet[c]};}}}}
+   timings.sort((a,b)=>a-b);build.sort((a,b)=>a-b);out.push({cells,n,active,steps:s.steps,meanHeightChange:change/active,maxHeight:max,saturated,gpuError,transportError,points:points.length,joins,gap,tangentError,worstTangent,stepMedianMs:timings[180],stepP95Ms:timings[342],buildP95Ms:build[342],finite:s.h.every(Number.isFinite)&&s.u.every(Number.isFinite)&&s.v.every(Number.isFinite),minDepth:Math.min(...s.h),sourceVolume:s.sourceVolume||0,nearVertices:R.surface.geometry.attributes.position.count,originalVertices:R.surface.source(R.water).attributes.position.count,addedVertices:R.surface.stats.addedVertices,resolutionRatio:R.surface.stats.maxRatio,pendingRefinement:!!R.surface.pending,nearTriangles:R.surface.triangles,textureBytes:f.data.byteLength+f.meta.byteLength+f.transport.byteLength});
+   target.dispose();mat.dispose();geo.dispose();tex.dispose();R.dispose();
+  }renderer.dispose();return out;
+ },world);
+ const failures=[];for(const r of rows){if(r.active<30||!r.finite||r.minDepth<0||r.nearVertices<=r.originalVertices||r.pendingRefinement||r.resolutionRatio>1.00001||r.nearTriangles<100||r.gpuError>2e-5||r.transportError>2e-5||r.points<20||r.joins<17||r.gap>1e-6||r.tangentError>.02)failures.push(r.cells);}
+ const report={gpu,rows,errors,failures};fs.writeFileSync(path.join(out,'result.json'),JSON.stringify(report,null,2));console.log(JSON.stringify(report,null,2));if(errors.length||failures.length)process.exitCode=1;
+}finally{await browser.close();}})().catch(e=>{console.error(e);process.exitCode=1});

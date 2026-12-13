@@ -54,7 +54,7 @@ export class GroundMarks {
     this.pads.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(MAX_PADS * 3), 3);
     this.weed = mk(new THREE.CircleGeometry(0.5, 7).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x55602c, roughness: 0.95, transparent: true, opacity: 0.85, depthWrite: false }), MAX_WEED, 'ground-weed');
     this.rocks = mk(new THREE.DodecahedronGeometry(0.6, 0), new THREE.MeshStandardMaterial({ color: 0x5b5a52, roughness: 0.95, flatShading: true }), MAX_ROCKS, 'ground-rocks', 0);
-    this.rocks.castShadow = true;
+    this.rocks.castShadow = true; this.rocks.userData.waterObstacle = true;
   }
   /** The trip's grounds (plan: shared/fishing-trip.js generateTrip; level(x, z) → the calm water's height there). */
   set(plan, level) {

@@ -1,0 +1,13 @@
+// My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+import test from 'node:test';import assert from 'node:assert/strict';
+import {RiverFluidSolver} from '../client/js/render/river-fluid-solver.js';
+import {buildInlandJets,applyInlandJets} from '../client/js/render/inland-jets.js';
+const close=(a,b,e=1e-9)=>assert.ok(Math.abs(a-b)<e,a+' != '+b);
+function fixture(){const n=24,s=new RiverFluidSolver({n,cell:1,open:false});for(let i=0;i<n*n;i++)s.set(i,{depth:2,level:10,u:0,v:0,drag:0,sediment:.1});return{solver:s,n,cell:1,x:-12,z:-12,flow:Array.from({length:n*n},()=>({kind:'lake',level:10}))};}
+const impact={x:0,z:0,level:10,width:6,dx:1,dz:0,drop:20,speed:2,discharge:3};
+test('ballistic impact deposits exactly prescribed external volume and momentum without a height cap',()=>{const f=fixture(),s=f.solver,jets=buildInlandJets(f,[impact]),before=s.core.volume();assert.equal(jets.length,1);const added=applyInlandJets(s,jets,.1);close(added,.3);close(s.core.volume()-before,.3);close(s.sourceVolume,.3);assert.ok(s.u.some(v=>v>.01));assert.ok(s.foam.some(v=>v>0));assert.ok(s.v.some(v=>v>0)&&s.v.some(v=>v<0));const sediment=s.sediment.reduce((m,c,i)=>m+c*s.h[i],0);close(sediment,24*24*2*.1+.3*.025);});
+test('impact does not inject into solid rocks, a different elevation, or an off-window body',()=>{const f=fixture();for(let i=0;i<f.n*f.n;i++)f.solver.core.set(i,{solid:true});assert.equal(buildInlandJets(f,[impact]).length,0);const q=fixture();assert.equal(buildInlandJets(q,[{...impact,level:50}]).length,0);assert.equal(buildInlandJets(q,[{...impact,x:40}]).length,0);});
+test('a level-separated ballistic inlet is accounted as an external source, not hidden volume creation',()=>{const f=fixture(),s=f.solver;s.jets=buildInlandJets(f,[impact]);const before=s.core.volume();for(let i=0;i<60;i++)s.step(1/60);close(s.core.volume()-before,s.sourceVolume,1e-8);close(s.sourceVolume,3,1e-8);});
+test('free-overfall boundary can accelerate initially resting water toward a real empty downstream face',()=>{const n=16,s=new RiverFluidSolver({n,cell:.5,open:true});for(let y=0;y<n;y++)for(let x=0;x<10;x++)s.set(y*n+x,{depth:1,level:10,u:0,v:0,outletX:1,reservoir:x===9,drag:.03});const before=s.core.volume();for(let i=0;i<45;i++)s.step(1/60);assert.ok(s.u[8*n+9]>.2);assert.ok(s.core.volume()<before);close(s.core.volume()-before,s.core.boundaryVolume,1e-8);});
+
+test('cropping the camera window does not concentrate a whole jet into its remaining half',()=>{const full=fixture(),half=fixture();half.x=0;const a=applyInlandJets(full.solver,buildInlandJets(full,[impact]),.1),b=applyInlandJets(half.solver,buildInlandJets(half,[impact]),.1);close(a,.3);close(b,.15);});

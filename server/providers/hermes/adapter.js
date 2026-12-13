@@ -42,9 +42,9 @@ async function linkFor({ connectionId, config = {}, secrets = {}, allowPrivate =
     l.screen = new LinkScreen(l);
     links.set(id, l);
   }
-  const where = `${cfg.url}|${allowPrivate === true}`;
+  const where = JSON.stringify([cfg.url, cfg.auth === 'password' ? cfg.loginUrl : null, allowPrivate === true]);
   if (l.checked !== where) {
-    if (!(await publicOrAllowed(cfg.url, allowPrivate === true))) {
+    if (!(await publicOrAllowed(cfg.url, allowPrivate === true)) || (cfg.auth === 'password' && cfg.loginUrl && !(await publicOrAllowed(cfg.loginUrl, allowPrivate === true)))) {
       await l.stop();
       throw fail('address_not_public', 'Your own provider connection must use a public address', { fix: 'A Hermes on this machine or the local network is added by an administrator for the whole installation.' });
     }

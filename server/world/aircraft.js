@@ -1,4 +1,7 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+import { ROOF, onRoof, floorAt, ctxOf } from '../../shared/constants.js';
+import { toLocal, toWorld } from '../../shared/geom.js';
+import { roofAccess, roofLevel, roofPoint } from '../../shared/roof-access.js';
 // The airport's aircraft on the server (docs/features/play-modules.md §Airport): one record per stand (shared/
 // world-modules.js aircraftStands). A player standing next to a free one boards it (fboard) and flies it in the browser
 // (shared/flight-model.js); the server takes its poses (fpose: ten a second, each checked against the aircraft's top
@@ -42,13 +45,40 @@ export class Fleet {
       seen.add(s.id);
       const home = { x: s.x, y: s.y, z: s.z, yaw: s.yaw };
       const a = this.all.get(s.id);
-      if (a) { a.home = home; if (a.mode === 'stand') a.pose = this.standPose(a); continue; }
+      if (a) {
+        a.home = home;
+        if (a.mode === 'stand') a.pose = this.standPose(a);
+        if (a.deck) this.syncDeck(a);
+        continue;
+      }
       const n = { id: s.id, type: s.type, module: s.module, home, mode: 'stand', pilot: null, pilotName: '', pose: null, at: 0, returnAt: 0 };
       n.pose = this.standPose(n);
       this.all.set(s.id, n);
     }
     for (const [id, a] of this.all) if (!seen.has(id)) { if (a.pilot != null) this.release(a, null, 'The airport closed'); this.seats.clear(id); this.all.delete(id); }
     this.ver++;
+  }
+  // The pilot can still be seated when an edit changes the height of
+  // the landing surface. Move a settled helicopter with that surface,
+  // never one airborne above it. If the landing site is gone, recover.
+  syncDeck(a) {
+    const B = this.world().buildings?.[a.deck.b];
+    const p = this.players.byId.get(a.pilot);
+    if (roofAccess(B)) {
+      const xy = toWorld(B, a.deck.x, a.deck.z);
+      const y = floorAt(B, ROOF) + AIRCRAFT[a.type].gearH;
+      const moved = Math.hypot(a.pose.x - xy.x, a.pose.z - xy.z, a.pose.y - y) > .02;
+      if (moved) Object.assign(a.pose, xy, { y });
+      if (this.roofBelow(a, a.pose) === B && this.landing(a)) {
+        if (moved && p) {
+          Object.assign(p, xy, { y, dirty: true }); p.ver++;
+          this.players.toAccount(p.id, { t: 'fcorr', pose: a.pose });
+        }
+        return;
+      }
+    }
+    if (p) this.release(a, this.besideStand(a), 'The roof changed — back at the airfield');
+    this.home(a);
   }
   standPose(a) { return { x: a.home.x, y: a.home.y + AIRCRAFT[a.type].gearH, z: a.home.z, q: yawQ(a.home.yaw), v: 0, g: 1 }; }
   /** A free aircraft's place: on its stand, or where it was left. */
@@ -61,11 +91,12 @@ export class Fleet {
     if (!p || !P.canPlay(ws)) return no('Enter Play mode to fly');
     if (p.vehicleId) return no('Leave the car first');
     if (p.aircraftId) return no('You are flying already');
-    if (p.ctx !== -1 || (p.flags & (PF_OBSERVING | PF_USING))) return no('Walk up to the aircraft outside');
+    if ((p.ctx !== -1 && !onRoof(p.ctx)) || (p.flags & (PF_OBSERVING | PF_USING))) return no('Walk up to the aircraft outside');
     const a = this.all.get(String(m.id || ''));
     if (!a) return no('That aircraft is not here any more');
     if (a.pilot != null) return no(`${a.pilotName || 'Someone'} is flying it`);
     const at = this.place(a);
+    if (p.ctx !== this.boardCtx(a)) return no('Walk up to it on the same level');
     if (Math.hypot(p.x - at.x, p.z - at.z) > BOARD_RANGE || Math.abs(p.y - (at.y - AIRCRAFT[a.type].gearH)) > 4) return no('Walk up to it first');
     a.pilot = p.id; a.pilotName = p.name || ''; a.mode = 'flying'; a.at = this.now(); a.ts = null; a.returnAt = 0;
     this.byPilot.set(p.id, a);
@@ -100,19 +131,66 @@ export class Fleet {
     const ql = Math.hypot(...q) || 1;
     a.pose = { x: r2(x), y: r2(y), z: r2(z), q: q.map(c => r4(c / ql)), v: r2(Math.max(0, Math.min(400, num(m.v) || 0))), g: m.g ? 1 : 0, th: Math.max(0, Math.min(1, num(m.th) || 0)) };
     a.at = now;
+    const B = a.pose.g && a.pose.v <= 3 ? this.roofBelow(a, a.pose) : null;
+    a.deck = B ? { b: B.idx, ...toLocal(B, a.pose.x, a.pose.z) } : null;
     p.x = a.pose.x; p.y = a.pose.y; p.z = a.pose.z; p.ctx = -1; p.lastAt = now; p.ver++; p.dirty = true;
     this.ver++;
+  }
+  // The flight model reports ground contact on any solid. Only helicopters
+  // settled at the actual deck height can transfer to a walkable rooftop.
+  roofBelow(a, pose) {
+    if (AIRCRAFT[a.type].kind !== 'heli' || !pose?.g) return null;
+    const bodies = this.players.nav?.near?.(pose.x, pose.z) || this.world().buildings || [];
+    for (const B of bodies) {
+      if (!B || B.gone || Math.abs(pose.x - B.x) + Math.abs(pose.z - B.z) > B.w + B.d) continue;
+      if (Math.abs(pose.y - AIRCRAFT[a.type].gearH - floorAt(B, ROOF)) > .32 || !roofAccess(B)) continue;
+      const l = toLocal(B, pose.x, pose.z);
+      if (Math.abs(l.x) > B.w / 2 - 1.45 || Math.abs(l.z) > B.d / 2 - 1.45) continue;
+      if (roofLevel(B).solid.some(([x, z, w, d]) => Math.abs(l.x - x) < w + .8 && Math.abs(l.z - z) < d + .8)) continue;
+      return B;
+    }
+    return null;
+  }
+  boardCtx(a) {
+    const B = this.roofBelow(a, this.place(a));
+    return B ? ctxOf(B.idx, ROOF) : -1;
+  }
+  landing(a) {
+    const p = a.pose;
+    if (!p?.g || p.v > 3) return null;
+    const B = this.roofBelow(a, p);
+    if (B) {
+      const avoid = toLocal(B, p.x, p.z), h = yawOf(p.q);
+      for (const d of [2.6, -2.6]) {
+        const point = roofPoint(B, p.x + Math.cos(h) * d, p.z - Math.sin(h) * d, avoid, 2);
+        if (point) return point;
+      }
+      return roofPoint(B, p.x, p.z, avoid, 5);
+    }
+    if (p.y - AIRCRAFT[a.type].gearH - this.groundAt(p.x, p.z) > 1.2) return null;
+    return this.exitPoint(a, p);
+  }
+  park(a, point) {
+    const pose = a.pose;
+    a.deck = null;
+    if (onRoof(point?.ctx)) {
+      const b = point.ctx >> 6;
+      a.deck = { b, ...toLocal(this.world().buildings[b], pose.x, pose.z) };
+    } else if (!point || Math.hypot(pose.x - a.home.x, pose.z - a.home.z) < HOME_RANGE) {
+      this.home(a);
+      return;
+    }
+    a.mode = 'parked'; a.returnAt = this.now() + PARK_MS;
   }
   exit(ws) {
     const p = ws.pid != null ? this.players.byId.get(ws.pid) : null, a = p ? this.byPilot.get(p.id) : null;
     if (!a) return;
-    const pose = a.pose, ground = this.groundAt(pose.x, pose.z), S = AIRCRAFT[a.type];
-    if (!pose.g || pose.y - S.gearH - ground > 1.2) return this.send(ws, { t: 'fstate', ok: false, text: pose.g ? 'Land on the ground to get out (not on a roof)' : 'Land first' });
-    if (pose.v > 3) return this.send(ws, { t: 'fstate', ok: false, text: 'Stop first' });
-    const near = Math.hypot(pose.x - a.home.x, pose.z - a.home.z) < HOME_RANGE;
-    const point = this.exitPoint(a, pose);
-    this.release(a, point, near ? 'Back on its stand' : 'You got out');
-    if (near) this.home(a); else { a.mode = 'parked'; a.returnAt = this.now() + PARK_MS; }
+    const point = this.landing(a);
+    if (!point) return this.send(ws, { t: 'fstate', ok: false, text: !a.pose.g ? 'Land first' :
+      a.pose.v > 3 ? 'Stop first' : AIRCRAFT[a.type].kind === 'heli' ?
+      'Land on clear roof space away from the edge, or on the ground' : 'Land on the ground to get out' });
+    this.park(a, point);
+    this.release(a, point, a.deck ? 'On the roof · use the elevator to go inside' : a.mode === 'stand' ? 'Back on its stand' : 'You got out');
     this.ver++;
   }
   /** The pilot leaves Play mode while flying (Esc, Leave, another mode): landed and stopped, out beside it; otherwise the
@@ -120,11 +198,10 @@ export class Fleet {
   leave(ws) {
     const p = ws.pid != null ? this.players.byId.get(ws.pid) : null, a = p ? this.byPilot.get(p.id) : null;
     if (!a) return;
-    const pose = a.pose, S = AIRCRAFT[a.type], landed = pose?.g && pose.v <= 3 && pose.y - S.gearH - this.groundAt(pose.x, pose.z) <= 1.2;
-    if (landed) {
-      const near = Math.hypot(pose.x - a.home.x, pose.z - a.home.z) < HOME_RANGE;
-      this.release(a, this.exitPoint(a, pose), near ? 'Back on its stand' : 'You got out');
-      if (near) this.home(a); else { a.mode = 'parked'; a.returnAt = this.now() + PARK_MS; }
+    const point = this.landing(a);
+    if (point) {
+      this.park(a, point);
+      this.release(a, point, a.mode === 'stand' ? 'Back on its stand' : 'You got out');
     } else {
       this.release(a, this.besideStand(a), 'You left the cockpit — the ground crew took the aircraft back to its stand');
       this.home(a);
@@ -164,18 +241,19 @@ export class Fleet {
     a.pilot = null; a.pilotName = '';
     if (!p) return;
     p.aircraftId = null; p.flags &= ~PF_DRIVING; p.clip = 0;
-    if (point) { p.x = point.x; p.y = point.y; p.z = point.z; p.ctx = -1; }
+    if (point) { p.x = point.x; p.y = point.y; p.z = point.z; p.ctx = point.ctx ?? -1; }
     p.ver++; p.dirty = true; p.lastAt = this.now();
-    this.players.toAccount(p.id, { t: 'pmoved', x: p.x, y: p.y, z: p.z, ctx: -1, yaw: p.yaw, seq: p.seq, text, flight: 'out', home: !String(text).startsWith('💥') });
+    this.players.toAccount(p.id, { t: 'pmoved', x: p.x, y: p.y, z: p.z, ctx: p.ctx, yaw: p.yaw, seq: p.seq, text, flight: 'out', home: !String(text).startsWith('💥') });
   }
-  home(a) { a.mode = 'stand'; a.pose = this.standPose(a); a.returnAt = 0; }
+  home(a) { a.deck = null; a.mode = 'stand'; a.pose = this.standPose(a); a.returnAt = 0; }
   /** A player left (the last tab closed) or was deleted: on the ground the aircraft stays there, in the air it goes home. */
   forgetAccount(id) {
     const a = this.byPilot.get(id); if (!a) return;
-    const grounded = a.pose?.g;
+    const point = this.landing(a);
+    this.park(a, point);
+    const p = this.players.byId.get(id);
+    if (p && onRoof(point?.ctx)) Object.assign(p, point);
     this.byPilot.delete(id); a.pilot = null; a.pilotName = '';
-    if (grounded && Math.hypot(a.pose.x - a.home.x, a.pose.z - a.home.z) >= HOME_RANGE) { a.mode = 'parked'; a.returnAt = this.now() + PARK_MS; }
-    else this.home(a);
     this.ver++;
   }
   /** About five times a second: parked aircraft whose wait is over go home; everyone near an aircraft away hears of it. */
@@ -203,6 +281,7 @@ export class Fleet {
     const a = this.all.get(String(id || ''));
     if (!a || a.pilot != null || !(agentId > 0)) return null;
     const at = this.place(a);
+    a.deck = null;
     a.pilot = -agentId; a.pilotName = String(name || '').slice(0, 40); a.mode = 'flying'; a.at = this.now(); a.ts = null; a.returnAt = 0; a.agent = true;
     a.pose = { ...at };
     this.byPilot.set(-agentId, a);
@@ -223,12 +302,11 @@ export class Fleet {
    *  ({ x, y, z }: beside it, or beside its stand). */
   landFor(a, { crashed = false } = {}) {
     if (!a || !a.agent) return null;
-    const pose = a.pose, S = AIRCRAFT[a.type], landed = !crashed && pose?.g && pose.v <= 3 && pose.y - S.gearH - this.groundAt(pose.x, pose.z) <= 1.2;
-    const point = landed ? this.exitPoint(a, pose) : this.besideStand(a);
+    const landed = !crashed && this.landing(a);
+    const point = landed || this.besideStand(a);
     this.byPilot.delete(a.pilot);
     a.pilot = null; a.pilotName = ''; a.agent = false;
-    if (landed && Math.hypot(pose.x - a.home.x, pose.z - a.home.z) >= HOME_RANGE) { a.mode = 'parked'; a.returnAt = this.now() + PARK_MS; }
-    else this.home(a);
+    this.park(a, landed);
     this.ver++;
     return point;
   }

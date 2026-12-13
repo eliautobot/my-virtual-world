@@ -140,14 +140,44 @@ float lampLight(vec3 wp) { return lampMap(uLightMap, uLightRect, wp.xz) + lampMa
 // shader's text stays as it was, so a browser that compiled it before (its GPU shader cache) has it at once.
 export const roomPars = indoor => indoor && LIGHT.on ? ROOM_PARS : '';
 
+// Native indoor surfaces, in item space so the grain rotates with the piece. Subpixel detail
+// falls away before it can shimmer. The distant street batches use the baked colours only.
+const OBJECT_GLSL = /* glsl */`
+varying vec3 vItem;
+vec3 itemFinish(vec3 c, float kind, inout float rough) {
+  vec3 dx = dFdx(vItem), dy = dFdy(vItem);
+  vec3 n = abs(cross(dx,dy));
+  vec2 p = n.y > max(n.x,n.z) ? vItem.xz : vec2(n.x > n.z ? vItem.z : vItem.x, vItem.y);
+  float widthM = max(length(dx),length(dy));
+  float vis = 1.0-smoothstep(.002,.019,widthM);
+  if (kind < 21.5) { // sawn veneer with bowed, tapering growth lines
+    rough = .52;
+    if (vis == 0.) return c;
+    vec2 g = p*vec2(1.7,19.);
+    float v = vnoise(g);
+    float ring = sin(g.y*5. + 5.*v + 2.*vnoise(g*.28));
+    return c*(1. + vis*(.23*(v-.5) + .085*ring));
+  }
+  if (kind < 22.5) { // satin metal
+    rough = .31;
+    return c * (1. + .105*vis*(vnoise(p*vec2(5.,170.))-.5));
+  }
+  if (kind < 23.5) { rough = .39; return c; } // powder coat
+  rough = .92;
+  float weave = (1.-smoothstep(.0009,.0035,widthM))*sin(p.x*860.)*sin(p.y*860.);
+  return c*(1. + .1*weave + .15*vis*(vnoise(p*93.)-.5));
+}
+`;
+
 /**
  * Object material. Geometry attribute aC = (linear rgb, flags): flags = tint(1) + emit*2
  * (emit 1 screen, 2 lamp (night), 3 neon, 4 animated disco, 5 chase (marquee bulbs running), 6 cycling colours …;
- * 13…20: a surface finish instead — SURFACE: brick, ashlar, slate, paving flags, lawn, foliage, oak, gravel).
+ * 13…24: a surface finish instead — SURFACE: brick, ashlar, slate, paving flags, lawn, foliage, oak, gravel, veneer, satin, enamel, linen).
  * Tint multiplies by the instance colour.
  * withB: geometry has attribute aB (building index) -> hidden when that building is focused (roof details).
  */
 export function makeFurnMat({ glass = false, withB = false, fade = false, lit = false, indoor = false, doorTex = null } = {}) {
+  const item = indoor && !glass;
   const m = glass
     ? new THREE.MeshStandardMaterial({ color: 0xffffff, transparent: true, opacity: 0.32, roughness: 0.05, metalness: 0.35, depthWrite: false })
     : new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72, metalness: 0.0 });
@@ -156,14 +186,14 @@ export function makeFurnMat({ glass = false, withB = false, fade = false, lit = 
     if (doorTex) sh.uniforms.uDoorTex = { value: doorTex };   // building details: door handles slide with their entrance's doors
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', `#include <common>
-attribute vec4 aC; varying vec4 vFC; varying vec3 vWP;${withB ? ' attribute float aB; varying float vBi;' : ''}${doorTex ? ' attribute vec2 aH; uniform sampler2D uDoorTex;' : ''}`)
+${item ? 'varying vec3 vItem;' : ''}attribute vec4 aC; varying vec4 vFC; varying vec3 vWP;${withB ? ' attribute float aB; varying float vBi;' : ''}${doorTex ? ' attribute vec2 aH; uniform sampler2D uDoorTex;' : ''}`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>${doorTex ? '\nif (aH.x != 0.0 || aH.y != 0.0) transformed.xz += aH * texelFetch(uDoorTex, ivec2(int(mod(aB, 256.0)), int(aB / 256.0)), 0).r;' : ''}`)
       .replace('#include <project_vertex>', `#include <project_vertex>
-vFC = aC; ${WP_VERT}${withB ? ' vBi = aB;' : ''}`);
+${item ? 'vItem = position;' : ''}vFC = aC; ${WP_VERT}${withB ? ' vBi = aB;' : ''}`);
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
 varying vec4 vFC;${withB ? ' varying float vBi;' : ''}
-${FRAG_PARS}${roomPars(indoor)}`)
+${FRAG_PARS}${roomPars(indoor)}${item ? OBJECT_GLSL : ''}`)
       .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
 ${withB ? 'if (abs(vBi - uFocusB) < 0.5 && vWP.y > uCutY + 0.02) discard;' : ''}
 ${fade ? `if (fadeOut(vWP, ${withB ? 'vBi' : '-3.0'})) discard;` : ''}`)
@@ -173,7 +203,8 @@ vec3 fBase = vFC.rgb; float fRough = -1.0;
 #ifdef USE_COLOR
 if (fTint > 0.5) fBase *= vColor.rgb;
 #endif
-if (fEmit > 12.5) { fBase = surfaceFinish(fBase, fEmit, vWP, fRough); fEmit = 0.0; }   // (a surface finish: SURFACE)
+if (fEmit > 20.5) { ${item ? 'fBase = itemFinish(fBase, fEmit, fRough);' : ''} fEmit = 0.0; }
+else if (fEmit > 12.5) { fBase = surfaceFinish(fBase, fEmit, vWP, fRough); fEmit = 0.0; }   // (a surface finish: SURFACE)
 diffuseColor.rgb *= fBase;`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
 if (fEmit > 0.5) {

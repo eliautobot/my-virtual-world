@@ -408,6 +408,23 @@ What Hermes itself accepts, chosen in the form (Hermes' public `/api/status` say
   keeps the access and refresh tokens Hermes issues (sealed, as OpenClaw's device token is); the password is used once
   and forgotten (`handoff`). The access token is a Bearer credential on REST and `?token=` on the socket; it is renewed
   with `/auth/native/refresh`; when Hermes refuses the refresh, the connection says *sign in again*.
+- **Login redirects and a separate login host.** A native-authorization redirect on the explicitly trusted login
+  origin is followed up to five hops, keeping the PKCE challenge, callback and state unchanged. Proxy path prefixes are
+  kept for password login, code exchange and renewal (including after a restart). A redirect to another origin is
+  **not** permission to forward a password: the connection stops before dialing that destination and asks its manager
+  to verify it. In **Edit → Trusted login address (optional)** enter that backend’s base URL, including its prefix,
+  only when it deliberately signs in at a different address. Blank keeps the existing Hermes address. This does not
+  move its chat/REST transport. An account-owned login address has the same public-address restrictions as its main
+  address; local/network login addresses belong to an administrator’s installation connection.
+- No credential-bearing POST is automatically redirected: passwords, one-time codes, PKCE verifiers and refresh
+  tokens stay on their selected origin. HTTPS-to-HTTP redirects, userinfo URLs, changed/duplicate PKCE fields, loops and
+  unrelated routes are refused. Cookies are checked for origin, Domain, Path, Secure and expiry. Changing the trusted
+  login address requires a new sign-in; old stored tokens cannot be moved to the new origin.
+- A proxy refusal, a missing login route, a redirect needing trust, a missing cookie, a rate limit and a wrong password
+  have distinct diagnoses with an operator action. A proxy failure during renewal does not erase the stored tokens.
+  The proxy must permit the complete native flow: discovery, authorize, password-login, token exchange and refresh.
+  Choosing a trusted address does not bypass a proxy’s access rules. Existing session-token and direct-password
+  connections need no new setting.
 - Hermes' own guards stay as they are: a loopback backend refuses peers that are not on its machine (from a container,
   Hermes must listen on an address the container can reach, which engages sign-in), and it checks the `Host` it is called
   by (its DNS-rebinding guard).

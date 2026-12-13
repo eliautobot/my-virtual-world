@@ -159,7 +159,7 @@ Modules must not slow the world for anyone, including people who aren't playing.
   what is nearby.
 - **Drawing:**
   - Models are low-poly, built in code, and share geometry and materials.
-  - The 10 parked aircraft are static, drawn as instanced meshes until someone boards one.
+  - The 10 [parked aircraft](airport-aircraft.md) are static, drawn as instanced meshes until someone boards one.
   - A course's rings are a single instanced mesh, shown only to the player flying it.
   - Distant detail is reduced (LOD); there are no new lights or shadow casters.
 - **Roof colliders:** one box per building, built when the building changes and kept in the existing spatial hash. They

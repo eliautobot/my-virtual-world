@@ -63,6 +63,10 @@ export class CodeVersion {
     // the import map: the modules' absolute /js/… and /shared/… imports to the same versioned files their relative
     // imports reach (one module, one address — never loaded twice)
     out = out.replace(/(<script type="importmap">\s*\{\s*"imports":\s*\{)/, `$1\n  "/js/": "${at}/js/",\n  "/shared/": "${at}/shared/",`);
-    return out;
+    // Node-compatible imports from client/js/render go up three levels.
+    // In the versioned browser tree that resolves to /v/shared/ instead of
+    // /shared/. Pin the static fallback to the same URL to avoid fetching
+    // and evaluating the animation tables twice.
+    return out.replace(/"\/v\/shared\/"\s*:\s*"\/shared\/"/, `"/v/shared/": "${at}/shared/"`);
   }
 }

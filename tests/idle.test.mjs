@@ -51,7 +51,8 @@ test('the idles that stepped stand with their feet planted, the rest of their mo
 });
 
 test('each body its own idles, one per resident; a model of its own keeps its own', () => {
-  assert.deepEqual(IDLES, { f: ['idle', 'wait_02', 'wait'], m: ['wait_02', 'wait'] });
+  assert.deepEqual(IDLES, { f: ['idle', 'wait_02', 'idle_male'], m: ['wait_02', 'idle'] });
+  for (const list of Object.values(IDLES)) assert.ok(!list.includes('wait'));
   const src = fs.readFileSync(new URL('../client/js/render/characters.js', import.meta.url), 'utf8');
   assert.match(src, /if \(man\.names && typeof plantClips === 'function'\) plantClips\(anim\);\n {2}if \(keepSource\) anim\.src = data\.slice\(\);/);
   assert.match(src, /if \(a === T_IDLE\) \{ a = iv\[0\]; pA \*= iv\[1\]; \}/);

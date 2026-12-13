@@ -47,6 +47,16 @@ The license texts of the npm packages are installed with them under `node_module
 
 ## Creative assets
 
+The Veloce's packed body geometry (`client/js/render/veloce-shell.js`) adapts
+[Car Concept](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CarConcept),
+© 2024 Darmstadt Graphics Group GmbH, model and textures by Eric Chadwick, under
+[Creative Commons Attribution 4.0 International](https://creativecommons.org/licenses/by/4.0/)
+([license text](client/assets/abo/LICENSE-CC-BY-4.0.txt)). That asset in turn adapts Unity Fan's
+[Free Concept Car 004](https://sketchfab.com/3d-models/free-concept-car-004-public-domain-cc0-4cba124633eb494eadc3bb0c4660ad7e) (CC0).
+We removed the wheels, seats, instrument panel, branding and materials, reshaped and simplified selected panels,
+baked occlusion at the vertices, quantized and mirrored the shell and fitted new trim, lights, wheels and a 2+2
+cockpit. No source images, Khronos or 3D Commerce marks are included. No endorsement is implied.
+
 The characters in `client/assets/chars/` (their meshes, skeletons, textures and animation) were made for My Virtual
 World with Tripo (<https://www.tripo3d.ai>) and are project-owned creative assets under [ASSETS-LICENSE.md](ASSETS-LICENSE.md).
 

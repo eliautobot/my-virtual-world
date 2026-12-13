@@ -23,6 +23,11 @@ the fountain in one of its lawns are the parks' own — the world's decorations,
 and laid again at start for a hall placed before. Demolishing its building closes the whole hall (as **Remove** in World
 modules), in one edit that one undo brings back.
 
+An administrator may post an agent of theirs at the porter's desk as the hall's receptionist. Talking with visitors at
+work (its Visitors choice: Work), it is told the hall's schedule, live from its own bookings, at every message: the
+debate on now and its stage, those coming up (when, the motion, both sides or an open seat, the format, the moderator),
+the latest results, and the booking rules (`server/mind/venue.js`).
+
 ## Formats
 
 | Format | Running order |

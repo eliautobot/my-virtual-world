@@ -9,6 +9,8 @@
 //              people's places in their car's own frame frame by frame while it drives (they must not move in it).
 //   resident — an agent drives its own car back from the island's Radio Station: at the wheel, the same checks.
 // Screenshots: checks/car-occupants/ (not kept in the repository: /checks/ in .gitignore). Usage: node tools/car-occupants-check.mjs [player|resident]
+// Set MVW_PICKUP=1 for Summit, MVW_SUV=1 for Atlas, MVW_SEDAN=1 for Meridian, or MVW_COUPE=1, 2 or 3 for the two-door models.
+// MVW_CITY=ridgeback or MVW_CITY=monarch selects a four-wheel drive.
 // Exit 1 on a failure.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -40,7 +42,7 @@ try {
     page.setDefaultTimeout(30000);
     page.on('pageerror', e => errs.push(String(e).slice(0, 300)));
     page.on('console', m => { if (m.type() === 'error' && /car occupants|car-occupants|seat/i.test(m.text())) errs.push(m.text().slice(0, 300)); });
-    await page.goto(`${s.url}/?q=high`, { waitUntil: 'load' });
+    await page.goto(`${s.url}/?q=${process.env.MVW_CHECK_QUALITY || "high"}`, { waitUntil: 'load' });
     await page.evaluate(async ([l, p]) => fetch('/api/auth/signin', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ login: l, password: p }) }), [login, password]);
     await page.reload({ waitUntil: 'load' });
     await page.waitForFunction(() => window.__mvw?.ready && window.__mvw.net?.plans && window.__mvw.carOccupants && window.__mvw.driving?.ready, null, { timeout: 180000, polling: 500 });
@@ -82,15 +84,20 @@ try {
     check(!!near, 'all three came out to the owner');
     // a car close by, the traffic held still while the owner gets in (the clock stopped: so are the residents)
     await setRate(0); await sleep(600);
-    const car = await page.evaluate(async () => {
+    const coupe = Number(process.env.MVW_COUPE || 0);
+    const utility = { ridgeback: 9, monarch: 10 }[process.env.MVW_CITY];
+    const model = utility ?? (process.env.MVW_PICKUP === '1' ? 8 : process.env.MVW_SUV === '1' ? 2 : process.env.MVW_SEDAN === '1' ? 0 : coupe === 3 ? 11 : coupe ? 5 + coupe : null);
+    const car = await page.evaluate(async model => {
+      const { carModelIndex } = await import('/js/render/car-variants.js');
       const A = window.__mvw, p = A.player, list = A.driving.list().filter(c => !c.driver && c.k <= 2).sort((a, b) => Math.hypot(a.x - p.x, a.z - p.z) - Math.hypot(b.x - p.x, b.z - p.z));
-      const c = list[0]; if (!c) return null;
+      const c = model == null ? list[0] : list.find(c => carModelIndex(c) === model);
+      if (!c) return null;
       // beside its driver's door (the car's left: its +X in the asset, the physics' -Z turned by its yaw)
       const lx = -Math.sin(c.yaw), lz = -Math.cos(c.yaw), w = A.driving.rigs[c.k].halfWidth + 0.7;
       A.player.warp(c.x + lx * w, c.z + lz * w, -1);
       await new Promise(r => setTimeout(r, 900));
       try { await A.driving.enter(c); return { id: c.id, k: c.k, kind: A.driving.rigs[c.k].kind }; } catch (e) { return { error: e.message, id: c.id }; }
-    });
+    }, model);
     check(car && !car.error, `the owner got into a ${car?.kind} (${car?.error || 'ok'})`);
     if (!car || car.error) return;
     await setRate(2);
@@ -125,10 +132,10 @@ try {
       let speed = 0, frames = 0;
       // the car's matrix as render/traffic.js drew it this frame (its body's first part instance), against where the
       // occupant pass put each person this frame
-      const T = A.traffic, part = () => T.batches[A.driving.byId.get(id).latest.k][0].mesh;
+      const T = A.traffic;
       const off = A.bus.on('postframe', () => {
         const vc = T.visibleCars?.find(c => c.id === id); if (!vc) return;
-        part().getMatrixAt(vc.idx, m); inv.copy(m).invert(); frames++;
+        T.batches[vc.k][0].mesh.getMatrixAt(vc.idx, m); inv.copy(m).invert(); frames++;
         const r = A.driving.byId.get(id), d = r.draw || r.latest; speed = Math.max(speed, Math.abs(d.v || 0));
         for (const [key, q] of O.placed) if (q.car === id) { v.set(q.x, q.y, q.z).applyMatrix4(inv); let s = out.get(key); if (!s) out.set(key, s = { n: 0, min: [9, 9, 9], max: [-9, -9, -9] }); s.n++; for (let k = 0; k < 3; k++) { const c = [v.x, v.y, v.z][k]; s.min[k] = Math.min(s.min[k], c); s.max[k] = Math.max(s.max[k], c); } }
       });
@@ -136,6 +143,17 @@ try {
       return { frames, speed, people: [...out].map(([key, s]) => ({ key, n: s.n, spread: Math.max(...s.max.map((x, k) => x - s.min[k])) })) };
     }, [car.id, ms]);
     // drive off: the throttle held (a straight run, then the brakes)
+    // Stopping distance varies with the speed reached on this road. Don't
+    // request an exit or release passengers while the server still sees motion.
+    const stop = async () => {
+      await page.keyboard.down('ShiftLeft');
+      try {
+        await page.waitForFunction(() => Math.abs(window.__mvw.driving.driving?.v) < .45, null, { timeout: 12000 });
+        await page2.waitForFunction(id => Math.abs(window.__mvw.driving.byId.get(id)?.latest?.v) < .45, car.id, { timeout: 12000 });
+      } finally {
+        await page.keyboard.up('ShiftLeft');
+      }
+    };
     const drive = async (ms, shots) => {
       await page.bringToFront(); await page.keyboard.down('KeyW');
       const t0 = Date.now(); let k = 0;
@@ -149,13 +167,14 @@ try {
     console.log('    own page', JSON.stringify(own), '\n    watcher', JSON.stringify(other));
     check(own.speed > 12, `it got up to speed (${own.speed.toFixed(1)} m/s)`);
     for (const [who, res] of [['the driver\'s page', own], ['the watcher\'s page', other]]) for (const q of res.people) check(q.spread < 0.02, `${who}: ${q.key} stays in its seat at speed (${(q.spread * 100).toFixed(2)} cm over ${q.n} frames)`);
-    await page.keyboard.down('ShiftLeft'); await sleep(2500); await page.keyboard.up('ShiftLeft');
+    await stop();
     await view(page2, views.rear34); await sleep(800); await shot(page2, 'p3-stopped-rear34');
     // one companion: the other two let go (they get out beside the car)
     for (const a of ag.slice(1, 3)) await api({ agent: a.id, action: 'dismiss' });
     const one = await waitFor(async () => (await page.evaluate(id => window.__mvw.net.vseats.get(id)?.length || 0, car.id)) === 1, 8000, 300);
     check(!!one, 'two let go: one companion left in the car');
-    await sleep(1200);
+    // Seat release precedes the visible reverse traversal of the door.
+    await waitFor(async () => (await occupants(page2)).list.filter(q=>q.car?.id===car.id).length === 2, 8000, 200);
     o = await occupants(page2);
     check(o.list.filter(q => q.car?.id === car.id).length === 2, `the watcher sees the driver and one passenger (${o.list.filter(q => q.car?.id === car.id).map(q => q.key).join(', ')})`);
     await view(page2, views.side); await sleep(800); await shot(page2, 'p1-rest-side');
@@ -163,7 +182,7 @@ try {
     await view(page2, views.side);
     const [own1] = await drive(4200, [[3000, () => shot(page2, 'p1-moving-side')]]);
     for (const q of own1.people) check(q.spread < 0.02, `one passenger: ${q.key} stays in its seat at speed (${(q.spread * 100).toFixed(2)} cm, ${own1.speed.toFixed(1)} m/s)`);
-    await page.keyboard.down('ShiftLeft'); await sleep(2500); await page.keyboard.up('ShiftLeft');
+    await stop();
     // out of the car: the driver and the companion out beside it, nobody left drawn in it
     const out = await page.evaluate(async () => { try { await window.__mvw.driving.exit(); return 'ok'; } catch (e) { return e.message; } });
     check(out === 'ok', `the owner got out (${out})`);
@@ -228,12 +247,10 @@ try {
       const A = window.__mvw, THREE = A.THREE, RC = A.residentCars, O = A.carOccupants, m = new THREE.Matrix4(), v = new THREE.Vector3(), min = [9, 9, 9], max = [-9, -9, -9];
       let frames = 0, moved = 0, last = null;
       const off = A.bus.on('postframe', () => {
-        // its car as render/resident-cars.js drew it this frame (its first part's instance: the cars in each's order)
-        let idx = -1, k = -1, n = [0, 0, 0];
-        RC.each(A.S.simT, (D, kk) => { const j = n[kk]++; if (D.i === i) { idx = j; k = kk; } });
-        const p = O.placed.get('r' + i); if (idx < 0 || !p) return;
-        const meshes = A.stage.scene.getObjectByName('resident-cars').children.filter(x => x.isInstancedMesh && x.count >= 0);
-        const im = meshes.find(x => x.geometry === RC.kinds()[k].asset.parts[0].geometry);
+        // Near and distant instances no longer share the same batch order.
+        const drive = [...RC.drives.values()].find(d => d.i === i && d.at?.t === A.S.simT && d.at.nearIndex != null);
+        const p = O.placed.get('r' + i); if (!drive || !p) return;
+        const idx = drive.at.nearIndex, im = RC.kinds()[drive.k].parts[0].mesh;
         im.getMatrixAt(idx, m); m.invert(); v.set(p.x, p.y, p.z).applyMatrix4(m); frames++;
         if (last) moved += Math.hypot(p.x - last.x, p.z - last.z); last = { x: p.x, z: p.z };
         [v.x, v.y, v.z].forEach((c, q) => { min[q] = Math.min(min[q], c); max[q] = Math.max(max[q], c); });

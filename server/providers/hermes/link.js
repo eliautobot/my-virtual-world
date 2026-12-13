@@ -15,6 +15,7 @@
 // changes (the address, how it signs in, the credential).
 import crypto from 'node:crypto';
 import WebSocket from 'ws';
+import { PasswordFlow, loginBase, savedLoginBase, authError } from './auth.js';
 
 export const KIND = 'hermes';
 const WAIT_MS = 10000;               // a request made while the backend is (re)connecting waits this long for it
@@ -36,16 +37,6 @@ export function bases(url) {
   const path = u.pathname.replace(/\/+$/, '');
   return { http: `${u.origin}${path}`, ws: `${u.protocol === 'https:' ? 'wss:' : 'ws:'}//${u.host}${path}/api/ws` };
 }
-/** The cookies an answer sets, as one Cookie header (only their names and values). */
-function cookiesOf(res) {
-  const list = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [res.headers.get('set-cookie')].filter(Boolean);
-  return list.map(c => String(c).split(';')[0].trim()).filter(c => /^[^=\s]+=/.test(c)).join('; ');
-}
-/** Hermes' answer to a refused request, in words (its detail, else the status). */
-async function detailOf(res) {
-  try { const j = await res.json(); return String((j && (j.detail || j.error || j.message)) || '').slice(0, 300); } catch { return ''; }
-}
-
 export class HermesLink {
   /**
    * @param {{ connectionId: string, emit: (e: object) => void, persist: (field: string, value: string|null) => void,
@@ -68,22 +59,30 @@ export class HermesLink {
   /** Builds (or keeps) the connection for these settings and credentials. */
   configure(config = {}, secrets = {}) {
     const auth = config.auth === 'password' ? 'password' : 'token';
+    let trustedLogin;
+    try { trustedLogin = auth === 'password' ? loginBase(config.loginUrl || config.url || '') : bases(config.url || '').http; } catch (e) {
+      this.stopSocket(); this.key = null; this.setStatus({ state: 'error', code: e.code, detail: e.message }); return true;
+    }
     let tokens = null;
     // (tokens issued to another username, after the username changed: not these)
-    if (secrets.tokens) { try { const t = JSON.parse(secrets.tokens); if (t && t.access && (t.user || '') === String(config.username || '')) tokens = t; } catch { /* unreadable: sign in again */ } }
+    if (secrets.tokens) { try { const t = JSON.parse(secrets.tokens); if (t && t.access && (t.user || '') === String(config.username || '') && (t.loginUrl ? t.loginUrl === trustedLogin : !config.loginUrl)) {
+      savedLoginBase(t.authUrl || trustedLogin, trustedLogin); tokens = t;
+    } } catch { /* unreadable: sign in again */ } }
     const cred = auth === 'token' ? `t:${secrets.token || ''}` : `p:${config.username || ''}:${secrets.password ? sha(secrets.password) : ''}:${tokens ? 'tokens' : ''}`;
-    const key = sha(JSON.stringify([config.url, auth, cred]));
+    const key = sha(JSON.stringify([config.url, trustedLogin, auth, cred]));
     // (tokens Hermes renewed since the server last sealed them: the newer ones stay)
-    if (auth === 'password' && tokens && this.tokens && this.tokens.refresh !== tokens.refresh && (this.tokens.expiresAt || 0) >= (tokens.expiresAt || 0)) tokens = this.tokens;
+    if (key === this.key && auth === 'password' && tokens && this.tokens && this.tokens.refresh !== tokens.refresh && (this.tokens.expiresAt || 0) >= (tokens.expiresAt || 0)) tokens = this.tokens;
     if (key === this.key && this.active) return false;
     this.stopSocket();
+    this.authAbort = new AbortController(); this.authPending = null;
+    this.loginUrl = trustedLogin; this.loginBase = tokens ? savedLoginBase(tokens.authUrl || trustedLogin, trustedLogin) : trustedLogin;
     this.key = key; this.url = config.url; this.auth = auth; this.username = String(config.username || '');
     this.token = auth === 'token' ? String(secrets.token || '') : ''; this.password = auth === 'password' ? String(secrets.password || '') : '';
     this.tokens = auth === 'password' ? tokens : null; this.attempt = 0; this.active = true;
     try { this.base = bases(config.url || ''); } catch (e) { this.setStatus({ state: 'error', code: 'not_configured', detail: e.message || 'The Hermes address is not set.', fix: 'Enter the address of your Hermes backend (Edit).' }); return true; }
     const missing = auth === 'token' ? !this.token : !this.tokens && !(this.username && this.password);
     if (missing) {
-      this.setStatus({ state: 'error', code: 'not_configured', detail: auth === 'token' ? 'The session token is not set.' : 'The username and password are not set.',
+      this.setStatus({ state: 'error', code: auth === 'password' && secrets.tokens ? 'signin_needed' : 'not_configured', detail: auth === 'token' ? 'The session token is not set.' : 'The username and password are not set.',
         fix: auth === 'token' ? 'Start Hermes with a session token of your own (HERMES_DASHBOARD_SESSION_TOKEN) and enter it here (Edit).' : 'Enter the username and password of Hermes\' sign-in (Edit).' });
       return true;
     }
@@ -131,28 +130,38 @@ export class HermesLink {
     if (this.auth === 'token') return this.token;
     const now = Date.now() / 1000;
     if (this.tokens && this.tokens.access && (!this.tokens.expiresAt || this.tokens.expiresAt - REFRESH_EARLY_S > now)) return this.tokens.access;
-    if (this.tokens && this.tokens.refresh) {
-      const r = await this.renew();
-      if (r) return r;
-    }
-    if (this.username && this.password) return this.signIn();
-    throw fail('signin_needed', 'Hermes asks to sign in again', { fix: 'Enter the password of Hermes\' sign-in again (Edit).' });
+    // Concurrent REST calls and reconnects share the same renewal (refresh tokens are single-use).
+    if (this.authPending) return this.authPending;
+    const pending = (async () => {
+      if (this.tokens && this.tokens.refresh) { const r = await this.renew(); if (r) return r; }
+      if (this.username && this.password) return this.signIn();
+      throw fail('signin_needed', 'Hermes asks to sign in again', { fix: 'Enter the password of Hermes’ sign-in again (Edit).' });
+    })();
+    this.authPending = pending;
+    try { return await pending; } finally { if (this.authPending === pending) this.authPending = null; }
+  }
+  authFlow() {
+    const gen = this.gen;
+    return new PasswordFlow({ base: this.loginUrl, fetchImpl: this.fetchImpl, signal: this.authAbort?.signal,
+      check: () => { if (gen !== this.gen) throw fail('signin_cancelled', 'The Hermes connection changed during sign-in.'); } });
   }
   keepTokens(j) {
-    this.tokens = { access: String(j.access_token), refresh: j.refresh_token ? String(j.refresh_token) : '', expiresAt: Number(j.expires_at) || 0, provider: String(j.provider || ''), user: this.username };
+    this.tokens = { access: String(j.access_token), refresh: j.refresh_token ? String(j.refresh_token) : '', expiresAt: Number(j.expires_at) || 0, provider: String(j.provider || ''), user: this.username,
+      loginUrl: this.loginUrl, authUrl: this.loginBase };
     this.persist('tokens', JSON.stringify(this.tokens));
   }
-  /** Renews the access token with the refresh token; null when Hermes refuses it (then: sign in again). */
+  /** Only an actual expired/refused refresh forgets it. A proxy failure never discards a valid stored credential. */
   async renew() {
-    let res;
-    try {
-      res = await this.fetchImpl(`${this.base.http}/auth/native/refresh`, { method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ refresh_token: this.tokens.refresh, provider: this.tokens.provider || '' }), redirect: 'manual', signal: AbortSignal.timeout(15000) });
-    } catch { throw fail('unreachable', 'Hermes is not answering'); }
-    if (res.status === 503) throw fail('unreachable', 'Hermes\' sign-in service is not answering');
-    if (!res.ok) { this.tokens = null; this.persist('tokens', null); return null; }
-    const j = await res.json().catch(() => null);
-    if (!j || !j.access_token) { this.tokens = null; this.persist('tokens', null); return null; }
+    const flow = this.authFlow(), token = this.tokens;
+    let j;
+    try { j = await flow.post(this.loginBase, '/auth/native/refresh', { refresh_token: token.refresh, provider: token.provider || '' }, 'renewal'); }
+    catch (e) {
+      flow.check();
+      if (e.code !== 'signin_refused' || e.httpStatus !== 401 || !e.providerRefusal) throw e;
+      this.tokens = null; this.persist('tokens', null); return null;
+    }
+    flow.check();
+    if (!j || !j.access_token) throw fail('signin_refused', 'Hermes did not issue a renewed sign-in token.');
     this.keepTokens(j);
     return this.tokens.access;
   }
@@ -161,45 +170,41 @@ export class HermesLink {
    * the code it hands back exchanged for tokens. The password is then forgotten (the server's copy too: persist).
    */
   async signIn() {
-    const H = this.base.http, F = this.fetchImpl;
-    const providers = await this.passwordProviders();
-    if (!providers.length) throw fail('no_password_signin', 'This Hermes has no username-and-password sign-in', { fix: 'Set HERMES_DASHBOARD_BASIC_AUTH_USERNAME and _PASSWORD for Hermes (its username/password provider), or use a session token.' });
+    const flow = this.authFlow(), username = this.username, password = this.password;
+    const providers = await this.passwordProviders(flow);
+    flow.check();
+    if (!providers.length) throw fail('no_password_signin', 'This Hermes has no username-and-password sign-in', { fix: 'Configure Hermes’ username/password provider, or use its supported session-token mode.' });
     const verifier = b64url(crypto.randomBytes(32)), challenge = b64url(crypto.createHash('sha256').update(verifier).digest()), state = b64url(crypto.randomBytes(12));
-    const q = new URLSearchParams({ provider: providers[0], code_challenge: challenge, code_challenge_method: 'S256', redirect_uri: NATIVE_REDIRECT, state });
-    const t = () => AbortSignal.timeout(15000);
-    let res;
-    try { res = await F(`${H}/auth/native/authorize?${q}`, { redirect: 'manual', signal: t() }); } catch { throw fail('unreachable', 'Hermes is not answering'); }
-    const cookie = cookiesOf(res);
-    if (res.status >= 400 || !cookie) throw fail('signin_refused', `Hermes did not start a sign-in (${(await detailOf(res)) || res.status})`);
-    res = await F(`${H}/auth/password-login`, { method: 'POST', headers: { 'content-type': 'application/json', cookie }, redirect: 'manual', signal: t(),
-      body: JSON.stringify({ provider: providers[0], username: this.username, password: this.password }) }).catch(() => null);
-    if (!res) throw fail('unreachable', 'Hermes is not answering');
-    if (res.status === 401) throw fail('bad_credentials', 'Hermes refused the username or password', { fix: 'Check the username and password of Hermes\' sign-in (Edit).' });
-    if (res.status === 429) throw fail('rate_limited', 'Too many sign-in attempts', { fix: 'Wait a minute; Hermes limits sign-ins.' });
-    if (!res.ok) throw fail('signin_refused', `Hermes refused the sign-in (${(await detailOf(res)) || res.status})`);
-    const login = await res.json().catch(() => ({}));
+    const started = await flow.authorize({ provider: providers[0], code_challenge: challenge, code_challenge_method: 'S256', redirect_uri: NATIVE_REDIRECT, state });
+    const login = await flow.post(started.base, '/auth/password-login', { provider: providers[0], username, password }, 'password', started.cookie);
+    flow.check();
     let next;
-    try { next = new URL(String(login.next || '')); } catch { next = null; }
-    const code = next && next.searchParams.get('code');
-    if (!code || next.searchParams.get('state') !== state) throw fail('signin_refused', 'Hermes did not hand back a sign-in code');
-    res = await F(`${H}/auth/native/token`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code, code_verifier: verifier }), signal: t() }).catch(() => null);
-    const j = res && res.ok ? await res.json().catch(() => null) : null;
-    if (!j || !j.access_token) throw fail('signin_refused', 'Hermes did not issue a sign-in token');
+    try { next = new URL(String(login?.next || '')); } catch { next = null; }
+    const callback = new URL(NATIVE_REDIRECT), code = next?.searchParams.get('code');
+    // The loopback callback is read, NEVER fetched; validate its authority/path as well as its state.
+    if (!next || next.origin !== callback.origin || next.pathname !== callback.pathname || next.username || next.password || next.hash || next.searchParams.has('error') ||
+        next.searchParams.getAll('code').length !== 1 || !code || next.searchParams.getAll('state').length !== 1 || next.searchParams.get('state') !== state) {
+      throw fail('signin_refused', 'Hermes did not hand back the expected sign-in code.');
+    }
+    const j = await flow.post(started.base, '/auth/native/token', { code, code_verifier: verifier }, 'token exchange');
+    flow.check();
+    if (!j || typeof j.access_token !== 'string' || !j.access_token) throw fail('signin_refused', 'Hermes did not issue a sign-in token');
+    this.loginBase = started.base;
     this.keepTokens(j);
-    // (signed in: the password is handed off — the server forgets it, and this link counts as built from the tokens)
     this.persist('password', null); this.password = '';
-    this.key = sha(JSON.stringify([this.url, this.auth, `p:${this.username}::tokens`]));
+    this.key = sha(JSON.stringify([this.url, this.loginUrl, this.auth, 'p:' + this.username + '::tokens']));
     return this.tokens.access;
   }
   /** Hermes' sign-in providers that take a password (its public provider list). */
-  async passwordProviders() {
-    try {
-      const r = await this.fetchImpl(`${this.base.http}/api/auth/providers`, { signal: AbortSignal.timeout(8000) });
-      const j = r.ok ? await r.json() : null;
-      const list = Array.isArray(j) ? j : Array.isArray(j && j.providers) ? j.providers : [];
-      const names = list.filter(p => p && (p.supports_password || p.password || p.kind === 'password' || p.type === 'password')).map(p => String(p.name || p.id));
-      if (names.length) return names;
-    } catch { /* the status page says it too */ }
+  async passwordProviders(flow) {
+    const url = flow.base + '/api/auth/providers';
+    const r = await flow.request(url);
+    if (r.status !== 404 && !r.ok) throw await authError(r, url, 'provider discovery');
+    const j = r.ok ? await r.json().catch(() => null) : null;
+    const list = Array.isArray(j) ? j : Array.isArray(j?.providers) ? j.providers : [];
+    const names = list.filter(p => p && (p.supports_password || p.password || p.kind === 'password' || p.type === 'password')).map(p => String(p.name || p.id));
+    if (names.length) return names;
+    // Older Hermes did not have the provider-list route; its public status advertised basic instead.
     const st = this.info || {};
     return (Array.isArray(st.auth_providers) ? st.auth_providers : []).filter(n => n === 'basic');
   }
@@ -446,7 +451,7 @@ export class HermesLink {
   }
 
   stopSocket() {
-    this.gen++;
+    this.gen++; this.authAbort?.abort(); this.authPending = null;
     clearTimeout(this.timer); this.timer = null; clearInterval(this.beat); this.beat = null;
     const ws = this.ws;
     this.ws = null; this.ready = false;

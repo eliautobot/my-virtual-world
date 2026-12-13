@@ -26,7 +26,7 @@ function fixture(renderer, { clock = null, cost = 0 } = {}) {
   ctx.C.prototype.grow = function (n) { this.cap = n; this.kindOf = new Uint8Array(n); this.appData = new Uint8Array(n * 32); this.appTex = { needsUpdate: false }; };
   ctx.C.prototype.initKind = function (k, d) { this.kinds[k] = { d }; frames.push({ k, uploadedBefore: uploads.filter(t => t.k === d.k).length }); };
   const c = new ctx.C({ capacity: 64, lods: [0], shadows: false, crowd: false, renderer: renderer && { initTexture: t => { uploads.push(t); if (clock) clock.t += cost; } } });
-  return { c, kinds, uploads, frames };
+  return { c, kinds, uploads, frames, ctx };
 }
 const tick = () => new Promise(r => setTimeout(r, 0));
 
@@ -154,4 +154,32 @@ test('another player\'s body (render/player/remote.js): next in the queue, paced
   assert.ok(!f.c.hurry.has(K.indexOf('f21')), 'not hurried past the pacing');
   f.c.setAppearance(7, { char: 'f20', body: 1 });
   assert.equal(f.c.near[K.indexOf('f20')], 0, 'a resident: as before');
+});
+
+test('a saved player or agent streams one shared close mesh only when eligible and keeps a distinct near slot', async () => {
+  const { c, kinds, ctx } = fixture(false);
+  await c.ready;
+  const k = kinds.push('c_0123456789abcdef') - 1;
+  c.fit(k); c.kindOf[1] = k; c.kindOf[2] = k;
+  const near = { id: 'ordinary' }, base = { id: 'close' };
+  c.kinds[k] = { d: { man: { custom: {} } }, lods: [near], mats: {} };
+  c.makeLod = (kind, j, level, g) => ({ g });
+  let calls = 0;
+  ctx.loadCustomClose = async () => { calls++; return { base }; };
+  const push = (i, z) => c.pushT(0, 0, 0, z, 0, 0, 0, 0, 0, 0, i);
+  c.begin(); push(1, 0);
+  assert.equal(calls, 0, 'Standard does not request close geometry');
+  c.closeCamera = { x: 0, y: 1, z: 2 }; c.closeRange2 = 25;
+  push(1, 12); assert.equal(calls, 0, 'distant player');
+  push(1, 0); push(2, 0);
+  assert.equal(calls, 1); assert.equal(c.stage[k][0].n, 4, 'visible while pending');
+  await tick();
+  c.begin(); push(1, 0); push(2, 12);
+  assert.equal(c.stage[k][0].n, 1); assert.equal(c.stage[k][1].n, 1);
+  assert.equal(c.kinds[k].lods[0], near); assert.equal(c.kinds[k].lods[1].g, base);
+  assert.equal(c.stats()[0], 2); assert.equal(calls, 1);
+  c.closeCamera = null; c.close = true;
+  c.begin(); push(2, 12); assert.equal(c.stage[k][1].n, 1, 'agent or portrait');
+  c.close = false; c.begin(); push(1, 0);
+  assert.equal(c.stage[k][0].n, 1); assert.equal(c.stage[k][1].n, 0);
 });

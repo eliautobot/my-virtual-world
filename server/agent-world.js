@@ -1,4 +1,6 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+import { ROOF } from '../shared/constants.js';
+import { roofAccess } from '../shared/roof-access.js';
 // A connected agent living in the world (2026-10-10): an AI that runs on its own platform (Grok Bot,
 // Muse, Hermes, OpenClaw…) and joined with the Agent API (server/agent-api.js) gets its body's eyes, ears and hands, not only its
 // mailbox. The same plug for every outside service.
@@ -186,7 +188,7 @@ export class AgentWorld {
   label(sim, b, f) {
     // (a name its owner gave it that carries a link, contact details or words aimed at an AI is not shown: server/mind/speech.js aiName)
     const B = sim.world.buildings[b], nm = aiName(sim.brain.placeName(b, f), 'A place'), bn = B ? aiName(B.name, 'a building') : '';
-    if (!B || B.type === 'park') return nm;
+    if (!B || B.type === 'park' || f === ROOF) return nm;
     const base = nm === bn || nm.startsWith(`${bn} `) || nm.startsWith(`${bn},`) ? nm : `${nm}, ${bn}`;
     return f > 0 && !/, floor \d+$/.test(base) ? `${base}, floor ${f + 1}` : base;   // (two venues in one building: each floor its own)
   }
@@ -213,6 +215,11 @@ export class AgentWorld {
       for (const b of bs) {
         const B = sim.world.buildings[b];
         if (!B || B.gone || B.type === 'park') continue;
+        if (roofAccess(B) && brain.mayGo(a, b, ROOF)) {
+          const d = Math.hypot(B.x - me.x, B.z - me.z);
+          out.push({ name: this.label(sim, b, ROOF), alias: 'roof', kind: 'floor', distanceM: Math.round(d),
+            walkWorldMinutesAtLeast: Math.max(1, Math.round(d / per)), affordable: true, venue: { b, f: ROOF, x: B.x, z: B.z } });
+        }
         for (let f = 0; f < B.floors; f++) {
           const L = sim.world.levels[B.lv[f]], key = `${b}:${f}`;
           if (!L?.named || !L.name || L.venue || seen.has(key) || !brain.mayGo(a, b, f)) continue;

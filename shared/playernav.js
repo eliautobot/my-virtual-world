@@ -5,14 +5,14 @@
 // module only has to refuse what no honest client sends: standing inside a building's walls, walking through an
 // interior wall, off the floor plan, or changing floor or building without a door or an elevator.
 import { moduleBoxes, aircraftSolids } from './world-modules.js';
-import { WALL_T } from './constants.js';
+import { ROOF, onRoof, WALL_T } from './constants.js';
 import { toLocal, toWorld, footprint, inItemRect } from './geom.js';
 import { CATALOG } from './catalog.js';
 import { makeGrid } from './city.js';
-import { buildGrid, walkable, wallBetween, nearestFree, cellCenter, furnitureOnly, ITEM_CLEAR } from './navgrid.js';
+import { buildGrid, lineFree, walkable, wallBetween, nearestFree, cellCenter, furnitureOnly, ITEM_CLEAR } from './navgrid.js';
 import { tallUnder, STAND_TOL } from './standable.js';
 import { interiorBounds } from './edit.js';
-import { elevatorStops } from './building.js';
+import { liftStops, roofLevel, roofPoint, validFloor } from './roof-access.js';
 
 export const PLAYER_RADIUS = 0.26;   // the body (player.js R)
 export const RUN_SPEED = 5.33;       // m/s: the fastest a player moves, running (player.js RUN; 4.1 until 2026-10-06: 30% faster)
@@ -70,8 +70,9 @@ export class PlayerNav {
   }
   near(x, z) { return this.cells.get(Math.floor(x / CELL) * 100003 + Math.floor(z / CELL)) || []; }
   decorNear(x, z) { return this.dcells.get(Math.floor(x / CELL) * 100003 + Math.floor(z / CELL)) || []; }
-  building(ctx) { const B = ctx >= 0 ? this.world.buildings[ctx >> 6] : null; return B && !B.gone && (ctx & 63) < B.floors ? B : null; }
+  building(ctx) { const B = ctx >= 0 ? this.world.buildings[ctx >> 6] : null; return validFloor(B, ctx & 63) ? B : null; }
   gridFor(B, f) {
+    if (f === ROOF) return roofLevel(B).grid;
     const lv = B.lv[f], key = `${B.idx * 64 + f}:${lv}`;
     let g = this.grids.get(key);
     if (!g) { g = buildGrid(B, this.world.levels[lv]); this.grids.set(key, g); }
@@ -103,8 +104,9 @@ export class PlayerNav {
   }
   /** Inside floor f of B: on the floor plan and on a walkable cell (the ground-floor doorway counts as inside). */
   insideOk(B, f, x, z, up = 0) {
-    if (!B || B.gone || f < 0 || f >= B.floors) return false;
+    if (!validFloor(B, f)) return false;
     const l = toLocal(B, x, z), ib = interiorBounds(B);
+    if (f === ROOF) return walkable(this.gridFor(B, f), l.x, l.z);
     if (f === 0 && B.door && Math.abs(l.x - B.door.x) < B.door.w / 2 && l.z > ib.z1 - 1.2 && l.z < B.d / 2 + 1.4) return true;
     if (l.x < ib.x0 || l.x > ib.x1 || l.z < ib.z0 || l.z > ib.z1) return false;
     const g = this.gridFor(B, f);
@@ -123,6 +125,7 @@ export class PlayerNav {
     const B = this.building(ctx);
     if (!B) return false;
     const a = toLocal(B, x0, z0), b = toLocal(B, x1, z1);
+    if (onRoof(ctx)) return !lineFree(this.gridFor(B, ROOF), a.x, a.z, b.x, b.z);
     return wallBetween(this.gridFor(B, ctx & 63), a.x, a.z, b.x, b.z);
   }
   nearDoor(B, x, z, r = 3) {
@@ -136,22 +139,23 @@ export class PlayerNav {
     const cands = ctx >= 0 ? [this.world.buildings[ctx >> 6]] : this.near(x, z);
     for (const B of cands) {
       if (!B || B.gone) continue;
-      if (ctx >= 0 && this.nearElevator(B, x, z, 1.3)) return true;
+      if (ctx >= 0 && this.nearElevator(B, x, z, 1.3, ctx & 63)) return true;
       if (!B.door || (ctx >= 0 && (ctx & 63) !== 0)) continue;
       const l = toLocal(B, x, z);
       if (Math.abs(l.x - B.door.x) < B.door.w / 2 + 0.6 && Math.abs(l.z - B.d / 2) < r) return true;
     }
     return false;
   }
-  nearElevator(B, x, z, r = 2.6) {
+  nearElevator(B, x, z, r = 2.6, f = 0) {
     if (!B) return false;
     const l = toLocal(B, x, z);
-    return elevatorStops(B).some(s => Math.hypot(l.x - s.x, l.z - s.z) < r);
+    return liftStops(B, f).some(s => Math.hypot(l.x - s.x, l.z - s.z) < r);
   }
   /** The nearest place a player may stand, from (x, z) in ctx: the same floor when it still exists, else outside the
    *  building's door, else the nearest open ground. Null when nothing is found within 80 m. */
   nearestValid(x, z, ctx) {
     const B = this.building(ctx);
+    if (B && onRoof(ctx)) return roofPoint(B, x, z);
     if (B) {
       const g = this.gridFor(B, ctx & 63), l = toLocal(B, x, z), c = nearestFree(g, l.x, l.z, 60);
       if (c >= 0) { const q = cellCenter(g, c, {}), w = toWorld(B, q.x, q.z); return { x: w.x, z: w.z, ctx }; }

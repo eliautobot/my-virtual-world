@@ -1,4 +1,6 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+import { ROOF, onRoof } from '../../../shared/constants.js';
+import { roofAccess } from '../../../shared/roof-access.js';
 // The city's places as interaction points (docs/features/interactions.md): what an AI agent on its own can go and do —
 // a meal at a restaurant or a café, shopping (groceries or goods at a shop's checkout), the gym, a park, the arcade, a
 // lounge, a club, home — the nearest open ones with room, by the routine's own rules (server/free-will/options.js:
@@ -64,11 +66,30 @@ export function placesSource({ econ = () => null, errand = null } = {}) {
           cost: o.price || null, effects: null, withLeader: false, d: Number.isFinite(o.minutes) ? o.minutes * 60 : 1e6,
           go: { kind, b: o.b ?? null, f: o.f ?? null, vkind: o.vkind || VENUE_OF[o.kind] || null, name: o.name || null, minutes: o.minutes ?? null, meal: kind === 'meal' } });
       }
+      // A roof is not a business or an apartment. Offer one real, local
+      // destination, not hundreds of fictitious venues in every search.
+      if (!companion && !onRoof(me.ctx)) {
+        let best = null, range = 26;
+        const near = me.ctx >= 0 ? [brain.W.buildings[ctxB(me.ctx)]] : brain.W.buildings;
+        for (const B of near) {
+          if (!B || B.gone) continue;
+          const d = me.ctx >= 0 ? 0 : Math.hypot(B.x - me.x, B.z - me.z);
+          if (d > range || !roofAccess(B) || !brain.mayGo(a, B.idx, ROOF, now)) continue;
+          range = d; best = B;
+        }
+        if (best) {
+          const b = best.idx, name = brain.placeName(b, ROOF);
+          out.unshift({ key: 'roof@' + b, kind: 'go', label: 'Take the elevator to ' + name, where: { place: name },
+            cost: null, effects: null, withLeader: false, d: range, go: { kind: 'floor', b, f: ROOF, name } });
+        }
+      }
       return out.slice(0, 12);
     },
     run(ctx, aff, params = {}) {
       const { sim, i, rec } = ctx, brain = sim.brain, g = aff.go;
-      const venue = g.b !== null ? (brain.index.venues[g.vkind || g.kind] || []).find(v => v.b === g.b && v.f === g.f) || null : null;
+      const venue = g.kind === 'floor' && g.f === ROOF ?
+        (roofAccess(brain.W.buildings[g.b]) && brain.mayGo(ctx.a, g.b, ROOF) ? { b: g.b, f: ROOF } : null)
+        : g.b !== null ? (brain.index.venues[g.vkind || g.kind] || []).find(v => v.b === g.b && v.f === g.f) || null : null;
       if (g.b !== null && !venue) return { ok: false, text: `${rec.name} can't go there: it is gone`, brain: 'you could not: that place is not there any more — say so' };
       if (aff.errand) return errand(ctx, { kind: g.kind, venue, name: g.name, minutes: ERRAND_MIN[g.kind] || 30 }, params.via || 'agent');
       const minutes = Number(params.minutes) > 0 ? Math.min(240, Number(params.minutes)) : STAY[g.kind] || 45;

@@ -1,7 +1,8 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+import { onRoof } from '/shared/constants.js';
 // Flying the airport's aircraft (docs/features/play-modules.md §Airport). Walk up to a free aircraft in Play mode and press
 // E (the prompt says what it is); the server gives it to you (server/world/aircraft.js) and this page flies it with the
-// shared flight model (shared/flight-model.js), stepped at 120 Hz, the chase camera behind it, the instruments on screen;
+// shared flight model (shared/flight-model.js), stepped at 120 Hz, chase or banked pilot view (B);
 // it sends the pose ten times a second. Landed and stopped, E gets out beside it. A crash: the screen flashes, the ground
 // crew takes it back to its stand and you stand beside it. Everyone else's aircraft near you are drawn here too (one
 // instanced mesh per type, smoothed between the server's five updates a second), with their propellers or rotors turning.
@@ -18,19 +19,20 @@ import { auth } from '../core/auth.js';
 import { AIRCRAFT } from '/shared/aircraft-specs.js';
 import { newFlight, stepFlight, instruments, anglesOf, fromAngles, qrot } from '/shared/flight-model.js';
 import { Solids } from '/shared/roofs.js';
-import { flyingParts } from '../render/aircraft-models.js';
+import { flyingParts, gearOffset, setUndercarriage } from '../render/aircraft-models.js';
+import { modelNames } from '../render/airframe.js';
+import { flightDeck, placePilot } from '../render/flight-deck.js';
 import { blurMaterial, spinStep, blurOpacity } from '../render/rotors.js';
 
 const DT = 1 / 120, SEND_MS = 100, BOARD_D = 7.5;
 const CAM = { prop: { dist: 15, pitch: 0.2 }, jet: { dist: 22, pitch: 0.18 }, heli: { dist: 17, pitch: 0.28 } };
 const F = { active: false, s: null, id: null, type: null, module: null, mesh: null, rotors: [], exhausts: [], acc: 0, sentAt: 0, keys: new Set(), pending: false, ending: false, frameFns: [], touch: { x: 0, y: 0, up: false, down: false, brake: false } };
-let app = null, E = {}, solids = null, solidsVer = -1, remote = new Map(), rmesh = {}, rrot = null, mat = null;
+let app = null, E = {}, solids = null, solidsVer = -1, remote = new Map(), rmesh = {}, rrot = null;
 const _m = new THREE.Matrix4(), _m2 = new THREE.Matrix4(), _mr = new THREE.Matrix4(), _p = new THREE.Vector3(), _s1 = new THREE.Vector3(1, 1, 1), _pv = new THREE.Vector3(), _qv = new THREE.Quaternion();
 const AXIS = { x: new THREE.Vector3(1, 0, 0), y: new THREE.Vector3(0, 1, 0), z: new THREE.Vector3(0, 0, 1) }, _qa = new THREE.Quaternion();
 
 export function init(a) {
   app = a;
-  mat = a.airports?.material || null;
   (app.playerTargets ||= []).push(target);
   app.hooks.key.unshift(onKey);
   window.addEventListener('keydown', e => { if (F.active && !typing(e)) F.keys.add(e.code); });
@@ -75,7 +77,7 @@ function candidates() {
   return out;
 }
 function target(P) {
-  if (F.active || F.pending || !auth.can('play.use') || P.ctx !== -1) return null;
+  if (F.active || F.pending || !auth.can('play.use') || (P.ctx !== -1 && !onRoof(P.ctx))) return null;
   let best = null, bd = BOARD_D;
   for (const c of candidates()) {
     if (Math.abs(P.y - c.y) > 3) continue;
@@ -83,7 +85,7 @@ function target(P) {
     if (d < bd) { bd = d; best = c; }
   }
   if (!best) return null;
-  return { d: Math.max(0.1, bd), html: `Fly the ${esc(label(best.type).toLowerCase())} <span class="dim">· ${AIRCRAFT[best.type].icon}</span>`, act: () => board(best) };
+  return { d: Math.max(0.1, bd), html: `Fly the ${esc(label(best.type).toLowerCase())} <span class="dim">· ${modelNames[best.type]} ${AIRCRAFT[best.type].icon}</span>`, act: () => board(best) };
 }
 function board(c) {
   if (F.pending || F.active) return;
@@ -102,9 +104,11 @@ function onState(m) {
 function start(m) {
   const P = app.player, Sx = AIRCRAFT[m.type], pose = m.pose;
   const q = { x: pose.q[0], y: pose.q[1], z: pose.q[2], w: pose.q[3] }, a = anglesOf(q);
-  const ground = groundAt(pose.x, pose.z);
+  // A parked helicopter already sits on its skids. Using the terrain here
+  // would restart it inside the building instead of on the same roof.
+  const ground = pose.g ? pose.y - Sx.gearH : groundAt(pose.x, pose.z);
   F.s = newFlight(m.type, pose.x, ground, pose.z, a.heading);
-  if (m.resumed && pose.y - Sx.gearH - ground > 2) {   // back in the cockpit in the air (the page reloaded): flying on
+  if (m.resumed && !pose.g && pose.y - Sx.gearH - ground > 2) {   // back in the cockpit in the air (the page reloaded): flying on
     F.s.p.y = pose.y; F.s.onGround = false; F.s.q = fromAngles(a.heading, 0, 0);
     const v = Math.max(pose.v || 0, Sx.kind === 'heli' ? 0 : Sx.cruise), f = qrot(F.s.q, 0, 0, 1);
     F.s.v = { x: f.x * v, y: 0, z: f.z * v }; F.s.engine = F.s.throttle = 0.6; F.s.rpm = 1;
@@ -119,7 +123,7 @@ function start(m) {
   // faint disc): each turns about its hub with the rotor's or the engine's speed, its blur thickening as it speeds up;
   // the jet has no propeller — its exhausts glow with the power
   const parts = flyingParts(m.type), mat = app.airports?.material;
-  F.mesh = new THREE.Mesh(parts.body, mat); F.mesh.castShadow = true; F.mesh.frustumCulled = false;
+  F.mesh = new THREE.Mesh(parts.body, mat); F.mesh.name = 'flown-' + m.type; F.mesh.castShadow = true; F.mesh.frustumCulled = false;
   F.rotors = parts.rotors.map(r => {
     const blades = new THREE.Mesh(r.geo, mat), disc = new THREE.Mesh(r.disc, blurMaterial(r.tip));
     blades.position.set(...r.at); disc.position.set(...r.at); blades.castShadow = true; blades.frustumCulled = disc.frustumCulled = false; disc.renderOrder = 2;
@@ -129,7 +133,8 @@ function start(m) {
   F.exhausts = parts.exhausts.map(e => { const g = new THREE.CircleGeometry(e.r, 18); g.rotateY(Math.PI); const x = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: 0xff9a52, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false })); x.position.set(...e.at); F.mesh.add(x); return x; });
   app.stage.scene.add(F.mesh);
   if (P?.active) {
-    P.onVehicleEnter?.({ keys: Sx.kind === 'heli' ? 'Helicopter: wait for the rotor · R/Shift up · W/S forward/back · A/D turn · F/Space down · E get out when landed' : `${Sx.label}: R/Shift throttle up · S nose up at ${Math.round(Sx.rotate * 1.944)} kt · A/D roll · Space brakes · E get out when stopped` });
+    const touchHelp = Sx.kind === 'heli' ? 'Wait for rotor · Up to lift · View for cockpit' : `Power · pull back at ${Math.round(Sx.rotate * 1.944)} kt · View for cockpit`;
+    P.onVehicleEnter?.({ keys: isTouch() ? touchHelp : Sx.kind === 'heli' ? 'Helicopter: wait for the rotor · R/Shift up · W/S forward/back · A/D turn · F/Space down · E get out when landed · B pilot view' : `${Sx.label}: R/Shift throttle up · S nose up at ${Math.round(Sx.rotate * 1.944)} kt · A/D roll · Space brakes · E get out when stopped · B pilot view` });
     const narrow = innerWidth < 760;   // a phone: further back, so the aircraft doesn't fill the screen
     app.cam.goalDist = CAM[m.type].dist * (narrow ? 1.4 : 1); app.cam.goalPitch = CAM[m.type].pitch; app.stage.camera.fov = narrow ? 70 : 65;
     if (Sx.kind === 'heli') app.cam.rates = { follow: 18, turn: 6 };   // (the camera swings round after a turning helicopter: its bank shows)
@@ -139,9 +144,46 @@ function start(m) {
   E.keys.innerHTML = Sx.kind === 'heli'
     ? '<kbd>R</kbd>/<kbd>Shift</kbd> up · <kbd>F</kbd>/<kbd>Space</kbd> down · <kbd>W</kbd><kbd>S</kbd> forward/back · <kbd>A</kbd><kbd>D</kbd> turn · <kbd>Z</kbd><kbd>C</kbd> sideways · <kbd>E</kbd> get out (landed)'
     : '<kbd>R</kbd>/<kbd>Shift</kbd> throttle up · <kbd>F</kbd> down · <kbd>S</kbd> nose up · <kbd>W</kbd> nose down · <kbd>A</kbd><kbd>D</kbd> roll / steer · <kbd>Z</kbd><kbd>C</kbd> rudder · <kbd>Space</kbd> brakes · <kbd>E</kbd> get out (stopped)';
-  E.name.textContent = `${Sx.icon} ${Sx.label}`;
+  E.keys.innerHTML += ' · <kbd>B</kbd> pilot view';
+  E.name.textContent = `${Sx.icon} ${Sx.label} · ${modelNames[m.type]}`;
   showTouch(Sx);
   bus.emit('flight', { on: true, type: m.type, module: m.module });
+}
+// Only the pilot has an instrument canvas. Hold on to it through view
+// changes, then dispose it on every flight exit, including a crash.
+function pilotView(on) {
+  const cam = app.cam;
+  if (on) {
+    if (!F.deck) {
+      F.deck = flightDeck(F.type, F.mesh.material);
+      F.mesh.add(F.deck.inside);
+    }
+    F.head = { yaw: 0, pitch: 0, last: cam.goalYaw, chase: cam.goalPitch, fov: app.stage.camera.fov, moved: 0 };
+    F.deck.display(instruments(F.s));
+    placePilot(F.deck.view, F.type, F.mesh, 0, 0, app.stage.camera.aspect);
+  } else if (F.head) {
+    cam.goalPitch = F.head.chase; app.stage.camera.fov = F.head.fov;
+    F.head = null;
+  }
+  if (F.deck) F.deck.inside.visible = on;
+  cam.cockpit = on; cam.cabinView = on ? F.deck.view : null;
+  E.hud.classList.toggle('pilot-view', on);
+  E.touch.classList.toggle('pilot-view', on);
+  E.view.textContent = on ? 'Chase' : 'View';
+  E.view.setAttribute('aria-pressed', String(on));
+}
+function lookAround(cam, t, dt) {
+  const h = F.head;
+  const dx = angDiff(h.last, cam.goalYaw), dy = cam.goalPitch - h.chase;
+  if (Math.abs(dx) + Math.abs(dy) > 1e-5) {
+    h.yaw = THREE.MathUtils.clamp(h.yaw + dx, -1.45, 1.45);
+    h.pitch = THREE.MathUtils.clamp(h.pitch + dy, -.42, .46);
+    h.moved = t;
+  } else if (t - h.moved > 2.2) {
+    h.yaw *= Math.exp(-dt*4); h.pitch *= Math.exp(-dt*4);
+  }
+  cam.goalPitch = h.chase;
+  placePilot(F.deck.view, F.type, F.mesh, h.yaw, h.pitch, app.stage.camera.aspect);
 }
 /** Out of the aircraft (the server put the player beside it). */
 function end(m) {
@@ -149,11 +191,12 @@ function end(m) {
   const P = app.player;
   F.active = false; F.ending = false; F.leaving = false;
   releaseView('Flying');
+  pilotView(false); F.deck?.dispose(); F.deck = null;
   if (F.mesh) { app.stage.scene.remove(F.mesh); for (const r of F.rotors) r.disc.material.dispose(); for (const x of F.exhausts) { x.geometry.dispose(); x.material.dispose(); } F.mesh = null; F.rotors = []; F.exhausts = []; }   // (the parts' geometry is shared: kept)
   document.body.classList.remove('flying', 'flying-crash');
   E.hud.classList.add('hidden');
   E.touch.classList.add('hidden'); Object.assign(F.touch, { x: 0, y: 0, up: false, down: false, brake: false });
-  P?.onVehicleExit?.({ x: m.x, y: m.y, z: m.z });
+  P?.onVehicleExit?.({ x: m.x, y: m.y, z: m.z, ctx: m.ctx });
   F.s = null; F.type = null; F.id = null; F.keys.clear();
   bus.emit('flight', { on: false });
 }
@@ -207,6 +250,9 @@ function frame(P, dt, t) {
   R.q.copy(F.prev.q).slerp(_qv.set(s.q.x, s.q.y, s.q.z, s.q.w), al);
   F.mesh.position.copy(R.p);
   F.mesh.quaternion.copy(R.q);
+  const a = anglesOf(R.q);
+  F.mesh.position.y += gearOffset(F.type, a.pitch, s.agl);
+  if (F.type === 'jet') setUndercarriage(F.mesh.morphTargetInfluences, s.agl);
   if (Sx.kind === 'heli' && !s.onGround && !s.crashed) {   // hovering it never sits quite still: it bobs and rocks a little (drawn only)
     const calm = Math.max(0, 1 - Math.hypot(s.v.x, s.v.z) / 10);
     F.mesh.position.y += Math.sin(t * 1.9) * 0.14 * calm;
@@ -219,21 +265,21 @@ function frame(P, dt, t) {
   }
   for (const x of F.exhausts) x.material.opacity = 0.08 + 0.6 * s.engine * s.engine;
   P.x = R.p.x; P.y = R.p.y - Sx.gearH; P.z = R.p.z; P.ctx = -1;
-  const a = anglesOf(R.q);
   P.yaw = P.tyaw = a.heading;
   // the chase camera: behind, a little above, turning with the aircraft — all from the drawn aircraft (its heading from
   // the model's last step moved in steps of one or two physics steps a frame: the camera's yaw shook in a turn)
   const cam = app.cam, f = qrot(R.q, 0, 0, 1);
   cam.follow = () => ({ x: R.p.x + f.x * 2, y: R.p.y + 1.2, z: R.p.z + f.z * 2 });
+  if (F.head) lookAround(cam, t, dt);
   cam.goalYaw = cam.yaw + angDiff(cam.yaw, a.heading + Math.PI);
+  if (F.head) F.head.last = cam.goalYaw;
   cam.followDt = s.crashed || F.leaving ? 0 : F.real;   // (the aircraft moved by this frame's real length: render/camera.js)
   if (S.focus.b >= 0) app.setFocus?.(-1);
   // to the server, ten times a second
   const now = performance.now();
   if (now - F.sentAt > SEND_MS && !s.crashed && !F.leaving) {
     F.sentAt = now;
-    const i = instruments(s);
-    app.net.send({ t: 'fpose', ts: +s.t.toFixed(3), x: +s.p.x.toFixed(2), y: +s.p.y.toFixed(2), z: +s.p.z.toFixed(2), q: [s.q.x, s.q.y, s.q.z, s.q.w].map(v => +v.toFixed(4)), v: +i.speed.toFixed(2), g: s.onGround ? 1 : 0, th: +s.throttle.toFixed(2) });
+    sendPose(s, instruments(s));
   }
   hud(s, t);
   for (const fn of F.frameFns) { try { fn(s, dt, t); } catch (e) { console.error('[flight]', e); } }
@@ -247,12 +293,16 @@ function crashed(why) {
   bus.emit('flight-crash', why);
   setTimeout(() => app.net.send({ t: 'fcrash', why }), 1200);   // a moment to see it, then the ground crew
 }
+function sendPose(s, i) {
+  app.net.send({ t: 'fpose', ts: +s.t.toFixed(3), x: +s.p.x.toFixed(2), y: +s.p.y.toFixed(2), z: +s.p.z.toFixed(2), q: [s.q.x, s.q.y, s.q.z, s.q.w].map(v => +v.toFixed(4)), v: +i.speed.toFixed(2), g: s.onGround ? 1 : 0, th: +s.throttle.toFixed(2) });
+}
 function exit() {
   const s = F.s; if (!s || F.ending) return;
   const i = instruments(s);
   if (!s.onGround) { app.toast('Land first', 'bad', 2000); return; }
   if (i.speed > 3) { app.toast(AIRCRAFT[F.type].kind === 'heli' ? 'Settle on the ground first' : 'Stop first (Space brakes)', 'bad', 2000); return; }
   F.ending = true;
+  sendPose(s, i);   // settle on the new deck before requesting release
   app.net.send({ t: 'fexit' });
   setTimeout(() => { F.ending = false; }, 3000);
 }
@@ -267,6 +317,10 @@ function leave() {
 function onKey(e) {
   if (!F.active) return false;
   const c = e.code;
+  if (c === 'KeyB' && !typing(e) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    if (!e.repeat) pilotView(!F.head);
+    return true;
+  }
   if (c === 'KeyE') { if (!e.repeat) exit(); return true; }
   if (c === 'Escape') { if (app.cam.locked) return false; if (!e.repeat) { leave(); releaseView('Flying'); app.setMode?.('explore'); } return true; }
   return ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyZ', 'KeyX', 'KeyC', 'KeyR', 'KeyF', 'Space', 'ShiftLeft', 'ShiftRight', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown'].includes(c);
@@ -280,7 +334,7 @@ function buildTouch(root) {
       <button type="button" class="btn ft-b" data-k="up"><b>▲</b><small class="ft-up"></small></button>
       <button type="button" class="btn ft-b" data-k="down"><b>▼</b><small class="ft-down"></small></button>
       <button type="button" class="btn ft-b ft-brake" data-k="brake"><small>Brake</small></button>
-      <div class="ft-row"><button type="button" class="btn ft-s" data-a="rings" title="Ring courses">🏁</button><button type="button" class="btn ft-s" data-a="exit" title="Get out (landed and stopped)">Exit</button></div>
+      <div class="ft-row"><button type="button" class="btn ft-s" data-a="view" aria-pressed="false">View</button><button type="button" class="btn ft-s" data-a="rings" title="Ring courses">🏁</button><button type="button" class="btn ft-s" data-a="exit" title="Get out (landed and stopped)">Exit</button></div>
     </div></div>`));
   const stick = E.touch.querySelector('.ft-stick'), knob = stick.querySelector('i'), T = F.touch;
   let pid = null;
@@ -298,6 +352,8 @@ function buildTouch(root) {
     const k = b.dataset.k, on = v => e => { T[k] = v; b.classList.toggle('on', v); e.preventDefault(); };
     b.addEventListener('pointerdown', on(true)); for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) b.addEventListener(ev, on(false));
   }
+  E.view = E.touch.querySelector('[data-a="view"]');
+  E.view.addEventListener('click', () => { if (F.active) pilotView(!F.head); });
   E.touch.querySelector('[data-a="exit"]').addEventListener('click', () => exit());
   E.touch.querySelector('[data-a="rings"]').addEventListener('click', () => app.ringGame?.open());
 }
@@ -331,6 +387,7 @@ let hudAt = 0;
 function hud(s, t) {
   if (t - hudAt < 0.08) return; hudAt = t;
   const i = instruments(s), heli = AIRCRAFT[F.type].kind === 'heli';
+  if (F.head) F.deck.display(i);
   E.spd.textContent = Math.round(i.speed * 1.944);
   E.alt.textContent = Math.round(i.agl * 3.281).toLocaleString('en-US');
   E.vs.textContent = (i.vs > 0 ? '+' : '') + Math.round(i.vs * 196.85 / 10) * 10;
@@ -359,16 +416,22 @@ function onFleet(m) {
       r.vx += ((x - r.tx) / dts - r.vx) * k; r.vy += ((y - r.ty) / dts - r.vy) * k; r.vz += ((z - r.tz) / dts - r.vz) * k;
       if (!flying) r.vx = r.vy = r.vz = 0;
     }
+    if (type !== 'heli') r.ground = groundAt(x, z);
     Object.assign(r, { type, flying: !!flying, tx: x, ty: y, tz: z, at: now, tq: new THREE.Quaternion(qx, qy, qz, qw), v, th: th || 0, pilot });
   }
   for (const id of [...remote.keys()]) if (!seen.has(id)) remote.delete(id);
 }
+const remoteGear = { morphTargetInfluences: [0,0] };
 function drawRemote(dt) {
-  if (!app.airports?.material) return;
+  if (!app.airports?.material || (!rrot && !remote.size)) return;
   if (!rrot) {   // per type: the body (instanced) and each rotor's blades and blur (instanced, turned about their hubs)
     rrot = {};
     for (const type of Object.keys(AIRCRAFT)) {
-      const P = flyingParts(type), im = new THREE.InstancedMesh(P.body, app.airports.material, 12); im.count = 0; im.frustumCulled = false; im.castShadow = true; rmesh[type] = im; app.stage.scene.add(im);
+      const P = flyingParts(type), im = new THREE.InstancedMesh(P.body, app.airports.material, 12);
+      im.name = 'fleet-' + type;
+      // setMorphAt allocates its texture to the current instance count.
+      if (type === 'jet') im.setMorphAt(0, remoteGear);
+      im.count = 0; im.frustumCulled = false; im.castShadow = true; rmesh[type] = im; app.stage.scene.add(im);
       rrot[type] = P.rotors.map(R => {
         const blades = new THREE.InstancedMesh(R.geo, app.airports.material, 12), disc = new THREE.InstancedMesh(R.disc, blurMaterial(R.tip), 12);
         disc.material.opacity = blurOpacity(0.9, R.blur); disc.renderOrder = 2;
@@ -384,7 +447,16 @@ function drawRemote(dt) {
     const ahead = Math.min(0.5, (performance.now() - r.at) / 1000);   // where it is by now, from its velocity
     r.x += (r.tx + r.vx * ahead - r.x) * k; r.y += (r.ty + r.vy * ahead - r.y) * k; r.z += (r.tz + r.vz * ahead - r.z) * k; r.q.slerp(r.tq, k);
     const im = rmesh[r.type]; if (!im || n[r.type] >= 12) continue;
-    im.setMatrixAt(n[r.type]++, _m.compose(_p.set(r.x, r.y, r.z), r.q, _s1));
+    _p.set(r.x, r.y, r.z);
+    if (r.type !== 'heli') {
+      const agl = r.y - AIRCRAFT[r.type].gearH - r.ground;
+      if (agl < 1) _p.y += gearOffset(r.type, anglesOf(r.q).pitch, agl);
+      if (r.type === 'jet') {
+        setUndercarriage(remoteGear.morphTargetInfluences, agl);
+        im.setMorphAt(n.jet, remoteGear);
+      }
+    }
+    im.setMatrixAt(n[r.type]++, _m.compose(_p, r.q, _s1));
     // its rotors turn with its throttle (a helicopter's: its rotor's speed), the blur over them at speed
     const level = r.th || 0;
     r.spin = r.spin || [];
@@ -395,6 +467,7 @@ function drawRemote(dt) {
       if (level > 0.45) x.disc.setMatrixAt(x.nd++, _m2.multiplyMatrices(_m, _mr.makeTranslation(x.R.at[0], x.R.at[1], x.R.at[2])));
     });
   }
+  if (n.jet) rmesh.jet.morphTexture.needsUpdate = true;
   for (const [type, im] of Object.entries(rmesh)) { im.count = n[type]; im.instanceMatrix.needsUpdate = true; }
   for (const list of Object.values(rrot)) for (const x of list) { x.blades.count = x.nb; x.disc.count = x.nd; x.blades.instanceMatrix.needsUpdate = true; x.disc.instanceMatrix.needsUpdate = true; }
 }

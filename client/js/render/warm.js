@@ -58,3 +58,30 @@ export function compileStandIns(stage, { draw, shadow }) {
   }
   return Promise.all(jobs);
 }
+
+/** Queue the effect programs before the world finishes loading. No city/terrain draw or full-size framebuffer
+ * allocation: the driver's parallel compiler can work while accounts, meshes and world shaders are prepared. */
+export function compilePostProcessing(stage) {
+  const r=stage.renderer,started=performance.now(),stats=stage.postCompileStats={started,status:'compiling'};
+  const target=new THREE.WebGLRenderTarget(1,1,{type:stage.hdr?THREE.HalfFloatType:THREE.UnsignedByteType,depthBuffer:false});
+  const geometry=new THREE.PlaneGeometry(2,2),camera=new THREE.OrthographicCamera(-1,1,1,-1,0,1),linear=new THREE.Group(),screen=new THREE.Group();
+  geometry.deleteAttribute('normal'); // FullScreenQuad has positions/UVs only; normals create a second shader variant
+  const materials=new Set([stage.atmosphere.volumeMaterial,stage.atmosphere.compositeMaterial]);
+  for(const p of stage.composer.passes){
+    if(p.isOutputPass){
+      // Stage uses this fixed output transform; OutputPass will refresh exposure at draw time.
+      if(r.toneMapping!==THREE.ACESFilmicToneMapping||r.outputColorSpace!==THREE.SRGBColorSpace)continue;
+      p.material.defines={SRGB_TRANSFER:'',ACES_FILMIC_TONE_MAPPING:''};
+    }
+    if(p.material)materials.add(p.material);
+  }
+  if(stage.bloom)for(const m of [stage.bloom.materialHighPassFilter,...stage.bloom.separableBlurMaterials,stage.bloom.compositeMaterial,stage.bloom.blendMaterial])materials.add(m);
+  for(const m of materials){const mesh=new THREE.Mesh(geometry,m);mesh.frustumCulled=false;(m===stage.sharpen?.material?screen:linear).add(mesh);}
+  const previous=r.getRenderTarget(),jobs=[];
+  try{
+    r.setRenderTarget(target);jobs.push(r.compileAsync(linear,camera));
+    if(screen.children.length){r.setRenderTarget(null);jobs.push(r.compileAsync(screen,camera));}
+    stats.issueMs=performance.now()-started;
+  }catch(e){jobs.push(Promise.reject(e));}finally{r.setRenderTarget(previous);}
+  return Promise.all(jobs).then(()=>{stats.status='ready';stats.readyMs=performance.now()-started;},e=>{stats.status='failed';throw e;}).finally(()=>{geometry.dispose();target.dispose();});
+}

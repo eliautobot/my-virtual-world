@@ -18,6 +18,7 @@ import { ChatError } from './chat/chat.js';
 import { INLINE as INLINE_MEDIA } from './chat/provider-media.js';
 import { AttachmentError } from './chat/attachments.js';
 import { sessionCookie, plainCookieName } from './auth/http.js';
+import { CLOCK_MODES, cleanZone, cleanOffset, hostZone, offsetFor } from '../shared/real-clock.js';
 
 export class Router {
   constructor() { this.routes = []; }
@@ -259,6 +260,23 @@ export function createApi(d) {
   router.add({
     method: 'POST', path: '/api/clock', cap: 'world.clock', handler: ({ body }) => {
       const sim = d.sim();
+      // the clock's mode (shared/real-clock.js): { mode: 'world'|'real', tz, auto, offset (minutes) | time ('HH:MM') }
+      if (['mode', 'tz', 'auto', 'offset', 'time'].some(k => body[k] !== undefined)) {
+        const mode = body.mode === undefined ? (sim.clock.mode === 'real' ? 'real' : 'world') : String(body.mode);
+        if (!CLOCK_MODES.includes(mode)) throw new AuthError(400, 'bad_request', 'mode must be "world" or "real"');
+        const cur = sim.clock.real || {}, tz = body.tz === undefined ? (cleanZone(cur.tz) || hostZone()) : cleanZone(body.tz);
+        if (!tz) throw new AuthError(400, 'bad_request', 'Unknown time zone');
+        let offset = cur.offset || 0;
+        if (body.offset !== undefined) offset = cleanOffset(num(body.offset, 'offset'));
+        else if (body.time !== undefined) {
+          offset = body.time === null || body.time === '' ? 0 : offsetFor(tz, body.time, Date.now());
+          if (offset === null) throw new AuthError(400, 'bad_request', 'time must read HH:MM');
+        }
+        sim.setMode({ mode, real: { tz, auto: body.auto === undefined ? cur.auto !== false : !!body.auto, offset } });
+      }
+      if ((body.rate !== undefined || body.skip !== undefined) && sim.clock.mode === 'real') {
+        return ok({ error: 'The world keeps real time: an administrator can switch it to In-world time in Settings → World clock to pause, speed up or skip ahead', code: 'real_time' }, 409);
+      }
       if (body.rate !== undefined) sim.setRate(num(body.rate, 'rate'));
       if (body.skip !== undefined) sim.skipTo(num(body.skip, 'skip'));
       d.saveMeta();

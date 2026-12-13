@@ -72,9 +72,9 @@ export class CarSeats {
   }
   /** Makes the riders exactly `want` ([{ kind, id, car }]): those no longer riding out, the rest in (each keeping its
    *  place). Who couldn't be seated (the car full or gone) is returned. */
-  sync(want) {
+  sync(want, kind = 'resident') {
     const keep = new Set(want.map(keyOf));
-    for (const list of [...this.cars.values()]) for (const r of [...list]) if (!keep.has(keyOf(r))) this.unseat(r);
+    for (const list of [...this.cars.values()]) for (const r of [...list]) if (r.kind === kind && !keep.has(keyOf(r))) this.unseat(r);
     const out = [];
     for (const w of want) if (this.where(w) !== w.car && !this.seat(w.car, w)) out.push(w);
     return out;

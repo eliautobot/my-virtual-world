@@ -114,6 +114,7 @@ export class CharPreview {
     ph -= Math.floor(ph);
     if (this.halo?.visible) this.halo.material.uniforms.uT.value = now / 1000;
     this.chars.begin();
+    this.chars.close = true; // a portrait on its own stage
     this.chars.push(0, 0, 0, 0, this.yaw, c, ph, c, 0, 0, 0, this.prop, 0);
     this.chars.end();
     this.renderer.render(this.scene, this.camera);

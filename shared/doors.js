@@ -35,7 +35,7 @@ export function wallDoorways(walls) {
   return out;
 }
 
-const STOREFRONT = new Set(['shop', 'cafe', 'restaurant', 'gym', 'office', 'hq']);
+
 /**
  * The doors of floor f of building B (layout L), in the building's own frame: [{ key, kind: 'entrance' | 'flat' |
  * 'room', x, z, w, axis, swing (+1 / -1: the side it opens to, along the doorway's normal), style: 'slide' (glass
@@ -45,8 +45,8 @@ export function levelDoors(B, f, L) {
   const out = [];
   if (!B || B.type === 'park' || !L) return out;
   if (f === 0 && B.door) {
-    const w = B.door.w || 2.4, store = STOREFRONT.has(B.type);
-    out.push({ key: 'entrance', kind: 'entrance', x: B.door.x || 0, z: B.d / 2 - WALL_T / 2, w, axis: 'x', swing: -1, style: store ? 'slide' : 'double', glass: store });
+    const w = B.door.w || 2.4;
+    out.push({ key: 'entrance', kind: 'entrance', x: B.door.x || 0, z: B.d / 2 - WALL_T / 2, w, axis: 'x', swing: -1, style: 'slide', glass: true });
   }
   // the doors the generator left (while a wall still ends at one of their sides), then doorways made by hand
   const walls = L.walls || [], ends = walls.flatMap(w => [[w[0], w[1]], [w[2], w[3]]]);

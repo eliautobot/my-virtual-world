@@ -1,7 +1,7 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
 // Residents' cars (WP4.9): a resident who drives (server/sim/plan.js drive) sits hidden at the wheel for the length of
 // the drive; the server tells every browser the lanes the drive follows (an 'rcar' message, and the drives under way to
-// a browser that connects), and this draws the resident's car along them — the same classic models as traffic, wheels
+// a browser that connects), and this draws the resident's car along them — the same car models as traffic, wheels
 // turning, lights at night — only while that resident's plan says they are in the car (the segment's vehicle byte), so
 // a changed plan takes the car away at once. A short wait at each end for getting in and parking.
 // 2026-10-28 (the product owner: people leaving the Radio Station "disappear ... their position is moving straight (not
@@ -15,7 +15,10 @@ import * as THREE from 'three';
 import { ROAD_TOP } from './island-roads.js';
 import { S, bus } from '../core/state.js';
 import { evalDecoded, F_HIDDEN, VEH_CAR } from '/shared/proto.js';
-import { carAt, arcLengths } from '/shared/car-route.js';
+import { carAt, timedDrive } from '/shared/car-route.js';
+import { distantCar } from './car-motion.js';
+import { extraModels, residentModelIndex } from './car-variants.js';
+import { roadShadows, distantBody } from './vehicle-light.js';
 import { createVehicleAsset } from './vehicle-assets.js';
 import { GU, uploadUsed } from './scene.js';
 import { makeVehicleLampMaterial, makeVehicleBeamMaterial, wheelSpinAngle, composeVehicleWheelMatrix } from './vehicle-effects.js';
@@ -24,7 +27,11 @@ const KINDS = [
   { n: 'sedan', L: 4.5, W: 1.82, H: 1.44 },
   { n: 'compact', L: 3.9, W: 1.74, H: 1.5 },
   { n: 'suv', L: 4.8, W: 1.95, H: 1.78 },
+  ...extraModels,
 ];
+import { TaxiModels } from './taxi-models.js';
+import { SERVICES } from '../../../shared/robotaxi.js';
+let taxis;
 const PAINT = [0xf2f1ee, 0x1b1d21, 0x9aa0a8, 0xb3202a, 0x1f4e8c, 0x2f6b4f, 0xc7a24a, 0xdedad0, 0x5b6068, 0x7a2e3b, 0x27465e, 0x3b3f45];
 const MAX = 64, FAR = 1500, BOARD = 18;   // s getting in at the start and parking at the end
 let app = null, kinds = [], drives = new Map(), group = null;
@@ -34,19 +41,28 @@ const TURN_DT = 0.25;   // s ahead the way a driven car turns is looked at (its 
 export function init(a) {
   app = a;
   group = new THREE.Group(); group.name = 'resident-cars'; a.stage.scene.add(group);
+  taxis=new TaxiModels(group);
   kinds = KINDS.map(K => {
     const asset = createVehicleAsset(K);
     const parts = asset.parts.map(part => {
       const im = new THREE.InstancedMesh(part.geometry, part.lit ? makeVehicleLampMaterial(part.material, GU.uNight) : part.material.clone(), MAX);
-      im.count = 0; im.frustumCulled = false; im.castShadow = a.stage.q.shadows && !im.material.transparent; im.receiveShadow = true; im.userData.smallCaster = true;
+      im.count = 0; im.frustumCulled = false;
+      asset.motion?.bind(im);
+      roadShadows(im, a.stage.q.shadows, part.lit);
       if (part.tint) im.setColorAt(0, _c.set(0xffffff));
       group.add(im); return { mesh: im, tint: part.tint };
     });
     const wheels = new THREE.InstancedMesh(asset.wheel.geometry, asset.wheel.material.clone(), MAX * 4); wheels.count = 0; wheels.frustumCulled = false; group.add(wheels);
     const beams = new THREE.InstancedMesh(asset.beam, makeVehicleBeamMaterial(GU.uNight), MAX); beams.count = 0; beams.frustumCulled = false; beams.renderOrder = 1; group.add(beams);
-    return { K, asset, parts, wheels, beams };
+    const far = distantCar(asset, MAX, makeVehicleLampMaterial(asset.parts[1].material, GU.uNight));
+    group.add(far);
+    return { K, asset, parts, wheels, beams, far };
   });
+  for (const r of app.net.pendingDrives?.values() || []) add(r);
+  app.net.pendingDrives = null;
+  bus.on('hello', () => drives.clear());
   bus.on('msg:rcar', add);
+  bus.on('msg:rcarRemove', r => drives.delete(keyOf(r)));
   bus.on('msg:rcars', m => { for (const r of m.list || []) add(r); });
   bus.on('frame', update);
   app.residentCars = { get drives() { return drives; }, shown: 0, each, kinds: () => kinds };
@@ -55,12 +71,12 @@ const keyOf = r => `${r.i}:${r.tIn ?? r.t0}`;   // (one resident may have more t
 function add(r) {
   if (!Array.isArray(r.pts) || r.pts.length < 4 || !(r.t1 > r.t0)) return;
   if (Array.isArray(r.ks) && Array.isArray(r.ts) && r.ks.length === r.ts.length && r.ks.length >= 2) {
-    drives.set(keyOf(r), { key: keyOf(r), i: r.i, t0: r.t0, t1: r.t1, tIn: r.tIn, tOut: r.tOut, timed: { pts: r.pts, S: arcLengths(r.pts), ks: r.ks, ts: r.ts }, k: r.i % KINDS.length, col: PAINT[(r.i * 7) % PAINT.length] });
+    drives.set(keyOf(r), { key: keyOf(r), i: r.i, t0: r.t0, t1: r.t1, tIn: r.tIn, tOut: r.tOut, taxi:SERVICES.find(s=>s.n===r.taxi), timed: timedDrive(r), k: residentModelIndex(r.i), col: PAINT[(r.i * 7) % PAINT.length] });
     return;
   }
   const n = r.pts.length / 2, x = new Float32Array(n), z = new Float32Array(n), s = new Float32Array(n);
   for (let k = 0; k < n; k++) { x[k] = r.pts[2 * k]; z[k] = r.pts[2 * k + 1]; if (k) s[k] = s[k - 1] + Math.hypot(x[k] - x[k - 1], z[k] - z[k - 1]); }
-  drives.set(keyOf(r), { key: keyOf(r), i: r.i, t0: r.t0, t1: r.t1, x, z, s, L: s[n - 1], k: r.i % KINDS.length, col: PAINT[(r.i * 7) % PAINT.length] });
+  drives.set(keyOf(r), { key: keyOf(r), i: r.i, t0: r.t0, t1: r.t1, x, z, s, L: s[n - 1], k: residentModelIndex(r.i), col: PAINT[(r.i * 7) % PAINT.length] });
 }
 /** Position and heading at distance d along a drive. */
 function at(D, d, out) {
@@ -121,21 +137,41 @@ function each(t, fn) {
   }
 }
 function update() {
+  taxis.begin();let rides=0;
   const t = S.simT, counts = kinds.map(() => 0);
-  each(t, (D, k, m, { d }) => {
-    const kk = kinds[k], idx = counts[k]++;
-    for (const part of kk.parts) { part.mesh.setMatrixAt(idx, m); if (part.tint) part.mesh.setColorAt(idx, _c.setHex(D.col)); }
+  for (const kk of kinds) kk.far.count = 0;
+  each(t, (D, k, m, { d, turn }) => {
+    const kk = kinds[k], far = kk.far;
+    D.at = { x: m.elements[12], y: m.elements[13], z: m.elements[14], d, t };
+    const distant = distantBody(D, _p.distanceToSquared(app.stage.camera.position), 54);
+    if(D.taxi){
+      taxis.show(D.taxi.n,D.key,m,distant,
+        d/D.taxi.wheelRadius,t<D.tIn || (t>D.tOut && t<D.tOut+8));
+      rides++;return;
+    }
+    if (distant) {
+      far.setMatrixAt(far.count, m); far.setColorAt(far.count++, _c.setHex(D.col)); return;
+    }
+    const idx = counts[k]++;
+    D.at.nearIndex = idx;
+    const open = app.carOccupants?.doors.get('r' + D.key);
+    for (const part of kk.parts) {
+      part.mesh.setMatrixAt(idx, m);
+      kk.asset.motion.write(part.mesh, idx, open, Math.atan(turn * 2.7) * 1.5, Math.floor(D.i / 3));
+      if (part.tint) part.mesh.setColorAt(idx, _c.setHex(D.col));
+    }
     const spin = wheelSpinAngle(d, kk.asset.wheel.radius);
     for (let w = 0; w < 4; w++) kk.wheels.setMatrixAt(idx * 4 + w, composeVehicleWheelMatrix(m, kk.asset.wheels[w].centre, spin, _w));
+    app.traffic?.projector?.offer(kk.asset, m);
     kk.beams.setMatrixAt(idx, m);
-    D.at = { x: m.elements[12], y: m.elements[13], z: m.elements[14], d, t };   // (where it is now: its engine's sound, audio/vehicle-sound.js)
   });
   let shown = 0;
   kinds.forEach((kk, k) => {
     for (const part of kk.parts) { part.mesh.count = counts[k]; uploadUsed(part.mesh.instanceMatrix, counts[k]); uploadUsed(part.mesh.instanceColor, counts[k]); }
     kk.wheels.count = counts[k] * 4; uploadUsed(kk.wheels.instanceMatrix, kk.wheels.count);
     kk.beams.count = counts[k]; kk.beams.visible = GU.uNight.value > 0.01; if (kk.beams.visible) uploadUsed(kk.beams.instanceMatrix, counts[k]);
-    shown += counts[k];
+    uploadUsed(kk.far.instanceMatrix, kk.far.count); uploadUsed(kk.far.instanceColor, kk.far.count);
+    shown += counts[k] + kk.far.count;
   });
-  app.residentCars.shown = shown;
+  taxis.end();app.residentCars.shown = shown+rides;
 }

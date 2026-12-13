@@ -10,6 +10,7 @@
 // the floor, 10 tiles lit a few at a time with the beat; glass with emit 7 (glow) is light in the air after dark.
 // Moving parts (f.part: render/venue-motion.js moves them with the music): the moving heads (kind 'head': its beam's
 // rest direction), the mirror ball and the light it throws, the lasers' fans, the decks' platters, the speakers' cones.
+import { royalPalm } from './potted-palms.js';
 import * as THREE from 'three';
 import { band, pad, barStool, diningChair, prism } from './furniture-lounge.js';
 import { neonText, neonLine } from './furniture-arcade.js';
@@ -240,23 +241,7 @@ export function addClubFurniture(D) {
     neonText(f, 'VIP', 0, 1.88, -0.03, 0.44, C.gold, 0.018);
     neonLine(f, [[-0.72, 1.76], [0.72, 1.76], [0.72, 2.44], [-0.72, 2.44]], -0.03, C.pink, 0.012);
   };
-  D.royal_palm = f => {
-    f.col(C.white); f.lathe(0, 0, [[0, 0], [0.34, 0], [0.48, 0.2], [0.5, 0.62], [0.46, 0.68], [0, 0.64]], 24);
-    f.col(C.gold); f.lathe(0, 0, [[0.5, 0.6], [0.505, 0.6], [0.505, 0.64], [0.5, 0.64]], 24);
-    f.col('#3d2b1e'); f.cyl(0, 0, 0.44, 0.62, 0.66, 18);
-    f.col('#a9a39a'); f.cyl(0, 0, 0.09, 0.66, 2.7, 10, 0.075); f.col('#8f897f'); for (let y = 0.8; y < 2.6; y += 0.18) f.cyl(0, 0, 0.095, y, y + 0.025, 10);
-    f.col('#5f7f3a'); f.cyl(0, 0, 0.08, 2.7, 3.0, 10, 0.06);
-    for (let i = 0; i < 11; i++) {
-      const a = i * 2.39, lean = 0.5 + (i % 3) * 0.28, len = 1.3 + (i % 2) * 0.3;
-      let px = 0, py = 3.0, pz = 0;
-      for (let s = 0; s < 6; s++) {
-        const t = (s + 1) / 6, nx = Math.sin(a) * Math.sin(lean) * len * t, nz = Math.cos(a) * Math.sin(lean) * len * t, ny = 3.0 + Math.cos(lean) * len * t * 0.6 - 0.9 * t * t * len * 0.5;
-        f.col('#4f7a33'); f.rod([px, py, pz], [nx, ny, nz], 0.012, 4);
-        f.push((px + nx) / 2, (py + ny) / 2, (pz + nz) / 2, a); f.col(i % 2 ? '#5b8c3a' : '#6fa046'); f.box(-0.2 * (1 - t * 0.6), -0.01, -0.05, 0.2 * (1 - t * 0.6), 0.01, 0.05); f.pop();
-        px = nx; py = ny; pz = nz;
-      }
-    }
-  };
+  D.royal_palm = royalPalm;
   D.velvet_rope = f => {
     for (const x of [-0.8, 0.8]) { f.col(C.gold); f.cyl(x, 0, 0.14, 0, 0.03, 16); f.cyl(x, 0, 0.022, 0.03, 0.95, 8); f.sph(x, 0.98, 0, 0.045, 0.045, 0.045, 10, 7); }
     const pts = Array.from({ length: 11 }, (_, i) => { const t = i / 10, x = -0.78 + t * 1.56; return [x, 0.9 - 0.32 * Math.sin(t * P), 0]; });

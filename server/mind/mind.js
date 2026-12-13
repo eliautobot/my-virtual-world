@@ -396,7 +396,11 @@ export class Mind {
       const user = kind === 'plan' ? planText(ctx) : kind === 'reflect' ? reflectText(ctx) : kind === 'problem' ? problemText(ctx, tools ? tools.menuText() : [])
         : kind === 'speech' ? speechText(ctx, speech) : kind === 'friend' ? friendText(ctx, friend) : atWork ? workVisitorText(chat)
         : chatText(ctx, { ...chat, doing: ctx.doing }, tools && !visitorPc ? tools.menuText() : [], pcMenu);
-      const system = atWork ? workVisitorSystem(ctx, { owner: ctx.ownerName || '', work: chat.work, now: realTime(this.now(), chat.work.zone), zone: chat.work.zone, pc: pcMenu }) : systemText(ctx);
+      // (at work at a world module's desk — an Art Center's reception, a Debate Hall's porter's desk —: its schedule, live,
+      //  from the venue's own booking system: server/mind/venue.js, wired as this.venueFor in server/index.mjs)
+      let venue = [];
+      if (atWork && this.venueFor) { try { venue = this.venueFor(agent, chat.work.zone) || []; } catch { venue = []; } }
+      const system = atWork ? workVisitorSystem(ctx, { owner: ctx.ownerName || '', work: chat.work, now: realTime(this.now(), chat.work.zone), zone: chat.work.zone, pc: pcMenu, venue }) : systemText(ctx);
       const turns = [{ role: 'user', text: user }];
       let o = null;
       // (a paused brain: held back — a person's chat may be the trial at once when the fault was no credit or a key)

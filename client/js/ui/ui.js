@@ -1,4 +1,5 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+import { onRoof } from '/shared/constants.js';
 // Main UI: the 56 px top bar (brand, explore, undo/redo, clock and speed, stats, search, help, settings, and the
 // account chip), the floor widget, the zoom controls, the floating Player button, the minimap, toasts, help, hover /
 // click picking and the follow camera. The editor panels and the lists live in the docks (ui/docks.js); this module
@@ -18,6 +19,7 @@ import { soundOn, setSoundOn } from '../audio/mixer.js';
 import { icon } from '../core/icons.js';
 import { h, esc, clamp } from '../core/util.js';
 import { formatClock, WEEKDAYS, GROUND_Y, FLOOR_H, floorAt } from '/shared/constants.js';
+import { offsetLabel } from '/shared/real-clock.js';
 import { USES, USE_LIST } from '/shared/catalog.js';
 import { blockRect } from '/shared/city.js';
 import { addressAt } from '/shared/island-build.js';
@@ -131,6 +133,7 @@ export function placeOf(i) {
   if (c < 0) return addressAt(S.grid, agents.rx[i], agents.rz[i], app.terrain?.roadNet);
   const B = S.world.buildings[c >> 6];
   if (!B) return '';
+  if (onRoof(c)) return B.name + ' · roof';
   return B.floors > 1 ? `${B.name} · floor ${(c & 63) + 1}` : B.name;
 }
 function actOf(i) {
@@ -186,7 +189,8 @@ function buildTopbar(root) {
   <div id="speed" data-cap="world.clock" title="Only admins change the world clock">
     <button type="button" class="btn pause" title="Pause (Space)" aria-label="Pause" aria-pressed="false">${PAUSE}</button>
     <button type="button" class="btn spd" title="Speed" aria-label="Speed"></button>
-    <select class="input skip" title="Skip ahead in time"><option value="">Skip to…</option>${skips.map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</select></div>
+    <select class="input skip" title="Skip ahead in time"><option value="">Skip to…</option>${skips.map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</select>
+    <button type="button" class="btn rt" title="The world keeps real time — Settings → World clock" aria-label="Real time: open the world clock settings">🕒 Real time</button></div>
   <div class="spacer"></div>
   <button type="button" class="btn icon searchb" title="Search people & places (/)" aria-label="Search">🔍</button>
   <div id="search"><input class="input" placeholder="${innerWidth <= 760 ? 'Search people & places' : 'Search people & places   /'}" spellcheck="false" autocomplete="off"><div class="results panel scroll hidden"></div></div>
@@ -198,6 +202,9 @@ function buildTopbar(root) {
   swipeBar(el);
   E.clockT = el.querySelector('#clock .t'); E.clockD = el.querySelector('#clock .d'); E.sun = el.querySelector('#clock .sun');
   E.pause = el.querySelector('#speed .pause'); E.spd = el.querySelector('#speed .spd');
+  E.speed = el.querySelector('#speed'); E.clock = el.querySelector('#clock');
+  // real time (shared/real-clock.js): no pause, speed or skip; the badge opens Settings → World clock
+  el.querySelector('#speed .rt').onclick = () => import('./settings.js').then(m => m.open(app, 'clock'));
   E.pause.onclick = togglePause;
   E.spd.onclick = cycleSpeed;
   const sk = el.querySelector('.skip');
@@ -205,6 +212,7 @@ function buildTopbar(root) {
     const v = sk.value; sk.value = '';
     if (!v) return;
     if (!auth.can('world.clock')) return toast('Only admins can change the world clock', 'bad');
+    if (realTime()) return toast(REAL_TIME_SAY, 'bad');
     try { await post('/api/clock', { skip: +v }); toast(`Skipped ahead to ${formatClock(+v)} — everyone re-plans their day`); } catch (e) { toast(e.message, 'bad'); }
   };
   // sound on/off for this device (audio/mixer.js; the volumes are in Settings → Sound)
@@ -229,8 +237,11 @@ function buildTopbar(root) {
   E.search = el.querySelector('#search input'); E.results = el.querySelector('#search .results');
   bindSearch();
 }
+const realTime = () => !!(app.net.clock && app.net.clock.mode === 'real');
+const REAL_TIME_SAY = 'The world keeps real time — Settings → World clock switches it to In-world time to pause, speed up or skip ahead';
 async function setRate(r) {
   if (!auth.can('world.clock')) { toast('Only admins can change the world clock', 'bad'); return false; }
+  if (realTime()) { toast(REAL_TIME_SAY, 'bad'); return false; }
   try { await post('/api/clock', { rate: r }); if (r > 0) lastRate = r; return true; } catch (e) { toast(e.message, 'bad'); return false; }
 }
 function togglePause() { const r = app.net.clock ? app.net.clock.rate : 1; setRate(r > 0 ? 0 : (lastRate || 1)); }
@@ -243,12 +254,16 @@ function nextSpeed(r) {
  *  click only changes the speed to resume at, and the pause button (or Space) resumes. */
 function cycleSpeed() {
   if (!auth.can('world.clock')) return toast('Only admins can change the world clock', 'bad');
+  if (realTime()) return toast(REAL_TIME_SAY, 'bad');
   const r = app.net.clock ? app.net.clock.rate : 1, next = nextSpeed(r > 0 ? r : lastRate || 1);
   if (r === 0) { lastRate = next; updateSpeed(); toast(`Resumes at ${next}× — press pause or Space to resume`); return; }
   setRate(next);
 }
 function updateSpeed() {
-  const r = app.net.clock ? app.net.clock.rate : 1;
+  const r = app.net.clock ? app.net.clock.rate : 1, real = realTime(), rc = real ? app.net.clock.real || {} : null;
+  E.speed.classList.toggle('real', real);
+  const ct = real ? `Real time${rc.tz ? ` — ${rc.tz}` : ''}${rc.offset ? `, set ${offsetLabel(rc.offset)} by hand` : ''}: an hour here is an hour for you` : 'World time — a day lasts 90 real minutes at 1×';
+  if (E.clock.title !== ct) E.clock.title = ct;
   if (r > 0) lastRate = r;
   const shown = r > 0 ? r : lastRate || 1, next = nextSpeed(shown), paused = r === 0;
   if (E.spd._r !== shown) { E.spd._r = shown; E.spd.innerHTML = TRI + (shown > 1 ? `<b>${shown}×</b>` : ''); }
@@ -818,7 +833,9 @@ function placeFloorw() {
   if (bx === -Infinity) return;
   // (below the selection widget across the top, when it is there: E.selB, selRoom)
   const fs = E.fsize || { w: 62, h: 210 }, w = fs.w, hh = fs.h, top = Math.max((E.topH || 56) + 8, E.selB || 0), ins = docks.inset;
-  const yy = Math.round(clamp(by - hh / 2, top, Math.max(top, H - hh - 8)));
+  // In portrait a close monitor can span the whole width. Ease the control above it as we approach.
+  const dock = W < H ? cam.closeK * cam.inspectK : 0;
+  const yy = Math.round(THREE.MathUtils.lerp(clamp(by - hh / 2, top, Math.max(top, H - hh - 8)), top, dock));
   const minX = ins.l + (ins.tl || 0) + 8;               // clear of a closed dock's edge button
   let maxX = Math.max(minX, W - ins.r - (ins.tr || 0) - w - 8);
   // When the right dock is closed its edge button and the Home/Player/Chat column sit at the right; the control keeps
@@ -880,10 +897,10 @@ export function stopFollow() {
 function followTick() {
   if (!S.follow || S.sel < 0 || S.mode === 'play') return;
   const c = agents.ctx[S.sel];
-  if (c >= 0) {
+  if (c >= 0 && !onRoof(c)) {
     const b = c >> 6, f = c & 63;
     if (!agents.parkB[b] && (S.focus.b !== b || S.focus.f !== f)) { S.focusByFollow = true; setFocus(b, f); }
-  } else if (c === -1 && S.focus.b >= 0 && S.focusByFollow) { S.focusByFollow = false; setFocus(-1); }
+  } else if ((c === -1 || onRoof(c)) && S.focus.b >= 0 && S.focusByFollow) { S.focusByFollow = false; setFocus(-1); }
 }
 
 // ------------------------------------------------------------------ toolbar / modes / help
@@ -955,7 +972,7 @@ function buildHelp(root) {
     ['Select a person or building', 'Click'], ['Follow a person', `Double-click them · ${K('F')}`], ['Look inside a building', 'Double-click it · “Look inside”'],
     ['Change floor', `The control on the building · ${K('PageUp PageDown')} · ${K('[ ]')}`], ['Walls: cutaway / full / low', `${K('V')} · the control on the building`], ['Leave the building / deselect', `${K('Esc')} · Leave on the building`],
     ['Docks', `${K('B')} the edit dock (left) · ${K('I')} the info dock (right)`],
-    ['Time (admins)', `${K('Space')} or the pause button · ▶ cycles 1×, 4×, 16×, 60×`],
+    ['Time (admins)', `${K('Space')} or the pause button · ▶ cycles 1×, 4×, 16×, 60× (In-world time; Settings → World clock can make the world keep real time)`],
     ['Undo · redo your own changes', `${K('Ctrl+Z')} · ${K('Ctrl+Y')} or ${K('Ctrl+Shift+Z')} · ↶ ↷ in the top bar (the edit drawer on a phone)`],
     ['Activity log', 'Who changed what, residents arriving, agents at work; click a line to go there; admins revert any change'],
     ['Map · GPS', `${K('M')} the map: search, legend, double-click for a waypoint, the route on the radar and the ground`], ['Data map', `${K('O')} the city's data over the world: lots and owners, status, values, zoning`],
@@ -966,8 +983,8 @@ function buildHelp(root) {
     ['Chat with players near you', `Walk up to them and press ${K('E')} (or ${K('Enter')}) · ${K('Enter')} sends · what they say shows above the stick on a phone; tap it to answer`],
     ['Swimming', `${K('W A S D')} swim · ${K('Shift')} faster · ${K('Space')} dives and comes up (⤓ on a touch screen)`],
     ['Play on a touch screen', 'The stick walks (pushed all the way it runs) · a finger anywhere on the world looks around · E interacts or talks · ⤒ jumps · tap the radar for the map'],
-    ['Driving', `${K('W S')} throttle / brake / reverse · ${K('A D')} steer · ${K('Shift')} brake (with ${K('W')} from a stop: a burnout) · ${K('Space')} handbrake · mouse: look around · scroll: zoom · ${K('C')} camera back behind the car · ${K('E')} exit when stopped`],
-    ['Driving on a touch screen', 'The stick drives and steers · hold Brake or Handbrake (on while your finger is on it) · a finger on the world looks around · pinch to zoom · Exit when stopped'],
+    ['Driving', `${K('W S')} throttle / brake / reverse · ${K('A D')} steer · ${K('Shift')} brake (with ${K('W')} from a stop: a burnout) · ${K('Space')} handbrake · mouse: look around · scroll or pinch past the closest view to get inside, zoom out to return · ${K('C')} cockpit / reset chase · ${K('B')} toggle view · ${K('E')} exit when stopped`],
+    ['Driving on a touch screen', 'The stick drives and steers · hold Brake or Handbrake (on while your finger is on it) · a finger on the world looks around · pinch in or out between chase and cockpit, or tap View · Exit when stopped'],
     ['Touch', 'One finger pans · pinch to zoom · two fingers twist to turn and move up or down to tilt · tap to select · double-tap to follow or look inside'],
     ['Drawers (phones and tablets)', 'The edge buttons open the edit and info drawers; a tap on the world beside an open drawer closes it'],
     ['Settings', 'Theme, agents\' emoji, quality, name tags, your account and the admin tabs behind ⚙️ in the top bar'],
@@ -1221,7 +1238,7 @@ function tick() {
   tickN++;
   if (app.net.clock) {
     set(E.clockT, formatClock(S.hour));
-    set(E.clockD, `${WEEKDAYS[((S.day % 7) + 7) % 7]} · day ${S.day + 1}${app.net.clock.rate === 0 ? ' · paused' : ''}`);
+    set(E.clockD, `${WEEKDAYS[((S.day % 7) + 7) % 7]} · day ${S.day + 1}${app.net.clock.rate === 0 && app.net.clock.mode !== 'real' ? ' · paused' : ''}`);
     set(E.sun, S.hour >= 6.5 && S.hour < 19.5 ? '☀️' : '🌙');
   }
   const st = agents.stats;

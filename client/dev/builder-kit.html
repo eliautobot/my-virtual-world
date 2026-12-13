@@ -33,7 +33,7 @@ window.__open = async gender => {
   else await B.setGender(gender);
   const styles = {}, pieces = {};
   for (const k of Object.keys(B.catalog())) { styles[k] = B.styles(k); pieces[k] = styles[k].map(([i]) => B.piece(k, i)).map(p => (p ? { source: p.source, dress: !!p.dress, cut: p.cut || '' } : null)); }
-  return { styles, pieces, state: B.state };
+  return { styles, pieces, state: B.state, sleeveFit: 1 };
 };
 window.__export = async (preset, roles = null) => {
   await B.setPreset({ format: 'mvw-character', version: 2, ...preset });

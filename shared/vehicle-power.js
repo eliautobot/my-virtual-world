@@ -20,6 +20,10 @@ export const topSpeed = handling => (handling || VEHICLE_HANDLING.car).maxSpeed 
 export function powerAfter(dynamics, dt) {
   for (const v of dynamics.vehicles?.values?.() || []) {
     const c = v.controls; if (!c || !v.body) continue;
+    if (v.handling?.transfer) {
+      frontDrive(v, dt);
+      continue;
+    }
     const throttle = Math.min(1, c.throttle || 0);
     if (throttle <= 0.02 || c.brake > 0.1) continue;   // reversing, coasting or braking (and a burnout's hold): no push
     const H = typeOf(v), speed = v.speed || 0;
@@ -28,5 +32,47 @@ export function powerAfter(dynamics, dt) {
     if (curve <= 0) continue;
     const yaw = v.yaw || 0, k = v.mass * H.acceleration * POWER.accel * curve * throttle * dt;
     v.body.applyImpulse({ x: Math.cos(yaw) * k, y: 0, z: -Math.sin(yaw) * k }, true);
+  }
+}
+
+// The pinned solver already drives the rear axle. Spend the existing
+// reserve first at each front patch. Only when that patch unloads is
+// unspent torque available at the rear wheel on the same side. No extra
+// rays, no centre-body thrust in the air, and no sideways hill boost.
+function frontDrive(v, dt) {
+  const h = v.handling,
+    c = v.controller,
+    gas = v.throttle,
+    speed = Math.abs(v.speed);
+  if (Math.abs(gas) < 0.02 || v.controls.brake > 0.1 || v.controls.handbrake || v.burnout || gas * v.speed < -0.7) return;
+  const curve = Math.max(0, 1 - (speed / (gas < 0 ? 9 : h.maxSpeed * POWER.top)) ** 2);
+  if (!curve) return;
+  const demand = v.mass * h.acceleration * POWER.accel * curve * Math.abs(gas) * 0.5;
+  for (let side = 0; side < 2; side++) {
+    let remaining = demand;
+    // Both chassis store front left/right first, followed by rear left/right.
+    for (let i = side; i < 4 && remaining > 0.01; i += 2) {
+      if (!c.wheelIsInContact(i)) continue;
+      const n = c.wheelContactNormal(i),
+        p = c.wheelContactPoint(i);
+      if (!p || !n || n.y < 0.56) continue;
+      const a = v.yaw + (i < 2 ? v.steering : 0),
+        fx = Math.cos(a),
+        fz = -Math.sin(a),
+        dot = fx * n.x + fz * n.z;
+      const wheel = v.contacts?.[i],
+        grip = wheel?.grip ?? 1;
+      if (i < 2) {
+        const dirt = wheel && wheel.grip > wheel.value.grip;
+        const low = Math.max(0, 1 - speed / 12) * (dirt ? 1 : Math.min(1, Math.abs(dot) * 4));
+        remaining *= 1 + (h.transfer.low - 1) * low;
+      }
+      const load = Math.max(0, c.wheelSuspensionForce(i));
+      // Rear contact already carries engine torque from the base controller.
+      const amount = Math.min(remaining, load * grip * (i < 2 ? 1.14 : 0.54));
+      const k = (Math.sign(gas) * amount * dt) / Math.sqrt(Math.max(0.01, 1 - dot * dot));
+      if (k) v.body.applyImpulseAtPoint({ x: (fx - dot * n.x) * k, y: -dot * n.y * k, z: (fz - dot * n.z) * k }, p, true);
+      remaining -= amount;
+    }
   }
 }

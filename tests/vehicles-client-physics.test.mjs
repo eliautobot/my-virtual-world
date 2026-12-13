@@ -19,29 +19,59 @@ import { LocalVehicleSim } from '../shared/vehicle-local.js';
 import { buildVehicleStatics, packPose, unpackPose } from '../shared/vehicle-world.js';
 
 const RIGS = JSON.parse(fs.readFileSync(new URL('../shared/vehicle-rigs.json', import.meta.url), 'utf8')).rigs;
-const make = async () => {
+const make = async (id = 900) => {
   const world = generateWorld({ seed: 'driving-test', nx: 3, nz: 3 }), g = makeGrid(world.grid), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mvw-a20-')), nav = new PlayerNav(world), messages = [];
   const clock = { now: 100000 };
   const players = { byId: new Map(), nav, spawnPoint: () => nav.defaultSpawn(), groundY: (x, z) => blockAt(nav.g, x, z) ? GROUND_Y : 0, canPlay: ws => !!ws.P.account, send: (ws, m) => messages.push({ ws, m }), toAccount: (id, m) => messages.push({ id, m }) };
   const store = new Store(dir);
-  store.save('vehicles', { version: 1, worldId: 'a20', nextId: 1000, cars: [{ id: 900, k: 0, x: g.X[1], y: 0, z: g.Z[1], yaw: 0, col: 1, mode: 2, v: 0, s: 0, used: false, lastUser: null, deadline: null, region: 'outside' }] });
+  store.save('vehicles', { version: 1, worldId: 'a20', nextId: 1000, cars: [{ id, k: 0, x: g.X[1], y: 0, z: g.Z[1], yaw: 0, col: 1, mode: 2, v: 0, s: 0, used: false, lastUser: null, deadline: null, region: 'outside' }] });
   const manager = await createVehicles({ world, worldId: 'a20', players, store, perms: { allowed: (P, cap) => cap === 'world.view' || !!P.account }, clock: () => ({ rate: 0, time: clock.now / 1000, hour: 12 }), now: () => clock.now });
-  for (const c of [...manager.all.values()]) if (c.id !== 900) { manager.removeKinematic(c); manager.traffic.remove(c); }
+  for (const c of [...manager.all.values()]) if (c.id !== id) { manager.removeKinematic(c); manager.traffic.remove(c); }
   const packets = [], ws = { P: { account: { id: 1 } }, pid: 1, readyState: 1, bufferedAmount: 0, vehicleProtocol: 2, send: b => packets.push(decodeVehicles(b)) };
-  const car = manager.all.get(900), rig = manager.rig(car);
+  const car = manager.all.get(id), rig = manager.rig(car);
   players.byId.set(1, { id: 1, x: car.x, y: 0, z: car.z + rig.halfWidth + .5, ctx: -1, flags: 0, ver: 0, conns: new Set([ws]), dirty: false });
   const tick = (n = 1) => { for (let i = 0; i < n; i++) { clock.now += 1000 / 60; manager.tick(); } };
   const last = t => messages.findLast(x => x.m.t === t)?.m;
   const enterClient = () => {
-    manager.command(ws, { req: 1, op: 'enter', id: 900 }); assert.equal(last('drive_result').ok, true);
-    manager.physicsMode(ws, { mode: 'client', id: 900 }); const reply = last('vphysics'); assert.equal(reply.mode, 'client');
-    const sim = new LocalVehicleSim({ RAPIER, VehicleDynamics, world, rig, id: 900 }); sim.place(unpackPose(reply.state)); return sim;
+    manager.command(ws, { req: 1, op: 'enter', id }); assert.equal(last('drive_result').ok, true);
+    manager.physicsMode(ws, { mode: 'client', id }); const reply = last('vphysics'); assert.equal(reply.mode, 'client');
+    const sim = new LocalVehicleSim({ RAPIER, VehicleDynamics, world, rig, id }); sim.place(unpackPose(reply.state)); return sim;
   };
   let seq = 0;
   const drive = (sim, steps, input) => { for (let i = 0; i < steps; i++) { clock.now += 1000 / 60; sim.advance(1 / 60, input); if (i % 2) manager.pose(ws, { t: 'vpose', s: ++seq & 65535, ts: clock.now, ...packPose(sim.cur) }); manager.tick(); } };
   return { manager, world, g, ws, car, rig, clock, messages, packets, tick, last, enterClient, drive, send: (sim, extra = {}, ts = clock.now) => manager.pose(ws, { t: 'vpose', s: ++seq & 65535, ts, ...packPose({ ...sim.cur, ...extra }) }), close: () => { manager.dispose(); fs.rmSync(dir, { recursive: true, force: true }); } };
 };
 await RAPIER.init();
+
+test('the host grants the correct setup, checks speed per model and retains it on takeover', async () => {
+  for (const [id, speed] of [[900, 34], [901, 52], [902, 56], [903, 42]]) {
+    const f = await make(id);
+    let sim;
+    try {
+      sim = f.enterClient();
+      assert.equal(f.last('vphysics').roadSetup, 1);
+      assert.equal(sim.dynamics.get(String(id)).handling.maxSpeed, speed);
+      assert.ok(sim.cur.wheels.every(w => Math.abs(w.suspensionLength - .06) < 1e-4));
+      f.drive(sim, 200, {});
+      assert.equal(f.car.physics, 'client');
+      assert.equal(f.last('vcorrect'), undefined);
+      assert.ok(Math.abs(f.car.y) < .0005 && Math.abs(f.car.vy) < .001);
+      const check = v => f.manager.poseProblem(f.car, { ...sim.cur, v, vx: v }, f.car.poseAt + 34, f.clock.now + 34);
+      assert.equal(check(51), id === 900 ? 'speed' : null);
+      assert.equal(check(70), id === 902 ? null : 'speed');
+      assert.equal(check(100), 'speed');
+      f.manager.physicsMode(f.ws, { id, mode: 'server' });
+      assert.equal(f.manager.body(f.car).handling.maxSpeed, speed);
+      for (let i = 0; i < 120; i++) {
+        f.tick();
+        assert.ok(Math.abs(f.car.y) < .004, 'no second jump on takeover');
+      }
+    } finally {
+      sim?.dispose();
+      f.close();
+    }
+  }
+});
 
 test('pose wire format round-trips and refuses malformed or non-unit rotations', () => {
   const s = { x: 1.5, y: .2, z: -3, rotation: { x: 0, y: Math.sin(.2), z: 0, w: Math.cos(.2) }, yaw: .4, v: 7, vx: 6.9, vy: 0, vz: -1, angular: { x: 0, y: .3, z: 0 }, steering: .1,

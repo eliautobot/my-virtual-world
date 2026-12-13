@@ -2,6 +2,61 @@
 
 My Virtual World, the self-hosted release (release 2). Release 1 was My Virtual World 1.0.
 
+## v4.0.0 (2026-12-13)
+
+**My Virtual World 4.0.0 · A closer look at the city**
+
+Walk into a furnished shop, join a ride through traffic or follow a school of fish along a riverbank. This major self-hosted release brings those interactions closer to the camera and changes how the world starts up. It also introduces the version 4 Docker image line.
+
+### Getting into the world
+
+- **Start moving sooner.** The renderer starts working behind the loading screen. The ground nearest the starting camera has priority, and wildlife prepares its own shaders rather than recompiling the entire scene as control passes to you.
+- **More stable terrain.** The renderer holds the broad ground cover while finer terrain arrives. It can retry missing terrain work, so a delayed tile has a way to recover. Trees and ground detail transition more gradually as you move the camera.
+- **Closer views.** In Sim mode you can get down to first-floor desks and computer screens. Inside cars, dragging with a mouse or a finger now turns the view in the expected direction.
+
+### People and interiors
+
+- Look closely at faces, hair, clothing and posture. Characters have more detailed close-up appearances, facial cues and better seating and garment alignment. Distant crowds use simpler representations.
+- The native furniture collection has more detailed shapes and finishes. Look for copier trays and controls, vending displays, kitchen appliances, shop fixtures, gym equipment and airport and mailroom fittings. Placed furniture keeps its role in existing rooms.
+- When players, residents and agents use supported objects, hands and posture now follow the activity. Watch a copier feed paper, a vending machine dispense an item or a cook work at a station. Idle objects stay batched. The presentation gesture keeps the pointing hand clear of the speaker's torso.
+- Art Center and Debate Hall reception agents can answer questions about their venue's current program. A receptionist sees shows and available wall space; a porter sees current and upcoming debates, the participants and recent results.
+
+### Getting around
+
+- **Call a taxi.** In Play, stand outdoors near a street and choose **Taxi** or press **Y**. Select a two-seat Cybercab or six-seat Robovan. Board at the gold marker. Let the rest of your party board before the first passenger confirms **Ride here** on the map. Pick a destination served by roads.
+- **Traffic shares the lane.** Scheduled cars carrying residents or agents and ordinary traffic now leave room for each other. Cars wait behind a queue instead of driving straight to the stop line, check the signal again after a delay and move off in order. Taxi pickups wait for space. Manual steering stays with the driver.
+- Signal lenses keep their distinct red, amber and green colors on Low and Medium and on devices without the glow effect. Taxi steering and passenger motion follow bends more smoothly.
+- Road vehicles have revised cabins, exterior mirrors, door motion and passenger placement. Try **B / View** from your seat. Off road, tires respond to grass, sand, mud and snow with different grip, sounds and debris. Impacts can leave temporary dents and scuffs.
+- At an airport, try the tandem propeller plane, small jet or helicopter. Boats have more detailed helms and fittings, a view from the wheel and updated wake effects.
+
+### Landscapes, weather and wildlife
+
+- Rain stays visible when looking down a street or toward the ground. Clouds, lighting, shoreline detail, river currents, waterfall transitions and lake waves have been reworked across graphics settings.
+- River animals follow rounded turns rather than spinning at the end of a run. Seven freshwater species use the fishing game's existing models and animations at varied lengths. Watch perch and bluegill form loose schools, bass and pike patrol lakes, and trout face upstream and dart after food.
+- Fish dive away from disturbances and stay between the bed and surface. Nearby groups load on demand and respect the wildlife setting. These fish are scenery, not extra inventory or a change to fishing rewards.
+- Terrain brushes can plant woodland, open meadows and make ponds. Elevation, slope and moisture help determine which plants and animals fit the changed ground.
+
+### Building and time
+
+- In **Edit building → Exterior**, pair facade colors with a roof style. Garden seating, equipment and solar panels fit around lift housings and signs. Roof styles are exterior details, not additional floors. Rooftop billboards support floodlit print, lightbox and digital displays.
+- **Settings → World clock** lets an administrator keep the accelerated in-world clock or choose real time for everyone. Use a detected or selected time zone, or set the time manually. The choice persists across restarts. Real time disables pause, speed and skip controls, and an eight-hour shift lasts eight real hours. Switching modes does not change the pay rate for player jobs.
+
+### Self-hosted details
+
+- **Worlds without a city grid** keep their drawn-road traffic. Cars wait for occupied entrances to clear, and vehicles from an older eligible queue get a chance to merge.
+- **Hermes connections** preserve proxy path prefixes through login and renewal. If your installation deliberately signs in at another address, an administrator can set the optional trusted login address. Existing connections can leave it blank.
+
+### Upgrading from 3.x
+
+1. Back up the world and its secret key separately. Keep both private and verify that the backup is readable before updating.
+2. For Docker Compose, update your checkout first. The new Compose file follows the **:4** image line. A checkout still pointing at **:3** stays on 3.x even after an image pull. Check any `MVW_IMAGE` override. To pin this exact release, use `ghcr.io/eliautobot/my-virtual-world:4.0.0`.
+3. Run `docker compose pull`, then `docker compose up -d`. Keep the existing data and key volumes. Native installations should use the release upgrade procedure in `docs/INSTALL.md`.
+4. Confirm the version and world, then reload open browser tabs so the vehicle, animation and terrain clients match the server. Do not reset or regenerate your world.
+
+There are no new database migrations between 3.3.1 and this release. For a rollback, retain your previous version and pre-upgrade backup. Restoring a backup discards newer changes.
+
+See the [installation and backup guide](https://github.com/eliautobot/my-virtual-world/blob/v4.0.0/docs/INSTALL.md) and the feature guides in `docs/features/` for controls and setup.
+
 ## v3.3.1 (2026-12-05)
 
 Your world's landmarks on the map.

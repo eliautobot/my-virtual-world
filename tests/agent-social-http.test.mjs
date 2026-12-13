@@ -89,7 +89,10 @@ before(async () => {
     await until(async () => (await look(name)).status === 200, `${name}'s body`);
     ids[name] = (await P.owner.get('/api/agents')).json.agents.find(a => a.key === `ext-${slot}`).id;
   }
-  place = (await look('Juno')).json.places.find(p => p.kind === 'park')?.name || (await look('Juno')).json.places[0].name;
+  // A nearby roof may belong only to Juno's building. Use a public venue so
+  // an invalid place cannot short-circuit the HTTP friendship checks.
+  const venues = (await look('Juno')).json.places.filter(p => p.kind !== 'floor');
+  place = (venues.find(p => p.kind === 'park') || venues[0]).name;
 });
 after(async () => { await s?.stop(); fake?.close(); fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(`${dir}.key`, { force: true }); });
 

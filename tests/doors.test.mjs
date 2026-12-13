@@ -20,10 +20,13 @@ test('an apartment floor: a front door for every flat, and the doors inside the 
   assert.equal(new Set(ds.map(d => d.key)).size, ds.length, 'keys are unique');
 });
 
-test('the street floor has the entrance: glass doors that part on shops and offices, double doors on apartments', () => {
+test('the street floor has the entrance: glass sliders for shops and apartment lobbies, not private flats', () => {
   assert.equal(levelDoors(make('shop', 18, 14, 1).b, 0, make('shop', 18, 14, 1).W.levels[0]).find(d => d.kind === 'entrance').style, 'slide');
   const a = make('apartment', 26, 18, 3);
-  assert.equal(levelDoors(a.b, 0, a.W.levels[a.b.lv[0]]).find(d => d.kind === 'entrance').style, 'double');
+  const entry = levelDoors(a.b, 0, a.W.levels[a.b.lv[0]]).find(d => d.kind === 'entrance');
+  assert.equal(entry.style, 'slide');
+  assert.equal(entry.glass, true);
+  assert.ok(levelDoors(a.b, 1, a.W.levels[a.b.lv[1]]).filter(d => d.kind === 'flat').every(d => d.style !== 'slide' && !d.glass));
 });
 
 test('a doorway cut in a wall by hand is a door; a door whose walls were taken down is gone', () => {

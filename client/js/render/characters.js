@@ -7,12 +7,20 @@
 // - Clothing, hair, and face are painted in the fragment shader from per-vertex region fields (bind position, head/scalp/
 //   hand/foot masks, arm/leg progress) and the agent's appearance texels, so every outfit is one draw call per body+LOD.
 import * as THREE from 'three';
+import { strandGLSL } from '../builder/groom-shade.js';
+import { fitMouth } from './oral-cavity.js';
+import { crowdGroom } from './crowd-hair.js';
 import { packAppearance, defaultChar, isCustomChar } from '/shared/appearance.js';
 import { RIG_BATCHES, RIG_BODIES, normalizeRigSettings, rigBatchForKind } from '/shared/rigProfiles.js';
+import { crowdFitPlan, fitCrowdBuffer } from '/shared/crowd-fit.js';
+import { installMotion } from '/shared/gesture-motion.js';
+import { poseCrowd } from './crowd-pose.js';
+import { crowdBind } from '/shared/crowd-bind.js';
 import { crowdSplit } from '/shared/crowd-split.js';
 import { normalizeTuning, allowedParts, nextAllowed, pushOf, applyRig, FACE, TALK_CLIPS, SMILE_CLIPS, plantClips, IDLES, withClipFix } from '/shared/crowd-tuning.js';
+import { facePalette, previewExpression } from './face-director.js';
 import { CLIP_NAMES } from './anim.js';
-import { TRIPO_CLIPS, T, OLD_TO_TRIPO, TRIPO_FALLBACK, TRIPO_EXACT } from './charClips.js';
+import { TRIPO_CLIPS, T, OLD_TO_TRIPO, TRIPO_FALLBACK, TRIPO_EXACT, speechTrack } from './charClips.js';
 import { COMMON, SKIN_GLSL, packClips } from './char-glsl.js';
 import { CharProps, shapeFor, GEAR_CLIP, onTable, deskPoint, DESK_TOP, DESK_LID } from './char-props.js';
 import { seatFix, seatClipBits } from './seat-fix.js';
@@ -71,13 +79,14 @@ export function studioTuning(t) { tuningNow = normalizeTuning(t); tuningAsk = Pr
 /** A baked animation turned to a body's posture, and some of its clips' own (shared/crowd-tuning.js applyRig; tuning t,
  *  body 'f' or 'm'): { data, src (kept for the studio), frames, bones, names, clips }. */
 function rigAnim(data, a, man, t, sex) {
-  const anim = { data, src: null, frames: a.frames, bones: man.bones, names: man.names, clips: man.clips || [] };
+  const anim = { data, src: null, bindPoints: crowdBind(man), frames: a.frames, bones: man.bones, names: man.names, clips: man.clips || [] };
   // (standing still with its feet where they are: the idles that stepped and slid, planted — shared/crowd-tuning.js;
   // before the studio keeps its source, so turning the posture again keeps them planted)
   if (man.names && typeof plantClips === 'function') plantClips(anim);
   if (keepSource) anim.src = data.slice();
   // (the body's posture, and some clips' own — those made for other proportions set right first: CLIP_FIX)
-  if (man.names) applyRig(anim, t?.rig?.[sex], typeof withClipFix === 'function' ? withClipFix(sex, t?.clips?.[sex]) : t?.clips?.[sex]);
+  if (anim.bindPoints) poseCrowd(anim, sex, t);
+  else if (man.names) applyRig(anim, t?.rig?.[sex], typeof withClipFix === 'function' ? withClipFix(sex, t?.clips?.[sex]) : t?.clips?.[sex]);
   return anim;
 }
 /** A crowd model's name: its body (crowd_f, crowd_m) or one of its parts (crowd_f|top|3). */
@@ -176,6 +185,10 @@ function loadKind(kind, mapSize = 2048, normalSize = mapSize) {
   // (a crowd model: from its body's library; the body's skin takes the base body's normal map, the parts none)
   if (isCrowdKind(kind)) return (bundles[key] ??= (kind.endsWith('|c') ? loadCrowdClose(kind[6]) : loadCrowd(kind[6])).then(async kinds => {
     const d = kinds[kind]; if (!d) throw new Error('no crowd part ' + kind);
+    if (d.part === 'hair') {
+      const own = await crowdGroom(kind, d.man, viaWorker);
+      if (own) return { ...d, lods: own, refine: null, normalMap: null, colorMap: null };
+    }
     const normalMap = d.part ? null : await (crowdMaps[d.man.normalMap + '@' + normalSize] ??= loadMap(d.man.normalMap, normalSize).then(t => { t.flipY = false; t.colorSpace = THREE.NoColorSpace; return t; }).catch(() => null));
     return { ...d, normalMap, colorMap: null };
   }));
@@ -194,6 +207,59 @@ function loadKind(kind, mapSize = 2048, normalSize = mapSize) {
   });
   return bundles[key];
 }
+// Custom bakes use the same attribute layout as the ordinary mesh. Each
+// descriptor addresses the binary payload, not the optional close-up header.
+function modelView(bin, start = 0) {
+  return e => {
+    const C = { float32: Float32Array, uint8: Uint8Array, uint16: Uint16Array, uint32: Uint32Array }[e.type];
+    return new C(bin, start + e.off, e.len / C.BYTES_PER_ELEMENT);
+  };
+}
+function modelGeometry(L, view) {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(view(L.pos), 3));
+  g.setAttribute('normal', new THREE.BufferAttribute(view(L.nrm), 3));
+  if (L.uv) g.setAttribute('uv', new THREE.BufferAttribute(view(L.uv), 2));
+  g.setAttribute('aJ', new THREE.BufferAttribute(view(L.j), 4));
+  g.setAttribute('aW', new THREE.BufferAttribute(view(L.w), 4, true));
+  g.setAttribute('aMask', new THREE.BufferAttribute(view(L.mask), 4, true));
+  g.setAttribute('aLimb', new THREE.BufferAttribute(view(L.limb), 2));
+  g.setAttribute('aInfo', new THREE.BufferAttribute(view(L.info), 3));
+  g.setAttribute('aCov', new THREE.BufferAttribute(view(L.cov), 2)); g.setAttribute('aDeep', deepAttr(L, view));
+  // (a built character's colours, per vertex: sRGB, and in alpha whether the base body's normal map applies)
+  if (L.col) g.setAttribute('aCol', new THREE.BufferAttribute(view(L.col), 4, true));
+  g.setIndex(new THREE.BufferAttribute(view(L.idx), 1));
+  g.userData.tris = L.tris;
+  return g;
+}
+
+// Older immutable bakes can also have this companion, derived from their
+// original editor preset. Never fetch an arbitrary path from a manifest.
+async function loadCustomClose(kind, man) {
+  const url = customUrl(kind + '.close-v1.bin');
+  const done = await viaWorker({ op: 'bytes', url: new URL(url, location.href).href });
+  const buf = done?.buf || await fetch(url).then(r => { if (!r.ok) throw new Error('close ' + r.status); return r.arrayBuffer(); });
+  const size = new DataView(buf).getUint32(0, true);
+  if (size > 16384 || (man.close && buf.byteLength !== man.close.bytes)) throw new Error('bad close-up size');
+  const { v, id, level, eyes, regular } = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, size)));
+  if (v !== 1 || id !== kind || !(level?.verts > 0 && level.tris > 0)) throw new Error('bad close-up header');
+  const offset = 4 + Math.ceil(size / 4) * 4;
+  const base = fitMouth(modelGeometry(level, modelView(buf, offset)));
+  // A converted older preset may have been made before the current groom,
+  // eye joints or material flags. Swap its lower meshes too on first use so
+  // crossing the detail boundary cannot change the wearer's haircut.
+  if (regular && !man.close) {
+    if (regular.lods?.length !== man.lods.length || !(regular.offset > 0 && regular.offset < buf.byteLength - offset)
+        || !Array.isArray(eyes) || eyes.length !== 2) throw new Error('bad converted character');
+    const view = modelView(buf.slice(offset + regular.offset));
+    const lods = regular.lods.map(l => modelGeometry(l, view));
+    fitMouth(lods[0]);
+    return { base, upgrade: { eyes, lods } };
+  }
+  return { base };
+}
+
+
 function loadBase(kind) {
   if (cache[kind]) return cache[kind];
   cache[kind] = (async () => {
@@ -204,7 +270,7 @@ function loadBase(kind) {
     // thread, as each model arrived was one of the first half minute's hitches on a phone). A built character's are in
     // its own files already.
     const adds = [];
-    if (!built) for (const set of ['extra', 'venue']) { const xs = await extraClips(set), ef = xs?.kinds?.[kind]; if (ef) adds.push({ set, url: await charUrl(`${kind}.${set}.bin`), ef, clips: xs.clips }); }
+    if (!built) for (const set of ['extra', 'venue']) { const xs = await extraClips(set), ef = xs?.kinds?.[kind]; if (ef) adds.push({ set, url: await charUrl(`${kind}.${set}.bin`), ef, clips: xs.clips, grips: xs.grips?.[kind] }); }
     // (the crowd's tuning turned into the animation in the worker as well — not in the Crowd Studio, which keeps its source)
     const tuneNow = keepSource ? null : await crowdTuning();
     const done = await viaWorker({ op: 'base', kind, json: ju, bin: bu, adds, tuning: tuneNow ? { rig: tuneNow.rig || {}, clips: tuneNow.clips || {}, readyMade: tuneNow.readyMade !== false } : null });
@@ -212,27 +278,9 @@ function loadBase(kind) {
       fetch(ju).then(r => { if (!r.ok) throw new Error(kind + '.json ' + r.status); return r.json(); }),
       fetch(bu).then(r => { if (!r.ok) throw new Error(kind + '.bin ' + r.status); return r.arrayBuffer(); }),
     ]);
-    const view = e => {
-      const C = { float32: Float32Array, uint8: Uint8Array, uint16: Uint16Array, uint32: Uint32Array }[e.type];
-      return new C(bin, e.off, e.len / C.BYTES_PER_ELEMENT);
-    };
-    const lods = man.lods.map(L => {
-      const g = new THREE.BufferGeometry();
-      g.setAttribute('position', new THREE.BufferAttribute(view(L.pos), 3));
-      g.setAttribute('normal', new THREE.BufferAttribute(view(L.nrm), 3));
-      if (L.uv) g.setAttribute('uv', new THREE.BufferAttribute(view(L.uv), 2));
-      g.setAttribute('aJ', new THREE.BufferAttribute(view(L.j), 4));
-      g.setAttribute('aW', new THREE.BufferAttribute(view(L.w), 4, true));
-      g.setAttribute('aMask', new THREE.BufferAttribute(view(L.mask), 4, true));
-      g.setAttribute('aLimb', new THREE.BufferAttribute(view(L.limb), 2));
-      g.setAttribute('aInfo', new THREE.BufferAttribute(view(L.info), 3));
-      g.setAttribute('aCov', new THREE.BufferAttribute(view(L.cov), 2)); g.setAttribute('aDeep', deepAttr(L, view));
-      // (a built character's colours, per vertex: sRGB, and in alpha whether the base body's normal map applies)
-      if (L.col) g.setAttribute('aCol', new THREE.BufferAttribute(view(L.col), 4, true));
-      g.setIndex(new THREE.BufferAttribute(view(L.idx), 1));
-      g.userData.tris = L.tris;
-      return g;
-    });
+    const view = modelView(bin);
+    const lods = man.lods.map(L => modelGeometry(L, view));
+    fitMouth(lods[0], built ? '' : kind, man);
     let a = man.anim, animData = done?.anim ? new Uint16Array(done.anim) : view(a.data);
     // clips added after the bake (tools/chars/extra-clips.mjs: swimming, the walk and run with their loops mended, which
     // take the place of the bake's by name below, and holding things): their frames follow the bake's own — joined by
@@ -260,18 +308,25 @@ function loadBase(kind) {
     const anim = done?.rigged ? { data: animData, src: null, frames: a.frames, bones: man.bones, names: man.names, clips: man.clips || [] }   // (turned in the worker)
       : built ? rigAnim(animData, a, man, tune, man.custom?.gender === 'female' ? 'f' : 'm')
       : tune?.readyMade !== false && man.names ? rigAnim(animData, a, man, tune, sexOf(kind, man)) : null;
-    const tex = new THREE.DataTexture(animData, a.w, a.h, THREE.RGBAFormat, THREE.HalfFloatType);
+    const held = added ? (built ? man.grips : ex?.grips?.[kind]) : null;
+    // A ready-made character can opt out of the Studio posture. It still
+    // speaks and holds objects, without inheriting the crowd's joint turns.
+    const motion = anim || { data: animData, frames: a.frames, bones: man.bones, names: man.names, clips: man.clips || [] };
+    if (!done?.polished) installMotion(motion, man, held, anim ? tune : null, sexOf(kind, man));
+    animData = motion.data;
+    const clips = motion.clips;
+    const tex = new THREE.DataTexture(animData, a.w, animData.length / (a.w * 4), THREE.RGBAFormat, THREE.HalfFloatType);
     tex.minFilter = tex.magFilter = THREE.NearestFilter; tex.generateMipmaps = false; tex.needsUpdate = true;
     const off = new Float32Array(NCL), len = new Float32Array(NCL);
-    man.clips.forEach(c => { const k = T[c.name]; if (k !== undefined) { off[k] = c.off; len[k] = c.len; } });
+    clips.forEach(c => { const k = T[c.name]; if (k !== undefined) { off[k] = c.off; len[k] = c.len; } });
     // a clip this character lacks (its added frames missing or not yet made) plays as another, never as no frames at all
     TRIPO_CLIPS.forEach((n, k) => { if (len[k]) return; const f = T[TRIPO_FALLBACK[n]] ?? T.idle; off[k] = off[f]; len[k] = len[f] || len[T.idle]; });
     // the clips placed exactly against the body (charClips.js TRIPO_EXACT) play without the arm calibration: their length
     // goes negative (char-glsl.js chRigK) — only when the character has them, not a stand-in
-    for (const n of TRIPO_EXACT) if (man.clips.some(c => c.name === n)) len[T[n]] = -Math.abs(len[T[n]]);
+    for (const n of TRIPO_EXACT) if (clips.some(c => c.name === n)) len[T[n]] = -Math.abs(len[T[n]]);
     // where it holds things (tools/chars/extra-clips.mjs grips): only with its added frames, which the hold clips are
-    const g0 = added ? (built ? man.grips : ex.grips?.[kind]) || null : null, grips = g0 && head ? { ...g0, H: head } : g0;
-    return { man, lods, tex, anim, off, len, clip: packClips(off, len), grips };
+    const g0 = held || null, grips = g0 && head ? { ...g0, H: head } : g0;
+    return { man, lods, tex, anim: anim || (motion.motionBase ? motion : null), off, len, clip: packClips(off, len), grips };
   })();
   return cache[kind];
 }
@@ -291,13 +346,15 @@ function crowdManifest(sex) {
 /** The library's bytes of body `sex`: received in the loader worker when there is one (off the main thread), asked for
  *  once — by crowdPrefetch at the start of the page, or by the first resident drawn. */
 const crowdBins = {};
-async function bytesOf(url) {
-  const done = await viaWorker({ op: 'bytes', url: new URL(url, location.href).href });
-  if (done) return done.buf;
-  return fetch(url).then(r => { if (!r.ok) throw new Error(`${url.split('?')[0]} ${r.status}`); return r.arrayBuffer(); });
+async function bytesOf(url, sex, section) {
+  const fit = crowdFitPlan(await crowdManifest(sex), section);
+  const done = await viaWorker({ op: 'bytes', url: new URL(url, location.href).href, fit });
+  if (done?.fitted) return done.buf;
+  const buf = done?.buf || await fetch(url).then(r => { if (!r.ok) throw new Error(`${url.split('?')[0]} ${r.status}`); return r.arrayBuffer(); });
+  return fitCrowdBuffer(buf, fit);   // worker unavailable, or still running the previous loader
 }
 function crowdBin(sex) {
-  return (crowdBins[sex] ??= crowdV().then(v => bytesOf(`/assets/crowd/${sex === 'f' ? 'female' : 'male'}.bin${v ? `?v=${v}` : ''}`)));
+  return (crowdBins[sex] ??= crowdV().then(v => bytesOf(`/assets/crowd/${sex === 'f' ? 'female' : 'male'}.bin${v ? `?v=${v}` : ''}`, sex, 'whole')));
 }
 /** The library in two files (shared/crowd-split.js): 'far' — everyone drawn from a distance, both bodies' first —
  *  then 'near', each part's finest level, asked for once both bodies' far files are here. */
@@ -309,7 +366,7 @@ function crowdHalf(sex, half) {
   return (crowdHalves[key] = crowdSplitV().then(async v => {
     if (!v) throw new Error('no split library');
     if (half === 'near') await Promise.all(['f', 'm'].map(x => crowdHalf(x, 'far').catch(() => null)));
-    return bytesOf(url(v));
+    return bytesOf(url(v), sex, half);
   }));
 }
 /** Both bodies' libraries asked for at once, as the page starts (render: main.js) — they used to be asked for only once
@@ -371,13 +428,15 @@ function loadCrowd(sex) {
       refine?.catch(() => {});   // (the near file failed: drawn from the far one; told once, by the model's initKind)
       return { lods, refine };
     };
-    const a = man.anim, anim = rigAnim(view(a.data), a, man, await crowdTuning(), sex);   // (the body's posture: the tuning's)
-    const tex = new THREE.DataTexture(anim.data, a.w, a.h, THREE.RGBAFormat, THREE.HalfFloatType);
+    const a = man.anim, tune = await crowdTuning(), anim = rigAnim(view(a.data), a, man, tune, sex);   // (the body's posture: the tuning's)
+    installMotion(anim, man, man.grips, tune, sex);
+    const clips = anim.clips;
+    const tex = new THREE.DataTexture(anim.data, a.w, anim.data.length / (a.w * 4), THREE.RGBAFormat, THREE.HalfFloatType);
     tex.minFilter = tex.magFilter = THREE.NearestFilter; tex.generateMipmaps = false; tex.needsUpdate = true;
     const off = new Float32Array(NCL), len = new Float32Array(NCL);
-    man.clips.forEach(c => { const k = T[c.name]; if (k !== undefined) { off[k] = c.off; len[k] = c.len; } });
+    clips.forEach(c => { const k = T[c.name]; if (k !== undefined) { off[k] = c.off; len[k] = c.len; } });
     TRIPO_CLIPS.forEach((n, k) => { if (len[k]) return; const f = T[TRIPO_FALLBACK[n]] ?? T.idle; off[k] = off[f]; len[k] = len[f] || len[T.idle]; });
-    for (const n of TRIPO_EXACT) if (man.clips.some(c => c.name === n)) len[T[n]] = -Math.abs(len[T[n]]);
+    for (const n of TRIPO_EXACT) if (clips.some(c => c.name === n)) len[T[n]] = -Math.abs(len[T[n]]);
     const grips = man.grips ? (man.head ? { ...man.grips, H: man.head } : man.grips) : null;
     // (the tints' references, linear: a part's vertex of key k is drawn × the resident's colour ÷ this)
     const tint = [new THREE.Vector3(1, 1, 1), ...man.keys.map(k => new THREE.Vector3(...man.tints[k]))];
@@ -396,7 +455,7 @@ function loadCrowdClose(sex) {
   return (crowdClose[sex] ??= (async () => {
     const base = await loadCrowd(sex), shared = base[`crowd_${sex}`], man = shared.man, v = await crowdV();
     if (!man.close?.file) return {};
-    const bin = await fetch(`/assets/crowd/${man.close.file}${v ? `?v=${v}` : ''}`).then(r => { if (!r.ok) throw new Error('crowd close ' + r.status); return r.arrayBuffer(); });
+    const bin = await bytesOf(`/assets/crowd/${man.close.file}${v ? `?v=${v}` : ''}`, sex, 'close');
     const view = e => { const C = { float32: Float32Array, uint8: Uint8Array, uint16: Uint16Array, uint32: Uint32Array }[e.type]; return new C(bin, e.off, e.len / C.BYTES_PER_ELEMENT); };
     const geom = L => {
       const g = new THREE.BufferGeometry();
@@ -436,7 +495,7 @@ uniform float uTuck;           // (how far a crowd body's skin under the clothes
 uniform float uHideCov;        // (1: that skin not drawn where wholly under them — the tuning's hide)
 // a crowd head's face in motion (tools/chars/crowd-pack.mjs faceTags: aMask.y its region, .z across the mouth or along a
 // brow, .w its share of the mouth's opening; the tuning's face — shared/crowd-tuning.js FACE)
-uniform vec4 uEyeL, uEyeR;     // (its eyes' centres, bind space; w 1: a head whose face moves)
+uniform vec4 uEyeL, uEyeR;     // w: 0 still, 1 tagged eyes, 2 painted face, 3 fitted mouth only
 uniform vec4 uFace;            // (glances: radians, every … seconds; brows: metres, every … seconds)
 uniform vec4 uFace2;           // (smile: metres at the corners, the share who smile at rest; talking: metres, syllables a second)
 uniform vec4 uFaceForce;       // (the Crowd Studio's preview: gaze across, up — radians — brows 0..1, smile 0..1)
@@ -451,6 +510,18 @@ uniform float uBlinkEvery;     // (a blink every … seconds, about: every chara
 uniform float uShade;
 ${COMMON}
 ${SKIN_GLSL}
+// Seated bodies rotate with the chassis instead of poking through it on hills.
+// Negative prop-channel values pack two 12-bit Euler angles; ordinary people need no extra instance data.
+vec3 occupantRot(vec3 p) {
+  if (iMisc.z <= -1.) {
+    int bits=int(-iMisc.z-1.0);
+    vec2 a=(vec2(float(bits & 4095),float(bits >> 12))-2048.0)*(3.14159265/2047.0);
+    vec2 cs=cos(a),sn=sin(a);
+    p.xy=mat2(cs.y,sn.y,-sn.y,cs.y)*p.xy;
+    p.yz=mat2(cs.x,sn.x,-sn.x,cs.x)*p.yz;
+  }
+  return chRot(p);
+}
 #ifndef CHAR_DEPTH
 varying vec3 vBind;
 varying vec4 vMask;
@@ -473,7 +544,25 @@ float charCov;
 float charSeat;   // (seated on a seat, 0..1 across a blend: render/seat-fix.js)
 float charH;
 float charB;
+// Vehicle poses (packed angles <= -1) use the spare phase. A furniture
+// interaction (-.5) carries its own negative phase so either end of a
+// crossfade can use a live row without disabling the piano seat fix.
+// The exact same row drives skin, clothes, depth and outline materials.
+uniform sampler2D uCabin;
+mat4 cabinBone(float bone, float row) {
+  ivec2 uv = ivec2(3 * int(bone + .5), int(-row - 1.));
+  return transpose(mat4(texelFetch(uCabin, uv, 0), texelFetch(uCabin, uv + ivec2(1,0), 0),
+    texelFetch(uCabin, uv + ivec2(2,0), 0), vec4(0.,0.,0.,1.)));
+}
 mat4 chSkin(int c, float phase) {
+  float row = iMisc.z == -0.5 ? phase : iAnim.w;
+  if (iMisc.z < 0. && row < 0.) {
+    mat4 v = cabinBone(aJ.x, row) * aW.x;
+    if (aW.y > .004) v += cabinBone(aJ.y, row) * aW.y;
+    if (aW.z > .004) v += cabinBone(aJ.z, row) * aW.z;
+    if (aW.w > .004) v += cabinBone(aJ.w, row) * aW.w;
+    return v;
+  }
   mat4 m = chBoneAt(c, phase, int(aJ.x + 0.5)) * aW.x;
   if (aW.y > 0.004) m += chBoneAt(c, phase, int(aJ.y + 0.5)) * aW.y;
   if (aW.z > 0.004) m += chBoneAt(c, phase, int(aJ.z + 0.5)) * aW.z;
@@ -482,13 +571,64 @@ mat4 chSkin(int c, float phase) {
 }
 float chHash(float a, float k) { return fract(sin(a * 12.9898 + k * 78.233) * 43758.5453); }
 bool chClipIn(ivec3 m, int c) { int w = c >> 5, b = c & 31; int v = w == 0 ? m.x : w == 1 ? m.y : m.z; return c < 96 && ((v >> b) & 1) == 1; }
-// A crowd head's face in motion, in bind space: the eyes turned about their centres to glance about, the brows raised now
-// and then, the mouth's corners up in a smile, the lower lip (and the opening behind it) down as they talk.
+// A character's expression is shared across all of its pieces and LODs.
+// Read the palette only on moving parts of a nearby face, never on clothes.
+uniform highp sampler2D uExpression;
+int expressionRow() {
+  return uFaceForce2.y > .5 ? int(uFaceForce2.z) : (int(iMisc.w + .5) >> 11);
+}
+vec4 expressionAt(int row, int col) {
+  if (row == 0) return vec4(0.);
+  return texelFetch(uExpression, ivec2(col, row), 0);
+}
+// Uneven groups of syllables with short closures, different per speaker.
+// Speech articulation is independent of the emotional mouth shape.
+float articulation(float t, float seed) {
+  float beat = t * uFace2.w + seed * 13.0;
+  float phase = beat + .10 * sin(beat * 2.2 + seed);
+  float pulse = sin(fract(phase) * 3.14159265);
+  float syllable = .48 + .52 * chHash(seed + 1., floor(phase));
+  float breath = smoothstep(.03, .26, abs(fract(beat * .128) - .5) * 2.);
+  return pulse * pulse * syllable * breath;
+}
+float browLift(vec4 m, float d, float side) {
+  return clamp(m.x + m.y * (1. - d * 1.65) + m.z * side * (.47 + .53 * d), -1.25, 1.35);
+}
+// The earlier, single-surface agents have painted features rather than
+// separate lip/eye meshes. Deform their facial surface around the measured
+// eyelid centres instead of assigning a crowd head or changing their skin.
+vec3 surfaceFace(vec3 p, int row) {
+  vec3 eye = uEyeL.xyz;
+  float dy = p.y - eye.y, halfEye = eye.x;
+  if (dy > .083 || dy < -.16 || p.z < eye.z - .064 || abs(p.x) > .116) return p;
+  float depth = smoothstep(eye.z - .064, eye.z - .012, p.z);
+  vec4 m = expressionAt(row, 0), mouth = expressionAt(row, 1), look = expressionAt(row, 2);
+  float side = sign(p.x), off = abs(p.x) - halfEye;
+  float brow = (1. - smoothstep(.006, .033, abs(dy - .032))) * (1. - smoothstep(.016, .046, abs(off)));
+  p.y += depth * brow * 1.95 * uFace.z * browLift(m, clamp(.5 + off / .052, 0., 1.), side);
+  float eyeK = (1. - smoothstep(.009, .026, abs(dy))) * (1. - smoothstep(.014, .039, abs(off))) * depth;
+  p.xy += vec2(look.x * .009, look.y * .007) * look.z * eyeK;
+  float x = p.x / uEyeR.x, y = p.y - uEyeR.y;
+  float lip = (1. - smoothstep(.88, 1.65, abs(x))) * (1. - smoothstep(.013, .048, abs(y))) * depth;
+  float open = max(mouth.x, look.w * articulation(uTime, chHash(iMisc.y, 1.)));
+  float smile = m.w * min(1., x * x);
+  p.y += lip * (smile * 1.73 * uFace2.x - (1. - smoothstep(-.016, .011, y)) * open * 1.55 * uFace2.z);
+  p.x += lip * x * (m.w * .0026 - mouth.y * .0038);
+  p.z += lip * mouth.y * .0034;
+  return p;
+}
 vec3 chFace(vec3 p) {
-  int f = int(aMask.y * 255.0 + 0.5);
+  int row = expressionRow();
+  if (int(iAnim.x + .5) == 4 && uFaceForce2.y < .5) return p;
+  bool fitted = aInfo.y < -2.;
+  if (uEyeL.w > 1.5 && !fitted) {
+    if (uEyeL.w > 2.5 || row == 0 || aInfo.x > 10.5) return p;
+    return surfaceFace(p, row);
+  }
+  int f = fitted ? 2 : int(aMask.y * 255.0 + 0.5);
   if (f == 0) return p;
   float a = iMisc.y, t = uTime, hs = chHash(a, 1.0);
-  bool forced = uFaceForce2.y > 0.5;
+  bool forced = uFaceForce2.y > 0.5 && row == 0;
   if (f >= 6) {
     vec2 g;
     if (forced) g = uFaceForce.xy;
@@ -499,13 +639,16 @@ vec3 chFace(vec3 p) {
       if (chHash(a, k + 0.25) < 0.4) g1 = vec2(0.0);
       if (chHash(a, k - 0.75) < 0.4) g0 = vec2(0.0);
       g = mix(g0, g1, smoothstep(0.0, 0.14, s));
+      vec4 look = expressionAt(row, 2);
+      g = mix(g, clamp(look.xy, -vec2(.28, .17), vec2(.28, .17)), look.z);
     }
     vec3 c = f == 6 ? uEyeL.xyz : uEyeR.xyz, d = p - c;
     float cy = cos(g.x), sy = sin(g.x), cp = cos(g.y), sp = sin(g.y);
-    d = vec3(cy * d.x + sy * d.z, d.y, -sy * d.x + cy * d.z);   // (+ to its left)
-    d = vec3(d.x, cp * d.y + sp * d.z, -sp * d.y + cp * d.z);   // (+ up)
+    d = vec3(cy * d.x + sy * d.z, d.y, -sy * d.x + cy * d.z);
+    d = vec3(d.x, cp * d.y + sp * d.z, -sp * d.y + cp * d.z);
     return c + d;
   }
+  vec4 m = expressionAt(row, 0), mouth = expressionAt(row, 1);
   if (f == 1) {
     float b;
     if (forced) b = uFaceForce.z;
@@ -513,28 +656,70 @@ vec3 chFace(vec3 p) {
       float per = max(1.0, uFace.w * (0.75 + hs * 0.5)), q = t / per + hs * 5.0, k = floor(q), s = fract(q) * per;
       b = chHash(a, k + 3.0) < 0.55 ? smoothstep(0.0, 0.2, s) * (1.0 - smoothstep(0.7, 1.1, s)) : 0.0;
     }
-    p.y += b * uFace.z * (1.0 - 0.3 * aMask.z);   // (the inner ends a little more)
+    float lift = b * (1.0 - .3 * aMask.z) * (1. - mouth.w) + 2.25 * browLift(m, aMask.z, sign(p.x));
+    p.y += clamp(uFace.z * lift, -.0057, .0067);
+    p.x -= sign(p.x) * max(0., -m.x) * (1. - aMask.z) * .002;
     return p;
   }
-  int c = int(iAnim.x + 0.5);
-  float sm, tk;
+  int c = int(iAnim.x + .5);
+  float sm = chClipIn(uSmileClips, c) ? 1.0 : hs < uFace2.y ? .25 + .4 * chHash(a, 2.) : 0.;
+  float tk = chClipIn(uTalkClips, c) ? 1.0 : 0.;
   if (forced) { sm = uFaceForce.w; tk = uFaceForce2.x; }
   else {
-    sm = chClipIn(uSmileClips, c) ? 1.0 : hs < uFace2.y ? 0.25 + 0.4 * chHash(a, 2.0) : 0.0;
-    tk = chClipIn(uTalkClips, c) ? 1.0 : 0.0;
+    sm = sm * (1. - mouth.w) + m.w * (m.w < 0. ? 1.85 : 1.46);
+    tk = max(tk, expressionAt(row, 2).w);
   }
-  float open = 0.0;
-  if (tk > 0.0) {
-    float q = t * uFace2.w + hs * 6.283;
-    open = tk * max(0.0, sin(q * 3.14159)) * (0.6 + 0.4 * sin(q * 0.93 + 1.0)) * step(0.2, fract(t * 0.23 + hs));
+  float beat = tk > 0. ? articulation(t, hs) * tk : 0.;
+  float laugh = smoothstep(.4, .9, m.w) * mouth.x * (.22 + .22 * sin(19. * t + hs));
+  float open = min(1.8, max(beat * 1.32, mouth.x * (1.34 - laugh)) + .27 * beat);
+  if (fitted) {
+    // Paired seam vertices (oral-cavity.js). Open through the middle, meet
+    // at the corners. Resting half-smiles don't expose the teeth.
+    float u = aInfo.y + 5., x = min(1., abs(u)), rim = max(0., 1. - x * x);
+    float grin = smoothstep(.68, 1.15, sm) * min(1., uFace2.x / .0035);
+    float lift = clamp(sm * uFace2.x, -.006, .0054);
+    // Alternate open, narrow and rounded syllables. The tongue and teeth
+    // never stretch with the lips. A pause closes the seam, not the smile.
+    float rounded = clamp(mouth.y + (1. - grin) * beat * (.45 + .44 * sin(12. * t + 7. * hs)), 0., 1.);
+    float spread = .43 * lift + .0013 * grin - rounded * .0042;
+    float wide = grin * .0043 + min(.013, smoothstep(.065, .24, open) * open * uFace2.z * 1.35);
+    float gap = min(.014, wide);
+    float rise = min(gap * .56, grin * .00195 + gap * (.17 - .08 * rounded));
+    float hinge = rim * mix(1. + .35 * x * x, rim * (1. - smoothstep(.25, .82, x)), rounded);
+    float shift = spread * u;
+    float amount = abs(aInfo.z);
+    vec3 move = vec3(shift,
+      lift * (x * x - .06) - .0023 * rounded * x * x + (rise - (aInfo.z < 0. ? gap : 0.)) * hinge,
+      -.58 * u * shift + rim * (rounded * .0028 - (aInfo.z < 0. ? gap * .25 : 0.)));
+    if (aInfo.x < 0.) {
+      // The upper arch is fixed to the skull. The lower arch follows the
+      // mandible. The tongue rises gently during the release of a syllable.
+#ifndef CHAR_DEPTH
+      // Soft occlusion under the lip when only a sliver of enamel is exposed.
+      if (aInfo.x < -1.5) vMask.yzw *= .69 + .31 * smoothstep(.0005, .005, gap);
+#endif
+      float jaw = aLimb.y * gap;
+      float tongue = aInfo.x < -3.5 ? .0011 * beat * rim : 0.;
+      move = mix(move * amount, vec3(0., -jaw + tongue, -.26 * jaw + tongue), aLimb.x);
+      return p + move;
+    }
+    return p + amount * move;
   }
-  float u = aMask.z * 2.0 - 1.0, up = sm * uFace2.x * u * u;
+
+  float u = aMask.z * 2. - 1., edge = u * u;
+  float up = clamp(sm * uFace2.x, -.006, .0058) * (edge * 1.18 - .18);
+  float down = min(.0075, open * uFace2.z) * (1. - .87 * edge * edge);
   if (f == 2 || f == 4) p.y += up;
-  else if (f == 3) p.y += up * 0.85 - open * uFace2.z;
-  else if (f == 5) p.y += up * 0.85 - open * uFace2.z * aMask.w;
-  p.x += sm * uFace2.x * 0.3 * u * abs(u);   // (the corners a little wider)
+  else if (f == 3) p.y += up - down;
+  else if (f == 5) p.y += up - down * smoothstep(.015, .4, aMask.w);
+  // Follow the curvature of the muzzle as the mouth rounds or widens.
+  // The sparse aperture strip must stay between the lips, above the skin.
+  float shiftX = (sm * uFace2.x * .24 - mouth.y * .006) * u;
+  p.x += shiftX;
+  p.z += -.68 * u * shiftX + .001 * mouth.y * (1. - edge) + .0008 * min(1., open);
   return p;
 }
+
 void charCompute() {
   int a = int(iMisc.y + 0.5);
   int cat = int(aInfo.y + 0.5);
@@ -552,12 +737,13 @@ void charCompute() {
     float h = chHash(iMisc.y, 5.0);
     float per = max(0.5, uBlinkEvery * (0.75 + h * 0.5)), ph = mod(uTime + h * 17.0, per);   // (the tuning's pace: 3.6–6 s by default)
     charLid = uBlinkEvery > 0.0 && ph < 0.2 ? sin(ph / 0.2 * 3.14159) : 0.0;
+    charLid = max(charLid, expressionAt(expressionRow(), 1).z);
     if (int(iAnim.x + 0.5) == 4) charLid = 1.0;
     if (uLidForce >= 0.0) charLid = uLidForce;
     if (charLid < 0.03) charHide = 1.0;
   }
   charShrink = 0.0; charCov = 0.0; charSeat = 0.0;
-  if (uSeatFix.w > 0.5) {
+  if (uSeatFix.w > 0.5 && iMisc.z > -1.) {
     charSeat = chClipIn(uSeatClips, int(iAnim.x + 0.5)) ? 1.0 : 0.0;
     if (iMisc.x > 0.003) charSeat = mix(charSeat, chClipIn(uSeatClips, int(iAnim.z + 0.5)) ? 1.0 : 0.0, iMisc.x);
   }
@@ -566,9 +752,8 @@ void charCompute() {
     int ti = chSty(chAppI(a, 2).a), bi = chSty(chAppI(a, 3).a), si = chSty(chAppI(a, 4).a);
     bool cv = (ti < 24 && ((ct >> ti) & 1) == 1) || (bi < 24 && ((cb >> bi) & 1) == 1) || (si < 24 && ((cs >> si) & 1) == 1);
     charShrink = cv ? uTuck : 0.0;
-    // left out only deep under them — under them in every pose the crowd plays, and 7 cm along the skin from any opening
-    // (crowd-pack); nearer, a collar or hem that moves off it as the body bends, sits or turns shows skin, not a hole
-    // (2026-11-20: empty necks and waists)
+    // The pack leaves a safety margin along openings; crowd-fit extends the
+    // mask inside the torso and upper sleeve. Preserve the collar and hem.
     int dt = int(aDeep.x + 0.5), db = int(aDeep.y + 0.5), ds = int(aDeep.z + 0.5);
     bool dv = (ti < 24 && ((dt >> ti) & 1) == 1) || (bi < 24 && ((db >> bi) & 1) == 1) || (si < 24 && ((ds >> si) & 1) == 1);
     charCov = dv ? 1.0 : 0.0;
@@ -588,7 +773,7 @@ void charCompute() {
   charRig = vec3(0.0);
   float rigK = chRigK(int(iAnim.x + 0.5));
   if (iMisc.x > 0.003) rigK = mix(rigK, chRigK(int(iAnim.z + 0.5)), iMisc.x);
-  if (charHide < 0.5 && rigK > 0.001 && dot(uRig, uRig) > 1e-9) {
+  if (iMisc.z != -0.5 && charHide < 0.5 && rigK > 0.001 && dot(uRig, uRig) > 1e-9) {
     float wl = 0.0, wr = 0.0;
     for (int k = 0; k < 4; k++) {
       float jj = aJ[k], ww = aW[k];
@@ -604,6 +789,12 @@ void charCompute() {
 #ifndef CHAR_DEPTH
   vBind = position;
   vMask = aMask;
+#ifdef CHAR_VCOL
+  // Groom UVs use a reserved negative strip. Share the existing varying;
+  // the face reads aMask directly, not these interpolants.
+  if (uv.y >= -3.51 && uv.y <= -2.49) vMask.yzw = vec3(uv.x, uv.y + 3.5, -1.);
+  else if (uv.y >= -2.26 && uv.y <= -1.24) vMask.yzw = vec3(uv.x, uv.y + 2.25, -2.);
+#endif
   int fl = int(iMisc.w + 0.5);
   vLimb = vec4(aLimb, float(fl & 3), float((fl >> 2) & 1));
   vApp = iMisc.y;
@@ -616,7 +807,7 @@ void charCompute() {
 }
 `;
 const PLACE = /* glsl */`
-if (uEyeL.w > 0.5) transformed = chFace(transformed);   // (a crowd head's face in motion)
+if (uEyeL.w > 0.5) transformed = chFace(transformed);
 if (uFootL.w > 0.5) {                                          // a crowd resident's feet: 80-90% (its own, about the ankle)
   float wfl = 0.0, wfr = 0.0;
   for (int k = 0; k < 4; k++) { float jj = aJ[k]; if (jj > 2.5 && jj < 5.5) wfl += aW[k]; else if (jj > 7.5 && jj < 10.5) wfr += aW[k]; }
@@ -639,7 +830,7 @@ transformed = (charM * vec4(transformed, 1.0)).xyz + charRig;
 transformed.yz += charSeat * uSeatFix.xy;   // (a builder body sat as the seats were fitted to: render/seat-fix.js)
 transformed.xz *= charH * charB;
 { float pv = charSeat * uSeatFix.z; transformed.y = (transformed.y - pv) * charH + pv; }   // (seated: its height about the seat)
-transformed = chRot(transformed) + iPos.xyz;
+transformed = occupantRot(transformed) + iPos.xyz;
 if (charHide > 0.5) transformed = vec3(0.0, -1000.0, 0.0);`;
 
 // Fragment colour: every surface is real geometry (body, garments, hair); the part id picks the appearance colour.
@@ -655,9 +846,10 @@ flat varying float vPart;
 // (a crowd body's skin under the clothes worn: 1 at each of its vertices so covered. Wholly 1 across a triangle — every
 // corner under them, as the character builder drops it — it is not drawn; where it meets bare skin, drawn and pulled in)
 varying float vCovered;
+vec3 chLinear(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)); }
 #ifdef CHAR_VCOL
 varying vec4 vCol;
-vec3 chLinear(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)); }
+${strandGLSL}
 // (a crowd part's vertex that follows one of its resident's colours: 1 skin, 2 hair, 3 eyes, 4 top, 5 bottoms, 6 shoes)
 uniform vec3 uTint[7];
 vec3 chTint() {
@@ -672,7 +864,7 @@ ${LIGHT.on ? `varying vec3 vWP;
 uniform float uIndoor, uNight;
 ${ROOM_PARS}
 ${STREET_PARS}` : 'uniform float uIndoor;'}
-uniform vec4 uLand;   // waist, neck joint y
+uniform vec4 uLand;   // waist, neck joint y, inner shoulder x and upper sleeve y
 float aa(float d, float w) { float e = fwidth(d) + 1e-5; return 1.0 - smoothstep(w - e, w + e, d); }
 vec3 charDetail(int part, vec3 c, int a) {
   vec3 p = vBind;
@@ -740,6 +932,8 @@ export class Characters {
    *  many characters download and decode at once. */
   constructor({ capacity = 4096, lods = [0, 1, 2], shadows = true, renderer = null, mapSize = 2048, normalSize = mapSize, warmAll = true, concurrency = 4, crowd = CROWD } = {}) {
     this.cap = 0;
+    this.closeKinds = new Set(); this.closeLoading = 0;
+    this.closeLimit = normalSize <= 512 ? 6 : 12;
     this.crowdOn = crowd;   // (the crowd drawn from parts: CROWD, or the Crowd Studio's own)
     this.close = false;     // (the one push()ed now is among the nearest the camera: render/agents.js, Character detail)
     this.tuckU = { value: 0.014 }; this.hideU = { value: 1 }; this.pushU = {};
@@ -758,6 +952,7 @@ export class Characters {
     this.lampMap = { value: null }; this.lampRect = { value: [-1e7, -1e7, 1, 1] }; this.lampMap2 = { value: null }; this.lampRect2 = { value: [-1e7, -1e7, 1, 1] };
     this.night = { value: 0 };   // (the held screens glow at night: render/char-props.js)
     this.uTime = { value: 0 };
+    this.cabinRows = { uniform: { value: null }, count: 0 };
     this.lidForce = { value: -1 };
     // Separate original A-pose and newer T-pose calibrations. Legacy aliases
     // still address Batch1 only; saved production profiles control each group.
@@ -898,10 +1093,13 @@ export class Characters {
   makeMaterial(kind, d, depth, withMap, mask = false) {
     // vc: a built character, coloured per vertex (its normal map where the base body's skin shows)
     const vc = !!d.man.vcol, tx = !!d.colorMap && !vc, cover = !depth && !mask && hidesSkin(kind);
+    // Reuse the two free landmark channels; no new shader or instance data.
+    const joints = cover && !d.part && d.anim?.bindPoints;
     const U = {
-      uAnim: { value: d.tex }, uClip: { value: d.clip },
+      uAnim: { value: d.tex }, uClip: { value: d.clip }, uCabin: this.cabinRows?.uniform || { value: null },
       uApp: this.appUniform, uIndoor: this.indoor, uNight: this.night, uRoom: this.roomU, uRoomMap: this.roomMap, uRoomXf: this.roomXf, uRoomBox: this.roomBox, uLightMap: this.lampMap, uLightRect: this.lampRect, uLightMap2: this.lampMap2, uLightRect2: this.lampRect2, uTime: this.uTime, uLidForce: this.lidForce, uRig: this.rigFor(kind, d),
-      uLand: { value: new THREE.Vector4(d.man.land.waist, d.man.land.neckY ?? d.man.land.neck, 0, 0) },
+      uLand: { value: new THREE.Vector4(d.man.land.waist, d.man.land.neckY ?? d.man.land.neck,
+        joints ? (joints[15][0] - joints[42][0]) * 0.315 : 0, joints ? joints[15][1] - 0.123 : 0) },
       uPush: this.pushUniform(kind, d), uTuck: this.tuckU, uHideCov: this.hideU, uSeatClips: this.seatClipsU, uSeatFix: { value: typeof seatFix === 'function' ? seatFix(d.man) : [0, 0, 0, 0] }, ...this.faceUniforms(), uEyeL: this.eyeUniform(kind, d, 0), uEyeR: this.eyeUniform(kind, d, 1),
       uShade: { value: d.man?.light ? 1 : 0 },   // (its col.a packed: the normal map's flag in bit 0)
       uFootL: { value: d.feet ? new THREE.Vector4(...d.feet.L, 1) : (this.noFeet ??= new THREE.Vector4()) }, uFootR: { value: d.feet ? new THREE.Vector4(...d.feet.R, 1) : (this.noFeet ??= new THREE.Vector4()) },
@@ -933,20 +1131,28 @@ export class Characters {
       let v = sh.vertexShader.replace('#include <common>', '#include <common>\n' + (depth ? '#define CHAR_DEPTH\n' : LIGHT.on ? 'varying vec3 vWP;\n' : '') + (vc && !depth ? '#define CHAR_VCOL\n' : '') + VERT_PARS);
       if (depth) v = v.replace('#include <begin_vertex>', '#include <begin_vertex>\ncharCompute();' + PLACE);
       else {
-        v = v.replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\ncharCompute();\nobjectNormal = chRot(mat3(charM) * objectNormal);')
+        v = v.replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\ncharCompute();\nobjectNormal = occupantRot(mat3(charM) * objectNormal);')
           .replace('#include <begin_vertex>', '#include <begin_vertex>' + PLACE)
           .replace('#include <project_vertex>', LIGHT.on ? '#include <project_vertex>\nvWP = (modelMatrix * vec4(transformed, 1.0)).xyz;' : '#include <project_vertex>');
         sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\n' + (vc ? '#define CHAR_VCOL\n' : '') + FRAG_PARS());
-        if (cover) sh.fragmentShader = sh.fragmentShader.replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\nif (vCovered > 0.995) discard;');
+        // One long triangle can run all the way from the armpit to bare skin
+        // below a short sleeve. Test interpolated coverage within the shoulder
+        // only; leave the neckline, cuffs, waist and other bodies alone.
+        if (cover) sh.fragmentShader = sh.fragmentShader.replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\nif (vCovered > 0.995) discard;\n' +
+          'if (vCovered > 0.28 && uLand.z > 0.0 && abs(vBind.x) > uLand.z && vBind.y > uLand.w && vBind.y < uLand.y + 0.018) discard;');
         if (vc) sh.fragmentShader = sh.fragmentShader
-          .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb = min(diffuseColor.rgb * chLinear(vCol.rgb) * chTint(), vec3(1.0));')
+          .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb = min(diffuseColor.rgb * chLinear(vCol.rgb) * chTint(), vec3(1.0));\nif (vMask.w < -1.5) diffuseColor.rgb = groomFade(vMask.yz, chLinear(chAppI(int(vApp + .5), 0).rgb), diffuseColor.rgb);\nelse if (vMask.w < -.5) diffuseColor.rgb *= groomFibres(vMask.yz);')
           .replace('#include <normal_fragment_maps>', 'if (uShade > 0.5 ? mod(floor(vCol.a * 255.0 + 0.5), 2.0) > 0.5 : vCol.a > 0.5) {\n#include <normal_fragment_maps>\n}');
         else if (!tx) sh.fragmentShader = sh.fragmentShader
           .replace('#include <color_fragment>', 'diffuseColor.rgb *= charPaint();')
           .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = charRough();')
           .replace('#include <normal_fragment_maps>', 'if (vPart < 0.5) {\n#include <normal_fragment_maps>\n}');
         if (tx) sh.fragmentShader = sh.fragmentShader.replace('#include <color_fragment>', '#include <color_fragment>\nif (vPart > 10.5) diffuseColor.rgb = mix(diffuseColor.rgb * 0.92, vec3(0.03, 0.02, 0.02), smoothstep(0.86, 0.97, vLimb.y));')
+        // Oral pigments must not inherit the wearer's skin tint, painted UV
+        // or the base body's normal map. They share all the scene lighting.
         sh.fragmentShader = sh.fragmentShader
+          .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nif (vPart < -.5) { diffuseColor.rgb = chLinear(vMask.yzw); roughnessFactor = .56; }')
+          .replace('#include <normal_fragment_maps>', 'if (vPart >= -.5) {\n#include <normal_fragment_maps>\n}')
           .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n' + RIM())
           .replace('#include <aomap_fragment>', LIGHT.on ? '#include <aomap_fragment>\nif (vLimb.w > 0.5) reflectedLight.indirectDiffuse *= roomShade(vWP, uNight);' : '#include <aomap_fragment>');
       }
@@ -1008,8 +1214,11 @@ export class Characters {
     for (let j = 2; j < KINDS.length; j++) if (this.kinds[j] && !isCrowdKind(KINDS[j])) return j;
     return -1;
   }
-  initKind(k, d) {
+  installMeshes(k, d) {
     const kind = KINDS[k];
+    // Only fit heads actually requested. A split library temporarily shares
+    // the cheaper head with LOD 1; wait for the real near mesh below.
+    if (d.part === 'head' && !d.refine) fitMouth(d.lods[0]);
     const mats = { map: this.makeMaterial(kind, d, false, true), plain: this.makeMaterial(kind, d, false, false), depth: this.makeMaterial(kind, d, true, false) };
     const lods = this.lodIds.map((L, j) => {
       const base = d.lods[Math.min(L, d.lods.length - 1)];
@@ -1017,6 +1226,10 @@ export class Characters {
       return this.makeLod(k, j, L, base, mats);
     });
     this.kinds[k] = { d, mats, lods };
+  }
+  initKind(k, d) {
+    const kind = KINDS[k];
+    this.installMeshes(k, d);
     // (a crowd part drawn from the split library's far file: its finest level put in place when the near file comes)
     if (d.refine) d.refine.then(full => { const up = () => this.refineKind(k, full); up.refine = true; this.uploads.push(up); }).catch(err => {
       if (!this.refineFailed) { this.refineFailed = true; console.warn('the crowd\'s close-by detail failed to load', err); }
@@ -1030,6 +1243,7 @@ export class Characters {
    *  shared with the coarser detail, are left alone — nothing sent to the GPU again), one model a step (stepUploads). */
   refineKind(k, full) {
     const kd = this.kinds[k]; if (!kd || kd.d.lods === full) return;
+    if (kd.d.part === 'head') fitMouth(full[0]);
     kd.d.lods = full; kd.refined = true;
     for (const l of kd.lods) {
       const base = full[Math.min(l.L, full.length - 1)], g = l.g;
@@ -1084,6 +1298,80 @@ export class Characters {
       d.set(this.demand); r.set(this.near); this.demand = d; this.near = r;
     }
   }
+  // A separate instance slot shares the original rig, facial uniforms,
+  // materials, animation and props. Two wearers of the same saved character
+  // can be at different distances in the same frame.
+  customSlot(kind, k, x, y, z) {
+    const kd = this.kinds[kind], man = kd?.d?.man;
+    if (!man?.custom || man.crowd || !isCustomChar(KINDS[kind]) || this.lodIds[k] !== 0) return k;
+    // Players and occupants are staged outside the resident loop. Test the
+    // same projected-size threshold there, including the Standard opt-out.
+    const cp = this.closeCamera;
+    if (!this.close && (!cp || (x - cp.x) ** 2 + (y + .9 - cp.y) ** 2 + (z - cp.z) ** 2 >= this.closeRange2)) return k;
+    const now = performance.now();
+    kd.lastClose = now;
+    if (kd.closeMesh) return this.lodIds.length;
+    if (kd.closePending || now < kd.retryClose || this.closeLoading >= 2) return k;
+
+    // Bound optional buffers even when visiting many different avatars.
+    // Never evict a visible wearer or churn a full room every frame.
+    // Reserve the player's place even when nearby agents are staged first.
+    const own = this.localKind;
+    const limit = this.closeLimit - (own != null && own !== kind && !this.closeKinds.has(own) ? 1 : 0);
+    if (this.closeKinds.size >= limit) {
+      let oldest = now - 2000, victim;
+      for (const n of this.closeKinds) {
+        const d = this.kinds[n];
+        if (d.closeMesh && d.lastClose < oldest && !this.stage[n].at(-1).n) { oldest = d.lastClose; victim = n; }
+      }
+      if (victim === undefined) return k;
+      const d = this.kinds[victim], l = d.lods.pop();
+      this.stage[victim].pop();
+      this.group.remove(l.mesh); l.g.dispose(); d.closeMesh = null;
+      for (const m of this.masks) if (m?.userData.src === l.g) m.userData.src = null;
+      this.closeKinds.delete(victim);
+    }
+    this.closeKinds.add(kind);
+    this.closeLoading++;
+    kd.closePending = true;
+    loadCustomClose(KINDS[kind], man).then(({ base, upgrade }) => {
+      const install = () => {
+        let target = kd;
+        if (upgrade && !kd.converted) {
+          // No new controller, prop rig, pose or animation texture. These
+          // are the same editor joints; only the surfaces are replaced.
+          const updated = { ...man, light: 1, face: { eyes: upgrade.eyes } };
+          this.installMeshes(kind, { ...kd.d, lods: upgrade.lods, man: updated });
+          for (const l of kd.lods) { this.group.remove(l.mesh); l.g.dispose(); }
+          for (const material of Object.values(kd.mats)) material.dispose();
+          kd.mask?.dispose();
+          for (const m of this.masks) if (m && kd.lods.some(l => l.g === m.userData.src)) m.userData.src = null;
+          target = this.kinds[kind];
+          target.converted = true;
+          target.lastClose = kd.lastClose;
+        }
+        const cap = 4, buf = () => new Float32Array(cap * 4);
+        const j = this.stage[kind].push({ cap, n: 0, P: buf(), An: buf(), M: buf() }) - 1;
+        target.lods.push(this.makeLod(kind, j, 0, base, target.mats));
+        target.closeMesh = base;
+        target.closePending = false;
+        this.closeLoading--;
+      };
+      // Optional refinements never hold up the initial loading screen.
+      install.refine = true;
+      if (this.renderer) this.queueUpload(install, kind === this.localKind); else install();
+    }).catch(err => {
+      this.closeKinds.delete(kind);
+      this.closeLoading--;
+      kd.closePending = false;
+      // An older model without a companion is complete as-is. A network
+      // interruption on a new bake must not permanently downgrade it.
+      kd.retryClose = !man.close && /404/.test(err.message) ? Infinity : performance.now() + 30000;
+      if (man.close) console.warn('Character close-up unavailable; keeping near detail', err);
+    });
+    return k;
+  }
+
   /** Room for one more instance of character `kind` at detail `j`: its staging doubles, and its mesh is rebuilt round it. */
   room(kind, j) {
     const s = this.stage[kind]?.[j]; if (!s) return null;
@@ -1092,7 +1380,7 @@ export class Characters {
     const cap = Math.min(this.cap, s.cap * 2), more = a => { const b = new Float32Array(cap * 4); b.set(a); return b; };
     s.P = more(s.P); s.An = more(s.An); s.M = more(s.M); s.cap = cap;
     const kd = this.kinds[kind];
-    if (kd) { const l = kd.lods[j]; this.group.remove(l.mesh); l.g.dispose(); kd.lods[j] = this.makeLod(kind, j, l.L, kd.d.lods[Math.min(l.L, kd.d.lods.length - 1)], kd.mats); }
+    if (kd) { const l = kd.lods[j]; this.group.remove(l.mesh); l.g.dispose(); kd.lods[j] = this.makeLod(kind, j, l.L, j === this.lodIds.length ? kd.closeMesh : kd.d.lods[Math.min(l.L, kd.d.lods.length - 1)], kd.mats); }
     return s;
   }
   /**
@@ -1107,7 +1395,11 @@ export class Characters {
     const m = kind >= 0 ? (this.kinds[kind]?.d.man.seated || this.seatedData[KINDS[kind]])?.[clip] : null;
     if (!m || !this.appData) return null;
     const base = (app >> 7) * 4096 + (app & 127) * 32;
-    return { m, H: 0.8 + (this.appData[base + 3] / 255) * 0.4, B: 0.8 + (this.appData[base + 27] / 255) * 0.45 };
+    const model = this.kinds[kind]?.d;
+    // The mesh measurements predate the Studio's standing root lift.
+    const sex = model?.anim && sexOf(KINDS[kind], model.man);
+    const lift = (tuningNow?.rig?.[sex]?.shift?.[1] || 0) + (tuningNow?.clips?.[sex]?.[clip]?.shift?.[1] || 0);
+    return { model, lift, m, H: 0.8 + (this.appData[base + 3] / 255) * 0.4, B: 0.8 + (this.appData[base + 27] / 255) * 0.45 };
   }
   setShadows(on) { this.shadows = on; this.kinds.forEach((kd, k) => { if (kd) for (const l of kd.lods) l.mesh.castShadow = on && l.L < 2 && castsShadow(KINDS[k]); }); this.props.setShadows(on); }
   /** crowd: a resident the crowd may draw (render/agents.js: not an agent shown as one, not a player) — with CROWD, it is
@@ -1129,6 +1421,7 @@ export class Characters {
     const ck = kindIndex(app && app.char ? app.char : defaultChar(app || {}), !!app?.body);
     this.kindOf[i] = ck >= 2 ? ck : KINDS.indexOf(defaultChar(app || {}));
     this.fit(this.kindOf[i]);
+    if (first === 2) this.localKind = isCustomChar(app?.char) ? this.kindOf[i] : null;
     if (this.demand) this.demand[this.kindOf[i]]++;
     // a player's own body first (2026-11-25, the product owner: "when i go into player mode, the player character turns into
     // a different body ... it should maintain the players same body"): it waited behind the crowd's parts on screen —
@@ -1178,6 +1471,7 @@ export class Characters {
     if (!this.faceU) {
       const F = typeof FACE === 'undefined' ? {} : FACE, d = k => F[k]?.[0] ?? 0, bits = names => { const m = [0, 0, 0]; for (const n of names || []) { const c = T[n]; if (c !== undefined && c < 96) m[c >> 5] |= 1 << (c & 31); } return m; };
       this.faceU = {
+        uExpression: { value: facePalette() },
         uFace: { value: [d('glance') * Math.PI / 180, d('glanceEvery'), d('brow'), d('browEvery')] }, uFace2: { value: [d('smile'), d('smileShare'), d('talk'), d('talkRate')] },
         uFaceForce: { value: [0, 0, 0, 0] }, uFaceForce2: { value: [0, 0, 0, 0] }, uBlinkEvery: { value: F.blinkEvery ? d('blinkEvery') : 4.8 },
         uTalkClips: { value: bits(typeof TALK_CLIPS === 'undefined' ? [] : TALK_CLIPS) }, uSmileClips: { value: bits(typeof SMILE_CLIPS === 'undefined' ? [] : SMILE_CLIPS) },
@@ -1195,13 +1489,26 @@ export class Characters {
   setFaceForce(p) {
     const U = this.faceUniforms();
     U.uFaceForce.value = p ? [p.gx || 0, p.gy || 0, p.brow || 0, p.smile || 0] : [0, 0, 0, 0];
-    U.uFaceForce2.value = p ? [p.talk || 0, 1, 0, 0] : [0, 0, 0, 0];
+    U.uFaceForce2.value = p ? [p.talk || 0, 1, previewExpression(U.uExpression.value, p), 0] : [0, 0, 0, 0];
   }
   /** A face's eye (0 left, 1 right): its centre (w 1: its face moves), as tools/chars/face-tags.mjs found it; none else. */
   eyeUniform(kind, d, side) {
     const [, cat, n] = isCrowdPart(kind) ? kind.split('|') : [];
     // (a crowd head's, or a character built in the Agent Studio — baked with its face tagged: bake:3)
     const e = cat === 'head' ? d?.man?.parts?.head?.[+n]?.eyes?.[side] : isCustomChar(kind) ? d?.man?.face?.eyes?.[side] : null;
+    // A pre-tag bake can have recoverable lips but no eye centres. Enable
+    // only the fitted mouth; there is no basis for gaze or eyelid motion.
+    if (!e && isCustomChar(kind) && d?.lods?.[0]?.userData?.mouth) return { value: [0, 0, 0, 3] };
+    if (!e && !isCrowdKind(kind) && !isCrowdPart(kind) && !isCustomChar(kind)) {
+      const land = d.man.land, lid = d.man.lids;
+      const eye = lid?.cx ? [lid.cx, lid.cy, lid.cz] : land?.eye ||
+        (Number.isFinite(land?.neckY) ? [.039, land.neckY + .16, .096] : null);
+      if (eye) {
+        const mouth = land?.mouth;
+        return { value: side ? [mouth?.[3] || eye[0] * .74, mouth?.[1] || eye[1] - eye[0] * 1.55, 0, 2]
+          : [eye[0], eye[1], eye[2], 2] };
+      }
+    }
     return e ? { value: [...e, 1] } : (this.noEye ??= { value: [0, 0, 0, 0] });
   }
   /** How far model `kind` is pushed out along its surface (a crowd part: the tuning's, by its name; any other: none). */
@@ -1232,12 +1539,18 @@ export class Characters {
       if ((same(prev?.rig?.[sex], t.rig?.[sex]) && same(prev?.clips?.[sex], t.clips?.[sex])) || !crowdPacks[sex]) continue;
       const kinds = await crowdPacks[sex], d = kinds[`crowd_${sex}`], anim = d?.anim;
       if (!anim?.src) continue;
-      anim.data.set(anim.src); applyRig(anim, t.rig?.[sex], withClipFix(sex, t.clips?.[sex]));
+      // Return to the planted source, including its original frame range. The
+      // texture buffer stays allocated, and generated tracks never accumulate.
+      if (anim.motionBase) { Object.assign(anim, anim.motionBase); anim.motionBase = null; }
+      anim.data.set(anim.src);
+      if (anim.bindPoints) poseCrowd(anim, sex, t);
+      else applyRig(anim, t.rig?.[sex], withClipFix(sex, t.clips?.[sex]));
+      installMotion(anim, d.man, d.grips, t, sex);
       d.tex.needsUpdate = true;
     }
     return t;
   }
-  begin() { this.stepUploads(); for (const s of this.stage.flat()) s.n = 0; this.props.begin(); this.hl.length = 0; }
+  begin() { if (this.cabinRows) this.cabinRows.count = 0; this.stepUploads(); for (const s of this.stage.flat()) s.n = 0; this.props.begin(); this.hl.length = 0; }
   /** One upload at most (a map, or a model appearing), after a frame that kept to this device's normal pace (or when
    *  nothing went up for 250 ms), then spaced so uploads average under ~4 ms a frame. Judged against the device's own
    *  typical frame time, so a device that is always a little slower still loads steadily and only spikes are skipped.
@@ -1294,7 +1607,7 @@ export class Characters {
   }
   /** k = lod index into this.lods; cA/cB are MVW clip ids (anim.js CLIP), mapped to Tripo clips here. prop: what they hold
    *  (shared/anims.js PROP), drawn with them up close (render/char-props.js); item: the food or drink item (shared/food.js). */
-  push(k, x, y, z, yaw, cA, pA, cB, pB, w, app, prop, flags, item = 0, ghost = false) {
+  push(k, x, y, z, yaw, cA, pA, cB, pB, w, app, prop, flags, item = 0, ghost = false, seatAngles = 0) {
     let kind = app < this.kindOf.length ? this.kindOf[app] : 0;
     // their own model still on its way (2026-11-02: "characters don't show up initially"): drawn meanwhile as one of the
     // same build that has loaded, and their own asked for first — the people on screen before the rest of the city
@@ -1315,9 +1628,16 @@ export class Characters {
       if (all.c.every(pk => this.kinds[pk])) { kind = all.c[0]; parts = all.c.slice(1); }
       else if (this.ensureKind) for (const pk of all.c) if (!this.kinds[pk]) { this.ensureKind(pk); if (this.near) this.near[pk] += 4; }
     }
-    const s = this.room(kind, k);
+    const slot = !ghost && !all && kind === this.kindOf[app] ? this.customSlot(kind, k, x, y, z) : k;
+    const s = this.room(kind, slot);
     if (!s) return;
     let a = OLD2T[cA] ?? 0, b = OLD2T[cB] ?? 0;
+    if (a === T.speak_open || a === T.seated_open || this.speakers?.get(app)?.active) {
+      const states = this.speakers ??= new Map(), prev = states.get(app), first = a;
+      if (b !== first && prev?.base === b) b = prev.track;
+      a = speechTrack(states, app, a, pA);
+      if (cB === cA) b = a;
+    }
     if (a === DANCE) a += app % 6;
     if (b === DANCE) b += app % 6;
     // standing idle: each builder body's own idles, one per resident (shared/crowd-tuning.js IDLES), played whole cycles
@@ -1326,14 +1646,23 @@ export class Characters {
       const iv = this.idleFor(kind, app);
       if (iv) { if (a === T_IDLE) { a = iv[0]; pA *= iv[1]; } if (b === T_IDLE) { b = iv[0]; pB *= iv[1]; } }
     }
+    // A live phase replaces a baked phase, not the clip identity. Keep
+    // speech, eyes, seat height, transitions and outfit selection intact.
+    const gesture = !ghost && !seatAngles && this.gestures?.apply(this, holder, app, x, y, z, yaw, cA, cB, w, prop, a, pA);
+    if (gesture) {
+      seatAngles = -0.5;
+      x = gesture.x; z = gesture.z; yaw = gesture.yaw;
+      if (gesture.active) pA = gesture.row;
+      else pB = gesture.row;
+    }
     // ghost: the body left out, what it has on the table drawn (a screen being used through its eyes)
     if (!ghost) {
       const o = s.n * 4; s.n++;
       s.P[o] = x; s.P[o + 1] = y; s.P[o + 2] = z; s.P[o + 3] = yaw;
       s.An[o] = a; s.An[o + 1] = pA; s.An[o + 2] = b; s.An[o + 3] = pB;
-      s.M[o] = w; s.M[o + 1] = app; s.M[o + 2] = prop; s.M[o + 3] = flags;
+      s.M[o] = w; s.M[o + 1] = app; s.M[o + 2] = seatAngles || prop; s.M[o + 3] = flags;
       // (selected or hovered: outlined — render/outline.js — all of them: a crowd resident's every part with its body)
-      const hl = flags & 3 ? { kind, j: k, at: o, sel: (flags & 3) === 2, parts: [] } : null;
+      const hl = flags & 3 ? { kind, j: slot, at: o, sel: (flags & 3) === 2, parts: [] } : null;
       if (hl) this.hl.push(hl);
       // (its parts: the same instance, in each part's own staging)
       if (parts) for (const pk of parts) {
@@ -1343,6 +1672,9 @@ export class Characters {
         if (hl) hl.parts.push(pk, q);
       }
     }
+    // The station supplies its own utensils. Don't draw a second spoon
+    // (or let Agents add a stock cook pot) at e.g. the espresso machine.
+    if (gesture?.stationTools) return true;
     const shape = prop || item || GEAR_CLIP[cA] ? shapeFor(cA, prop, item) : 0;   // (item: the drink they hold, the dish they eat — shared/food.js; a fishing rod)
     // (a body left out — ghost — keeps only what it has set down on the table; what it holds or wears hung in the air
     // where it stood: a hat over a gallery's floor, a cup in front of an arcade machine)
@@ -1404,7 +1736,7 @@ export class Characters {
     // (a crowd resident — the Crowd Studio's — once all its parts are here, each part the same instance)
     const all = this.crowdOf[app] === undefined ? null : this.crowdParts(app), parts = all ? all[this.lodIds[k]] || all[2] : null;
     if (this.crowdOf[app] !== undefined && (!parts || parts.some(pk => !this.kinds[pk]) || !this.kinds[kind])) return;
-    const s = this.room(kind, k);
+    const s = this.room(kind, all ? k : this.customSlot(kind, k, x, y, z));
     if (!s) return;
     const o = s.n * 4; s.n++;
     s.P[o] = x; s.P[o + 1] = y; s.P[o + 2] = z; s.P[o + 3] = yaw;
@@ -1468,7 +1800,10 @@ export class Characters {
       for (let p = 0; p < h.parts.length; p += 2) one(h.parts[p], h.j, h.parts[p + 1], h.sel);
     }
   }
-  stats() { return this.lodIds.map((_, j) => this.stage.reduce((a, s, k) => a + (isCrowdPart(KINDS[k]) ? 0 : s[j].n), 0)); }
+  stats() {
+    return this.lodIds.map((level, j) => this.stage.reduce((a, s, k) =>
+      a + (isCrowdPart(KINDS[k]) ? 0 : s[j].n + (level === 0 ? s[this.lodIds.length]?.n || 0 : 0)), 0));
+  }
   /** What the crowd draws now (lab checks): how many residents, part models loaded and drawn, and draw calls. */
   crowdStats() {
     let people = 0, parts = 0, drawn = 0, meshes = 0;

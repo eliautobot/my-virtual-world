@@ -70,6 +70,10 @@ test('no city: traffic runs on the roads alone, its cars topped up where their l
   assert.equal(T.lanes.length, 0, 'no city lanes');
   assert.ok(T.roadLanes.length > 0, 'the roads\' lanes');
   let time = 12 * 3600, most = 0;
+  // A vehicle waiting at the beginning of a drawn road owns its space too.
+  const entries = T.roadLanes.map(l => ({ ...l.at(0, {}), len: 5 }));
+  T.step(.1, time - .1, 12, entries);
+  assert.equal(T.islandCount, 0, 'no traffic materializes inside an occupied road entrance');
   for (let k = 0; k < 6000; k++) { T.step(0.1, time, 12); time += 0.1; most = Math.max(most, T.islandCount); }
   const want = T.islandTarget(12);
   assert.ok(want > 0 && T.islandCount >= Math.min(want, 3), `cars keep coming (${T.islandCount} of ${want}, at most ${most})`);

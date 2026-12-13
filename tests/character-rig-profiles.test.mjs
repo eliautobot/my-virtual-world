@@ -9,6 +9,7 @@ import { TEXTURED } from '../client/assets/chars/index.js';
 import { CHARACTERS } from '../shared/appearance.js';
 import { TRIPO_CLIPS } from '../client/js/render/charClips.js';
 import { COMMON, SKIN_GLSL } from '../client/js/render/char-glsl.js';
+import { strandGLSL } from '../client/js/builder/groom-shade.js';
 import { addKindHelpers } from './helpers/char-kinds.mjs';
 
 const read = path => fs.readFileSync(new URL(path, import.meta.url), 'utf8');
@@ -44,7 +45,7 @@ async function renderer(saved = WORLD, mode = 'ok') {
   assert.ok(start >= 0 && end > start, 'update VM fixture if renderer boundaries change');
   const context = { THREE: { Vector3, Vector4, Vector2: Vector3, Group: class {},
     MeshStandardMaterial: Material, MeshDepthMaterial: Material, RGBADepthPacking: 3201 },
-    NCL: TRIPO_CLIPS.length, KINDS: ['male', 'female', ...TEXTURED], wanted: () => false, COMMON, SKIN_GLSL,
+    NCL: TRIPO_CLIPS.length, KINDS: ['male', 'female', ...TEXTURED], wanted: () => false, COMMON, SKIN_GLSL, strandGLSL,
     // (the light on people: render/light.js)
     LIGHT: { on: true }, ROOM_PARS: '', STREET_PARS: '',
     // (the things characters hold: render/char-props.js, not under test here)

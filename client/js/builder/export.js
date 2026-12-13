@@ -107,7 +107,7 @@ function partOf(m, boneMap, { role, influences, lidFrom = null, normalMap = fals
       arr[i] = v.x; arr[i + 1] = v.y; arr[i + 2] = v.z;
     }
   }
-  const C = g.attributes.color, UV = normalMap ? g.attributes.uv : null, SI = g.attributes.skinIndex, SW = g.attributes.skinWeight;
+  const C = g.attributes.color, UV = normalMap || role === 'hair' ? g.attributes.uv : null, SI = g.attributes.skinIndex, SW = g.attributes.skinWeight;
   if (!SI || !SW) return null;
   const key = new Map(), out = { pos: [], nrm: [], uv: UV ? [] : null, col: [], j: [], w: [], lid: lidFrom ? [] : null, idx: [], rm: [] }, tc = [1, 1, 1];
   for (const gr of groups) {

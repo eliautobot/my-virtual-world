@@ -1,0 +1,158 @@
+// My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { generateWorld } from '../server/world/generate.js';
+import { Sim } from '../server/sim/sim.js';
+import { Plan, evalPlan } from '../server/sim/plan.js';
+import { VehicleTraffic } from '../shared/vehicle-traffic.js';
+import { sigOffset, sigLight } from '../shared/constants.js';
+import { carAt, timedDrive } from '../shared/car-route.js';
+import { SERVICES } from '../shared/robotaxi.js';
+import { decodePlans, evalDecoded, VEH_CAR } from '../shared/proto.js';
+import { TaxiService } from '../server/world/robotaxi.js';
+
+const world = generateWorld({ seed: 'queue', population: 0 });
+function street() {
+  const traffic = new VehicleTraffic(world, { max: 0 }), lane = traffic.lanes[1];
+  const sim = new Sim(world, [{ id: 'agent', vip: 1 }, { id: 'resident' }]);
+  const { ix, s: bar } = lane.stops[1], start = 17 - sigOffset(ix) + 110;
+  let now = start;
+  sim.now = () => now;
+  const messages = [];
+  sim.events.add(m => messages.push(m));
+  function ambient(s, v = 0) {
+    const c = traffic.car(lane, s);
+    Object.assign(c, { k: 0, len: 4.5, v, vmax: 12 });
+    lane.cars.push(c); traffic.pose(c);
+    return c;
+  }
+  function drive(i, s, taxi = false, signal = true, delay = 0) {
+    const x = lane.fixed, z = lane.start + s, len = bar - s + 34;
+    const path = { pts: [x, z, x, z + len], S: [0, len], vmax: [12, 12], len, plans: new Map(),
+      stops: signal ? [{ s: bar - s, kind: 'signal', city: { ix, axis: 0 } }] : [] };
+    sim.nav.carRoute = () => path;
+    const p = new Plan(now - 6 + delay, { x, y: 0, z, ctx: -1 });
+    sim.router.drive(p, { bx: x, bz: z }, { x, z: z + len }, { time: 20 }, { speed: 1.4, anim: 1, use: 1, i, taxi });
+    const a = sim.agents[i], arrive = p.t;
+    p.hold(50, 0);
+    a.act = { travelEnd: arrive, holdStart: arrive, holdEnd: p.t };
+    a.resv = ['seat' + i];
+    sim.brain.res.set(a.resv[0], [[i, arrive, p.t]]);
+    sim.commit(a, p);
+    return [...sim.drives.values()].find(r => r.i === i);
+  }
+  function step(dt, extra = []) {
+    const cars = sim.residentCarsNow(traffic, extra, now);
+    traffic.step(dt, now, 9, [...extra, ...cars]);
+    now += dt;
+    return cars;
+  }
+  return { traffic, lane, sim, messages, bar, ix, start, ambient, drive, step, get now() { return now; } };
+}
+
+for (const taxi of [false, ...SERVICES]) test('mixed queue: ambient → ' + (taxi.n || 'agent') + ' → resident → ambient, then green', () => {
+  const f = street(), lead = f.ambient(f.bar - 2.5), tail = f.ambient(f.bar - 96, 11);
+  const r = f.drive(0, f.bar - 45, taxi), second = f.drive(1, f.bar - 68);
+  const original = r.tOut, a = f.sim.agents[0];
+  let min = Infinity, drift = 0, stopped = false, last = -Infinity;
+  for (let n = 0; n < 1300; n++) {
+    const t = f.now, [c, d] = f.step(.05);
+    if (!c || !d || t > r.tOut) break;
+    min = Math.min(min, lead.z - c.z - (lead.len + c.len) / 2, c.z - d.z - (c.len + d.len) / 2, d.z - tail.z - (d.len + tail.len) / 2);
+    assert.ok(c.z >= last - .001, 'never reverses to repair a gap'); last = c.z;
+    drift = Math.max(drift, Math.abs(evalPlan(a.plan, t).z - c.z));
+    if (n === 500) {
+      stopped = lead.v === 0 && tail.v === 0 && c.z < lead.z - 6 && c.z > lead.z - 11;
+      const connected = f.sim.activeDrives().find(m => m.i === 0);
+      assert.ok(Math.abs(carAt(timedDrive(connected), t).z - c.z) < .02);
+      decodePlans(f.sim.snapshot()[0], (i, p) => {
+        if (i) return;
+        const e = evalDecoded(p, t, {});
+        assert.equal(p.veh[e.k], VEH_CAR);
+        assert.ok(Math.abs(e.z - c.z) < .12);
+      });
+    }
+  }
+  assert.ok(min > 1.8, 'smallest bumper gap ' + min);
+  assert.ok(stopped, 'waits behind the leader, not at its stop bar');
+  assert.ok(last > f.lane.start + f.bar + 28 && second.tOut > r.tOut, 'queue drains in order');
+  assert.ok(drift < .4, 'driver drift ' + drift);
+  assert.ok(r.tOut > original && Math.abs(a.plan.t - a.act.holdEnd) < .01);
+  assert.equal(a.act.holdEnd, f.sim.brain.res.get('seat0')[0][2]);
+  assert.ok(f.messages.length < 55, 'sparse schedule corrections, not per frame: ' + f.messages.length);
+});
+
+test('a close obstacle at speed is not forgotten on the next frame or before the first pose', () => {
+  const f = street(), c = f.ambient(40, 14);
+  const o = { x: c.x, z: c.z + 7, len: 4.5 };
+  delete c.x;
+  for (let n = 0; n < 24; n++) f.traffic.step(.1, f.now, 9, [o]);
+  assert.ok(c.z <= o.z - 6.5, 'did not pass through');
+  for (let n = 0; n < 30; n++) f.traffic.step(.1, f.now, 9, [{ ...o, x: o.x + 3.15, len: 7.46 }]);
+  assert.ok(c.z > o.z, 'parallel van is not in this lane');
+});
+
+test('blocked by a player through an entire green: rechecks the light, cancellation releases the lane', () => {
+  const f = street(), r = f.drive(0, f.bar - 54);
+  const player = { x: f.lane.fixed, z: f.lane.start + f.bar - 18, len: 5, v: 0 };
+  const oldEnd = r.tOut;
+  for (let n = 0; n < 510; n++) f.step(.1, [player]);
+  const stopped = carAt(timedDrive(r), f.now);
+  assert.ok(player.z - stopped.z > 6.8 && player.z - stopped.z < 8);
+  assert.ok(r.tOut > oldEnd, 'passenger stays in the vehicle after original ETA');
+  assert.ok(f.sim.heap.size < 4, 'stopped car does not fill the decision heap');
+  assert.ok(f.messages.length < 15, 'no frame-by-frame sends while waiting');
+  const count = f.messages.length;
+  for (let n = 0; n < 60; n++) f.sim.residentCarsNow(f.traffic, [player]);
+  assert.equal(f.messages.length, count, 'paused clock produces no new corrections');
+  for (let n = 0; n < 300; n++) {
+    const [c] = f.step(.1);
+    assert.equal(sigLight(f.ix, f.now, 0), 0);
+    assert.ok(c.z + c.len / 2 < f.lane.start + f.bar, 'does not run the new red');
+  }
+  assert.ok(carAt(timedDrive(r), f.now).z > player.z, 'rolls to the front when the lane clears');
+  const a = f.sim.agents[0], p = new Plan(f.now, { x: 0, y: 0, z: 0, ctx: -1 });
+  p.hold(10, 0); f.sim.commit(a, p);
+  assert.equal(f.step(.1).length, 0);
+  assert.equal(f.messages.at(-1).t, 'rcarRemove');
+  assert.equal(f.sim.activeDrives().length, 0);
+});
+
+test('a pickup waits at the curb instead of materializing in a queued car', () => {
+  const f = street(), r = f.drive(0, f.bar - 28, false, true, 8), initial = r.tIn;
+  const parked = { x: r.pts[0], z: r.pts[1], len: 4.5 };
+  for (let n = 0; n < 80; n++) assert.equal(f.step(.1, [parked]).length, 0);
+  assert.ok(r.tIn > initial && r.t0 < r.tIn);
+  assert.notEqual(evalPlan(f.sim.agents[0].plan, f.now).s.veh, VEH_CAR);
+  for (let n = 0; n < 120; n++) f.step(.1);
+  assert.equal(f.sim.drives.size, 1);
+  assert.ok(carAt(timedDrive(r), f.now).s > 0, 'can board and drive after the space clears');
+  assert.equal(evalPlan(f.sim.agents[0].plan, r.tIn + .1).s.veh, VEH_CAR);
+});
+
+test('long service vehicles brake for a scheduled car without taking over manual steering', () => {
+  const spec = SERVICES[1], c = { x: 0, z: 0, yaw: 0, s: 0, v: 12 };
+  const taxi = new TaxiService({ all: new Map(), players: { groundY: () => 0 } });
+  const trip = { index: 0, next: 0, idle: 0, path: { S: [0, 80], len: 80, pts: [0, 0, 80, 0], vmax: [12, 12], stops: [] } };
+  const car = { x: 10, z: 0, len: 4.5, fx: 1, fz: 0 };
+  for (let i = 0; i < 30; i++) taxi.advance(c, spec, trip, .1, i * .1, [car]);
+  assert.ok(car.x - c.x - spec.halfLength - car.len / 2 >= 2.39);
+  assert.equal(c.v, 0);
+  for (let i = 0; i < 34; i++) taxi.advance(c, spec, trip, .1, i * .1 + 3, []);
+  assert.ok(c.x > car.x);
+});
+
+test('following a moving vehicle through braking and restart stays ordered even at coarse ticks', () => {
+  for (const dt of [.05, .1, .5]) {
+    const f = street(), r = f.drive(0, f.bar - 92, SERVICES[0], false);
+    const lead = { x: r.pts[0], z: r.pts[1] + 17, len: 7.46, v: 5, fx: 0, fz: 1 };
+    for (let t = 0; t < 20; t += dt) {
+      if (t >= 6 && t < 13) lead.v = Math.max(0, lead.v - 6 * dt);
+      if (t >= 13) lead.v = Math.min(9, lead.v + dt * 2.2);
+      const [car] = f.step(dt, [lead]);
+      assert.ok(lead.z - car.z - (car.len + lead.len) / 2 > 1.8);
+      lead.z += dt * lead.v;
+    }
+    assert.ok(carAt(timedDrive(r), f.now).s > 60, 'resumed at ' + dt);
+  }
+});

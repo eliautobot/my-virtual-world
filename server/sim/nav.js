@@ -312,7 +312,7 @@ export class Nav {
    * junction plans and the island's (signals, stop signs, stop bars), kept while the roads stay as they are.
    * { pts, S, vmax, stops, len, plans } or null.
    */
-  carRoute(A, B, { bayA = -1, bayB = -1 } = {}) {
+  carNetwork() {
     const W = this.world;
     if (!this._carNet || this._carNet.grid !== W.grid || this._carNet.roads !== W.roads || this._carNet.terrain !== W.terrain) {
       const net = worldRoads(W), plans = new Map();
@@ -322,14 +322,17 @@ export class Nav {
       if (set) for (const [k, P] of set.plans) plans.set(k, P);
       this._carNet = { grid: W.grid, roads: W.roads, terrain: W.terrain, net, plans };
     }
-    const C = this._carNet, Wk = this.walk();
+    return this._carNet;
+  }
+  carRoute(A, B, { bayA = -1, bayB = -1, fixedPickup = false } = {}) {
+    const C = this.carNetwork(), Wk = this.walk();
     // (a world module's building, its bay given: the road from its gate, and the way between the gate and the bay)
     const lotA = A.lot && bayA >= 0, lotB = B.lot && bayB >= 0;
     const end = (E, lot) => (lot ? { x: E.lot.gate.x, z: E.lot.gate.z } : E.walk ? (Wk && E.node >= 0 ? { x: Wk.X[E.node], z: Wk.Z[E.node] } : null) : { x: E.bx, z: E.bz });
     const a = end(A, lotA), b = end(B, lotB);
     if (!a || !b) return null;
     try {
-      const legs = roadRoute(C.net, a.x, a.z, b.x, b.z, { grid: this.g });
+      const legs = roadRoute(C.net, a.x, a.z, b.x, b.z, { grid: this.g, fixedPickup });
       let path = legs && routePath(C.net, legs, { plans: C.plans, grid: this.g, kerbA: !lotA, kerbB: !lotB });
       if (path && (lotA || lotB)) path = withLegs(path, lotA ? bayDrive(A.lot, bayA).reverse() : null, lotB ? bayDrive(B.lot, bayB) : null);
       return path ? { ...path, plans: C.plans } : null;
@@ -458,6 +461,7 @@ export class Nav {
 
   // ---- indoor grids + cached A* paths (building-local coordinates) ----
   grid(lv) {
+    if (lv?.roof) return lv.grid;
     let g = this.grids.get(lv);
     if (!g) { const L = this.world.levels[lv], b = this.world.buildings[L.b]; g = buildGrid(b, L); this.grids.set(lv, g); }
     return g;
@@ -465,6 +469,7 @@ export class Nav {
   invalidate(lv) { this.grids.delete(lv); this.cache.delete(lv); this.reachCache.delete(lv); this.approachCache.delete(lv); }
   /** Cells reachable from the level's entrances: { mask, cells }. */
   reach(lv) {
+    if (lv?.roof) return lv.reach;
     let r = this.reachCache.get(lv);
     if (!r) {
       const L = this.world.levels[lv], b = this.world.buildings[L.b], g = this.grid(lv);
@@ -477,6 +482,7 @@ export class Nav {
     return r;
   }
   path(lv, sx, sz, ex, ez) {
+    if (lv?.roof) return findPath(lv.grid, sx, sz, ex, ez) || [[sx, sz]];
     const key = `${Math.round(sx * 4)},${Math.round(sz * 4)},${Math.round(ex * 4)},${Math.round(ez * 4)}`;
     let m = this.cache.get(lv); if (!m) { m = new Map(); this.cache.set(lv, m); }
     let pts = m.get(key);
@@ -550,6 +556,7 @@ export class Nav {
    *  wall separates the approach point from the slot, the route ends at the nearest reachable spot on the slot's side
    *  of every wall (via = null). Cached per level; Nav.invalidate clears it. */
   approach(lv, s) {
+    if (lv?.roof) return { x: s.ax, z: s.az, via: null };
     let m = this.approachCache.get(lv);
     if (!m) { m = new Map(); this.approachCache.set(lv, m); }
     const key = `${Math.round(s.ax * 100)},${Math.round(s.az * 100)},${Math.round(s.lx * 100)},${Math.round(s.lz * 100)}`;

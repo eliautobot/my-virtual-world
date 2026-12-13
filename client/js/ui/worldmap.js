@@ -303,6 +303,8 @@ function setOpen(on) {
   M.open = on; app.mapOpen = on;
   E.wrap.classList.toggle('hidden', !on); document.body.classList.toggle('wmap-open', on);
   if (on) {
+    E.hint.textContent=app.taxi?.choosing?'Choose a destination · select Ride here':HINT;
+    if (M.sel) pick(M.sel,false);
     needImage(); askHome();
     const m = me(); const c = m || { x: cam.target.x, z: cam.target.z };
     M.cx = c.x; M.cz = c.z; M.s = Math.max(M.s, 0.25);
@@ -366,7 +368,7 @@ function pick(t, center) {
   E.card.innerHTML = `<div class="wc-h"><span class="wc-i">${t.icon}</span><div><b>${esc(t.name)}</b><div class="dim">${esc(kind)}${t.sub ? ' · ' + esc(t.sub) : ''}${t.kind !== 'spot' ? ' · ' + esc(describe(t.x, t.z)) : ''}</div></div><button type="button" class="btn small icon wc-x" title="Close">✕</button></div>
     ${d !== null ? `<div class="wc-d">${fmtDist(d)} away · ${fmtTime(d / WALK)} on foot · ${fmtTime(d / DRIVE)} by car</div>` : ''}
     <div class="wc-b">${isWp ? '<button type="button" class="btn small wc-clear">✕ Remove waypoint</button>' : center ? '<button type="button" class="btn small primary wc-wp">📍 Set waypoint here</button>' : ''}
-    ${playing && auth.account ? '<button type="button" class="btn small wc-tr" title="Travel there now (once every 10 s)">🚀 Travel here</button>' : ''}
+    ${app.taxi?.choosing ? '<button type="button" class="btn small primary wc-ride">Ride here</button>' : playing && auth.account && !app.taxi?.state ? '<button type="button" class="btn small wc-tr" title="Travel there now (once every 10 s)">🚀 Travel here</button>' : ''}
     ${!playing ? '<button type="button" class="btn small wc-look">🔭 Look here</button>' : ''}
     ${auth.account && app.companions ? '<button type="button" class="btn small wc-cp" title="Send your agents here, or set a meet-up here">👥 Send my agents here</button>' : ''}</div>`;
   E.card.classList.remove('hidden');
@@ -374,6 +376,7 @@ function pick(t, center) {
   E.card.querySelector('.wc-x').onclick = () => { E.card.classList.add('hidden'); E.wrap.classList.remove('card-open'); M.sel = null; M.dirty = true; };
   E.card.querySelector('.wc-wp')?.addEventListener('click', () => { const d = t.door || t; setWaypoint(d.x, d.z, t.name); pick(t, false); });
   E.card.querySelector('.wc-clear')?.addEventListener('click', () => { clearWaypoint(); pick(t, false); });
+  E.card.querySelector('.wc-ride')?.addEventListener('click', () => app.taxi.go(t.door || t));
   E.card.querySelector('.wc-tr')?.addEventListener('click', () => { const d = t.door || t; app.net.send({ t: 'ptravel', x: d.x, z: d.z }); setOpen(false); });
   E.card.querySelector('.wc-look')?.addEventListener('click', () => { setOpen(false); app.stopFollow?.(); cam.flyTo(t.x, 0, t.z, 60); });
   E.card.querySelector('.wc-cp')?.addEventListener('click', () => { const d = t.door || t; setOpen(false); app.companions?.sendHere({ x: d.x, z: d.z, name: t.name }); });

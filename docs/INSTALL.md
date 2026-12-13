@@ -25,7 +25,7 @@ You need Docker Engine with Docker Compose v2, or Docker Desktop.
    cd my-virtual-world
    docker compose up -d
    ```
-   The first start downloads the ready-made image (`ghcr.io/eliautobot/my-virtual-world:3`, for 64-bit PCs and ARM
+   The first start downloads the ready-made image (`ghcr.io/eliautobot/my-virtual-world:4`, for 64-bit PCs and ARM
    machines such as Apple Silicon and Raspberry Pi) and opens the world with the starting map. `docker compose ps`
    shows the app as `healthy` once it is ready, usually within half a minute.
 2. Find the one-time **setup code**. The server prints it when it starts:
@@ -69,13 +69,17 @@ docker compose up -d
 
 The world, the accounts, the licence and the key stay in their Docker volumes: updating replaces only the program.
 
-To stay on one version, pin it in `.env` (for example `MVW_IMAGE=ghcr.io/eliautobot/my-virtual-world:3.0.0`).
+To stay on one version, pin it in `.env` (for example `MVW_IMAGE=ghcr.io/eliautobot/my-virtual-world:4.0.0`).
 
-#### From 2.x to 3.0
+#### From 3.x or 2.x to 4.0
 
-The same commands: `git pull` brings the compose.yaml that runs version 3, and `docker compose pull` downloads it. The
-world, the accounts, the licence and the key carry over; the first start adds two tables to the database (nothing is
-converted or removed). Without `git pull`, `docker compose pull` keeps you on the newest 2.x.
+Update your checkout as well as your image. Older Compose files keep their previous major image line
+until you update them. A custom `MVW_IMAGE` in `.env` overrides the Compose default: select the new
+image explicitly or remove that override to follow 4.x. Keep your existing data and key volumes.
+
+There are no new database migrations from 3.3.1 to 4.0.0. Upgrades from earlier versions also apply
+any intervening migrations. Check that the server is ready and the expected world is present before
+inviting players back. Reload existing browser tabs to pick up the matching client modules.
 
 #### Building the image yourself
 
@@ -88,7 +92,7 @@ image. To go back to the ready-made image, run `docker compose pull` and `docker
 Up to 2.5, `docker compose up -d` built the image on your machine. From 2.6 it downloads the ready-made one. Back up
 first, then run the five update commands above: `git pull` brings the new compose.yaml and `docker compose pull`
 downloads the image. Your data stays where it is. If you set `MVW_IMAGE` in `.env` before, remove that line (or set it
-to `ghcr.io/eliautobot/my-virtual-world:3`).
+to `ghcr.io/eliautobot/my-virtual-world:4`).
 
 ### Backups
 

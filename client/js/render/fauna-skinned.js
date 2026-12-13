@@ -12,8 +12,12 @@
 // Clips: rest (standing, grazing, looking up again), walk, trot, run; a bird's also fly, glide and swim (2026-11-12:
 // tools/animals/bird_animal.py). Forward +x, up +y, metres at size 1.
 import * as THREE from 'three';
-import { GU } from './scene.js';
+import { GU, uploadUsed } from './scene.js';
 import { ACTS as ACT_CLIPS } from '/shared/fauna-acts.js';
+import { animalLod, clipRows, outgoingWeight, pounceTiming } from './fauna-motion.js';
+import { alignPosture, expressionMask, expressionPivots, expressionShader, supportsExpression } from './fauna-expression.js';
+import { fitStride, groundRig, tuck } from './fauna-stride.js';
+import { trimSwimmer } from './fauna-trim.js';
 
 const CLIP_OF_MODE = { 0: 'rest', 1: 'walk', 2: 'run', 3: 'trot', 4: 'fly', 5: 'glide', 6: 'swim' };
 // (slots 7..: an animal's own acts — the fox's play, 2026-11-24, shared/fauna-acts.js; a species without one plays its
@@ -21,7 +25,6 @@ const CLIP_OF_MODE = { 0: 'rest', 1: 'walk', 2: 'run', 3: 'trot', 4: 'fly', 5: '
 export { ACT_CLIPS };
 const CLIP_NAMES = ['rest', 'walk', 'run', 'trot', 'fly', 'glide', 'swim', ...ACT_CLIPS];
 export const ACT_SLOT0 = 7;
-const NSLOT = CLIP_NAMES.length;
 
 // The folders' versions (server/asset-compress.js: /assets/fauna/version.json, /assets/fish/version.json): every file of a
 // model asked for at its folder's version, which the browser may keep a year (2026-11-14: each visit downloaded the
@@ -31,6 +34,38 @@ const versionOf = root => {
   if (!folderVer.has(root)) folderVer.set(root, fetch(`${root}version.json`, { cache: 'no-cache' }).then(r => (r.ok ? r.json() : {})).then(j => j.v || '').catch(() => ''));
   return folderVer.get(root);
 };
+// Keep neighbourhood skin fitting off the render thread, even when several herds stream in
+// together. Keep the original until success so worker restrictions never lose an animal.
+let fitter, idle, sequence = 0, unavailable = false;
+const jobs = new Map();
+function prepare(man, buf) {
+  if (!groundRig(man)) return buf;
+  if (unavailable || typeof Worker !== 'function') return fitStride(man, buf);
+  clearTimeout(idle);
+  if (!fitter) {
+    try { fitter = new Worker(new URL('./fauna-stride.worker.js', import.meta.url), { type: 'module' }); }
+    catch { unavailable = true; return fitStride(man, buf); }
+    fitter.onmessage = ({ data }) => {
+      jobs.get(data.id)?.(data); jobs.delete(data.id);
+      if (!jobs.size) idle = setTimeout(() => { fitter?.terminate(); fitter = null; }, 20000);
+    };
+    fitter.onerror = () => {
+      unavailable = true; fitter.terminate(); fitter = null;
+      for (const finish of jobs.values()) finish(null);
+      jobs.clear();
+    };
+  }
+  const id = ++sequence;
+  return new Promise(resolve => {
+    jobs.set(id, resolve);
+    fitter.postMessage({ id, man, buf });
+  }).then(result => {
+    if (!result) return fitStride(man, buf);
+    man.clips = result.clips;
+    return result.buf;
+  });
+}
+
 /** Load a skinned animal asset (its manifest URL); resolves to null when it can't be loaded (the caller keeps the built model). */
 export async function loadSkinned(url) {
   try {
@@ -38,7 +73,8 @@ export async function loadSkinned(url) {
     const v = root ? await versionOf(root) : '', q = n => (v ? `${n}?v=${v}` : n);
     const man = await (await fetch(q(url))).json();
     if (man.v !== 1 || !Array.isArray(man.lods) || !man.anim || !man.clips?.rest) throw new Error('not a skinned animal manifest');
-    const buf = await (await fetch(q(base + url.split('/').pop().replace(/\.json$/, '.bin')))).arrayBuffer();
+    const raw = await (await fetch(q(base + url.split('/').pop().replace(/\.json$/, '.bin')))).arrayBuffer();
+    const buf = root === '/assets/fauna/' ? await prepare(man, raw) : raw;
     const at = (off, T, n) => new T(buf, off, n);
     const lods = man.lods.map(L => {
       const g = new THREE.BufferGeometry();
@@ -66,54 +102,63 @@ export async function loadSkinned(url) {
 }
 
 const VERT = /* glsl */`
+invariant gl_Position;
 attribute vec4 aSkin, aWeight, aAnim, aPrev;
-attribute vec3 aBody, aHair, aLegs;
-uniform sampler2D uBones;
-uniform float uTime;
-uniform vec4 uClips[${NSLOT}];   // per clip: first row, frames, fps, 0 (rest, walk, run, trot, fly, glide, swim, then the acts)
+uniform highp sampler2D uBones;
 varying vec3 vBody, vHair, vLegs;
-mat4 boneAt(int b, int row) {
-  vec4 r0 = texelFetch(uBones, ivec2(b * 3, row), 0), r1 = texelFetch(uBones, ivec2(b * 3 + 1, row), 0), r2 = texelFetch(uBones, ivec2(b * 3 + 2, row), 0);
-  return mat4(r0.x, r1.x, r2.x, 0.0, r0.y, r1.y, r2.y, 0.0, r0.z, r1.z, r2.z, 0.0, r0.w, r1.w, r2.w, 1.0);
+// The animation texture stores *rows*. Blend them directly rather than building, transposing
+// and multiplying full 4x4 matrices in both the tiling and shading versions of the vertex shader.
+vec4 skinRow(ivec4 columns, int frame) {
+  return texelFetch(uBones, ivec2(columns.x, frame), 0) * aWeight.x
+       + texelFetch(uBones, ivec2(columns.y, frame), 0) * aWeight.y
+       + texelFetch(uBones, ivec2(columns.z, frame), 0) * aWeight.z
+       + texelFetch(uBones, ivec2(columns.w, frame), 0) * aWeight.w;
 }
-mat4 skinAt(int row) {
-  return boneAt(int(aSkin.x), row) * aWeight.x + boneAt(int(aSkin.y), row) * aWeight.y + boneAt(int(aSkin.z), row) * aWeight.z + boneAt(int(aSkin.w), row) * aWeight.w;
+vec4 clipRow(ivec4 columns, vec3 rows) {
+  return mix(skinRow(columns, int(rows.x)), skinRow(columns, int(rows.y)), rows.z);
 }
-mat4 clipSkin(float mode, float rate, float off) {
-  vec4 C = uClips[clamp(int(mode + 0.5), 0, ${NSLOT - 1})];
-  float f = fract(uTime * rate + off) * C.y, f0 = floor(f);
-  int a = int(C.x + f0), b = int(C.x + mod(f0 + 1.0, C.y));
-  return skinAt(a) * (1.0 - (f - f0)) + skinAt(b) * (f - f0);
-}
-// aAnim: (cycle offset, rate, clip, -); aPrev: the clip it is leaving (offset, rate, clip, when it switched): the two
-// are cross-faded over a moment instead of snapping from one to the other
-mat4 skinMatrix() {
-  mat4 M = clipSkin(aAnim.z, aAnim.y, aAnim.x);
-  float w = (uTime - aPrev.w) / 0.45;
-  if (w < 1.0 && w >= 0.0) M = clipSkin(aPrev.z, aPrev.y, aPrev.x) * (1.0 - smoothstep(0.0, 1.0, w)) + M * smoothstep(0.0, 1.0, w);
-  return M;
+vec4 poseRow(ivec4 columns) {
+  vec4 row = clipRow(columns, aAnim.xyz);
+  // Uniform within each animal. Don't fetch the outgoing pose after the fade.
+  if (aAnim.w > 0.0) row = mix(row, clipRow(columns, aPrev.xyz), aAnim.w);
+  return row;
 }`;
 
-/** The material: the painted texture, recoloured per animal by the mask, posed by the bone texture. Every modelled
- *  species shares one shader program (2026-11-14: one each made 125 programs to compile at start-up and a program
- *  switch per species every frame): what differs between them — the bones, the clips, the mask, the painting's
- *  reference brightness — is in uniforms, so the generated source is the same for all. */
-function material(A) {
+/** The material: the painted texture, recoloured per animal by the mask, posed by the bone texture. Shader programs
+ *  are shared by gesture support and palette size, not compiled per species.
+ *  Bones, hinges, masks and painting brightness are uniforms, not generated GLSL. */
+function material(A, expressive, coats) {
   // (a fish's scales shine a little: the manifest's roughness, 2026-11-13)
   const m = new THREE.MeshStandardMaterial({ map: A.color, roughness: A.man.roughness ?? 0.85, metalness: A.man.metalness ?? 0 });
   // (a see-through animal, as a jellyfish: its manifest's opacity)
   if (A.man.opacity) { m.transparent = true; m.opacity = A.man.opacity; m.depthWrite = false; m.side = THREE.DoubleSide; }
-  const clips = CLIP_NAMES.map(k => {
-    const c = A.man.clips[k] || A.man.clips.rest;
-    return new THREE.Vector4(c.start, c.frames, c.fps, 0);
-  });
   const ref = A.man.refLumLinear || A.man.refLum, uRef = new THREE.Vector3(ref.body, ref.hair, ref.points);
+  const pivots = expressive && expressionPivots(A.man, A.lods[0]);
+  // The old expressive draw required all 16 attribute locations. Keep coat colours in a
+  // shared palette and carry the index in the spare component of the outgoing pose.
+  const palette = coats.flatMap(c => [c.body, c.hair, c.legs]);
+  const vertex = `
+    ivec4 columns = ivec4(aSkin) * 3;
+    vec4 rx = poseRow(columns), ry = poseRow(columns + 1), rz = poseRow(columns + 2);
+    vec3 localP = position, localN = normal;
+    ${expressive ? 'poseLocal(localP, localN, -ry.x);' : ''}
+    vec3 mvwN = vec3(dot(rx.xyz, localN), dot(ry.xyz, localN), dot(rz.xyz, localN));
+    vec3 objectNormal = normalize(mix(normal, mvwN, step(1e-12, dot(mvwN, mvwN))));
+  `;
+  const point = `
+    vec4 localPoint = vec4(localP, 1.0);
+    vec3 transformed = vec3(dot(rx, localPoint), dot(ry, localPoint), dot(rz, localPoint));
+    int coat = int(aPrev.w) * 3;
+    vBody = uCoats[coat]; vHair = uCoats[coat + 1]; vLegs = uCoats[coat + 2];
+  `;
   m.onBeforeCompile = sh => {
-    sh.uniforms.uBones = { value: A.bones }; sh.uniforms.uTime = GU.uTime; sh.uniforms.uClips = { value: clips };
+    sh.uniforms.uBones = { value: A.bones };
+    if (expressive) sh.uniforms.uHinges = { value: pivots };
     sh.uniforms.uMask = { value: A.mask }; sh.uniforms.uRef = { value: uRef };
-    sh.vertexShader = VERT + '\n' + sh.vertexShader
-      .replace('#include <beginnormal_vertex>', 'mat4 mvwSkin = skinMatrix();\nvec3 objectNormal = normalize(mat3(mvwSkin) * normal);')
-      .replace('#include <begin_vertex>', 'vec3 transformed = (mvwSkin * vec4(position, 1.0)).xyz;\nvBody = aBody; vHair = aHair; vLegs = aLegs;');
+    sh.uniforms.uCoats = { value: palette };
+    sh.vertexShader = VERT + `\nuniform vec3 uCoats[${palette.length}];\n` + (expressive ? expressionShader : '') + '\n' + sh.vertexShader
+      .replace('#include <beginnormal_vertex>', vertex)
+      .replace('#include <begin_vertex>', point);
     sh.fragmentShader = `uniform sampler2D uMask;\nuniform vec3 uRef;\nvarying vec3 vBody, vHair, vLegs;\n` + sh.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
       {
         // the coat: each painted region gives way to its colour, keeping the painting's light and dark
@@ -124,7 +169,7 @@ function material(A) {
         diffuseColor.rgb = min(c, vec3(1.0));
       }`);
   };
-  m.customProgramCacheKey = () => 'fauna-skinned-2';   // (the same source for every species: see above)
+  m.customProgramCacheKey = () => `fauna-skinned-4-${expressive}-${palette.length}`;
   return m;
 }
 
@@ -133,10 +178,23 @@ function material(A) {
  * with end(). coats: [{ body, hair, legs }] as THREE.Colors (working colour space).
  */
 export function skinnedPack(A, cap, scene, name, coats) {
-  const mat = material(A);
+  if (!A.conditioned) {
+    if (A.man.model === 'duck' || A.man.model === 'swan') {
+      tuck(A.man, A.bones.image.data, [A.man.clips.swim, A.man.clips.rest]);
+      A.bones.needsUpdate = true;
+    }
+    if (alignPosture(A.man, A.bones.image.data)) A.bones.needsUpdate = true;
+    if (trimSwimmer(A.man, A.bones.image.data, A.lods)) A.bones.needsUpdate = true;
+    A.conditioned = true;
+  }
+  const expressive = supportsExpression(A.man), mat = material(A, expressive, coats);
   const meshes = A.lods.map((g0, k) => {
     const g = g0.clone();
-    const inst = { aAnim: 4, aPrev: 4, aBody: 3, aHair: 3, aLegs: 3 };
+    const inst = { aAnim: 4, aPrev: 4 };
+    if (expressive) {
+      g.setAttribute('aParts', new THREE.BufferAttribute(expressionMask(A.man, g), 4, true));
+      inst.aGesture = 4;
+    }
     for (const [n, s] of Object.entries(inst)) g.setAttribute(n, new THREE.InstancedBufferAttribute(new Float32Array(cap * s), s));
     const mesh = new THREE.InstancedMesh(g, mat, cap);
     mesh.count = 0; mesh.frustumCulled = false; mesh.castShadow = false; mesh.userData.smallCaster = true;
@@ -147,26 +205,37 @@ export function skinnedPack(A, cap, scene, name, coats) {
   });
   const n = meshes.map(() => 0), dist = A.man.lodDist || [35, 90];
   // the coat each slot holds (a slot's colours go to the GPU only when its coat changes: an animal usually keeps its slot)
-  const coatAt = meshes.map(() => new Int32Array(cap).fill(-1)), coatDirty = meshes.map(() => false);
+  const prevDirty = meshes.map(() => false);
   const rest = A.man.clips.rest, restRate = rest.fps / rest.frames;
+  const clips = CLIP_NAMES.map(k => k === 'pounce' && A.man.clips[k] ? pounceTiming(A.man, A.bones.image.data) : A.man.clips[k] || rest);
   return {
-    meshes, cap, coats,
-    begin() { n.fill(0); },
+    meshes, cap, coats, restRate,
+    begin() { n.fill(0); prevDirty.fill(false); },
     get count() { return n.reduce((a, b) => a + b, 0); },
     /** One animal: its matrix, coat index, cycle offset (cycles; or radians/2π if from a phase), rate (cycles/s; for
      *  walking and running), mode (0 rest, 1 walk, 2 run, 3 trot, 4 fly, 5 glide, 6 swim), distance, and optionally the clip it is leaving
-     *  ([offset, rate, mode, uTime it switched] — see motion()). */
-    put(m4, coat, phase, rate, mode, d, prev = null, cycles = false) {
-      const k = d < dist[0] ? 0 : d < dist[1] ? 1 : 2, mesh = meshes[k], i = n[k];
+     *  ([offset, rate, mode, uTime it switched] — see motion()). One-shot acts use an unwrapped cycle offset.
+     *  gesture: fine pose on top of the gait, st: per-animal motion state used for LOD hysteresis. */
+    put(m4, coat, phase, rate, mode, d, prev = null, cycles = false, gesture = null, st = null) {
+      const k = animalLod(d, dist, st), mesh = meshes[k], i = n[k];
       if (i >= cap) return false;
       mesh.setMatrixAt(i, m4);
       const ci = coat % coats.length, g = mesh.geometry.attributes;
-      if (coatAt[k][i] !== ci) {
-        const c = coats[ci]; coatAt[k][i] = ci; coatDirty[k] = true;
-        g.aBody.setXYZ(i, c.body.r, c.body.g, c.body.b); g.aHair.setXYZ(i, c.hair.r, c.hair.g, c.hair.b); g.aLegs.setXYZ(i, c.legs.r, c.legs.g, c.legs.b);
+      if (g.aPrev.getW(i) !== ci) {
+        g.aPrev.setW(i, ci);
+        prevDirty[k] = true;
       }
-      g.aAnim.setXYZW(i, cycles ? phase : phase / 6.2832, mode ? rate : restRate, mode, 0);
-      if (prev) g.aPrev.setXYZW(i, prev[0], prev[2] ? prev[1] : restRate, prev[2], prev[3]); else g.aPrev.setXYZW(i, 0, 0, 0, -1e6);
+      const now = GU.uTime.value, w = outgoingWeight(prev, now);
+      clipRows(g.aAnim.array, i * 4, clips[mode] || rest, now * (mode ? rate : restRate) + (cycles ? phase : phase / (2 * Math.PI)));
+      g.aAnim.array[i * 4 + 3] = w;
+      if (w > 0) {
+        clipRows(g.aPrev.array, i * 4, clips[prev[2]] || rest, now * (prev[2] ? prev[1] : restRate) + prev[0]);
+        prevDirty[k] = true;
+      }
+      if (g.aGesture) {
+        if (gesture) g.aGesture.setXYZW(i, gesture[0], gesture[1], gesture[2], gesture[3]);
+        else g.aGesture.setXYZW(i, 0, 0, 0, 0); // this draw slot may have belonged to a different individual
+      }
       n[k] = i + 1;
       return true;
     },
@@ -178,9 +247,12 @@ export function skinnedPack(A, cap, scene, name, coats) {
         // went from 23.5 to 26-27 travelling over the island when they were left out)
         mesh.visible = n[k] > 0;
         if (n[k]) {
-          mesh.instanceMatrix.needsUpdate = true;
-          for (const a of ['aAnim', 'aPrev']) mesh.geometry.attributes[a].needsUpdate = true;
-          if (coatDirty[k]) { for (const a of ['aBody', 'aHair', 'aLegs']) mesh.geometry.attributes[a].needsUpdate = true; coatDirty[k] = false; }
+          // Upload the animals in this draw, not the whole capacity of every populated LOD.
+          const g = mesh.geometry.attributes;
+          uploadUsed(mesh.instanceMatrix, n[k]);
+          uploadUsed(g.aAnim, n[k]);
+          if (prevDirty[k]) uploadUsed(g.aPrev, n[k]);
+          if (expressive) uploadUsed(g.aGesture, n[k]);
         }
       });
     },

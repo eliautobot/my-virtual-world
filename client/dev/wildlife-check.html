@@ -1,0 +1,112 @@
+<!-- My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE). -->
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wildlife · Motion check</title>
+<style>
+  * { box-sizing:border-box }
+  body { margin:0; background:#172226; color:#f1f7f3; font:15px system-ui,sans-serif }
+  canvas { position:fixed; inset:0; width:100%; height:100%; touch-action:none }
+  header, footer { position:fixed; left:50%; transform:translateX(-50%); width:min(95%,480px); padding:12px;
+    background:#101c21ee; border:1px solid #fff2; border-radius:18px; box-shadow:0 3px 15px #0002 }
+  header { top:max(12px,env(safe-area-inset-top)) }
+  footer { bottom:max(12px,env(safe-area-inset-bottom)); display:grid; grid-template-columns:1fr 1fr; gap:8px }
+  div { display:flex; gap:8px; align-items:center }
+  strong { flex:1; font-weight:600; letter-spacing:.04em }
+  button, select { background:#2b4046; color:inherit; font:inherit; padding:8px; border:1px solid #ffffff30; border-radius:10px; min-height:44px }
+  button { cursor:pointer }
+  #pause { background:#b9f3d5; color:#0b3631; font-weight:600 }
+  #info { display:block; color:#b5cbd0; margin-top:8px; font-size:13px }
+  select { max-width:60% }
+</style>
+<script type="importmap">
+{ "imports": { "three": "/vendor/three/build/three.module.js", "three/addons/": "/vendor/three/examples/jsm/" } }
+</script></head>
+<body>
+<canvas aria-label="Animal in motion"></canvas>
+<header><div><strong>Wildlife check</strong><select aria-label="Animal" id="animal" disabled></select></div>
+<span id="info" role="status">Loading the model…</span></header>
+<footer>
+<button id="pause">Pause</button><button id="reset">Reset view</button>
+<button id="gesture" aria-pressed="true">Gestures: on</button><button id="effects" aria-pressed="true">Effects: on</button>
+</footer>
+<script type="module">
+import * as T from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { Stage } from '/js/render/scene.js';
+import { loadSkinned, skinnedPack, coatsOf, motion } from '/js/render/fauna-skinned.js';
+import { animalGesture, supportsExpression } from '/js/render/fauna-expression.js';
+
+const el = id => document.getElementById(id);
+const models = ['white-tiger', 'tiger', 'wolf', 'deer', 'cow', 'horse', 'duck', 'swan', 'chicken', 'flamingo'];
+const pick = el('animal'), info = el('info');
+const stage = new Stage(document.querySelector('canvas'), 'medium');
+const { scene, camera, renderer } = stage;
+stage.setResScale(.7);
+const orbit = new OrbitControls(camera, renderer.domElement);
+orbit.enablePan = false; orbit.minDistance = .8; orbit.maxDistance = 9; orbit.maxPolarAngle = Math.PI * .495;
+const ground = new T.Mesh(new T.PlaneGeometry(100, 100).rotateX(-Math.PI/2), new T.MeshStandardMaterial({color:0xb5bda2}));
+scene.add(ground);
+let a, pack, state, time, sp, paused = false, last = 0;
+const matrix = new T.Matrix4();
+function reset() {
+  orbit.target.set(.27, .76, 0);
+  camera.position.set(-1.38, 2.04, 1.66);
+  orbit.update();
+}
+reset();
+el('reset').onclick = reset;
+el('pause').onclick = e => { paused = !paused; e.target.textContent = paused ? 'Play' : 'Pause'; };
+const enabled = key => el(key).getAttribute('aria-pressed') === 'true';
+for (const key of ['gesture', 'effects']) {
+  el(key).onclick = e => {
+    const on = !enabled(key);
+    e.target.setAttribute('aria-pressed', String(on));
+    e.target.textContent = (key === 'gesture' ? 'Gestures' : 'Effects') + (on ? ': on' : ': off');
+  };
+}
+async function choose() {
+  pick.disabled = true; info.textContent = 'Loading the model…';
+  try {
+    const res = await fetch('/shared/world-config/species/' + pick.value + '.json');
+    const next = await res.json(), asset = await loadSkinned(next.asset);
+    if (!asset || !supportsExpression(asset.man)) throw Error('model unavailable');
+    if (pack) {
+      for (const m of pack.meshes) { scene.remove(m); m.geometry.dispose(); m.dispose(); }
+      pack.meshes[0].material.dispose();
+      a.bones.dispose(); a.color.dispose(); a.mask.dispose();
+    }
+    sp = next; a = asset;
+    pack = skinnedPack(a, 1, scene, 'check', coatsOf(sp, a));
+    const l = a.man.lods[0], scale = 1.2 / Math.max(.15, a.man.height, (l.max[0] - l.min[0]) * .42);
+    matrix.makeScale(scale, scale, scale).setPosition(0, -l.min[1] * scale, 0);
+    reset(); state = {}; time = 0;
+    info.textContent = 'Drag to rotate · Pinch or scroll to zoom';
+  } catch { info.textContent = 'Could not load this animal. Try another.'; }
+  finally { pick.disabled = false; }
+}
+for (const name of models) pick.add(new Option(name.replaceAll('-', ' ').replace(/^./, c => c.toUpperCase()), name));
+pick.onchange = choose;
+await choose();
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt = Math.min(.08, (now - last) / 1000); last = now;
+  if (!pack) return;
+  if (!paused) time += dt;
+  const t = 8 + time, i = Math.floor(time / 2.5) % 4;
+  const swimming = sp.behaviour === 'swim';
+  const action = (swimming ? ['swim', 'feed', 'groom', 'alert'] : ['alert', 'walk', 'groom', 'flee'])[i];
+  const mode = swimming ? 6 : i === 1 ? 1 : i === 3 ? (a.man.clips.run ? 2 : 1) : 0;
+  const c = a.man.clips[['rest', 'walk', 'run', '', '', '', 'swim'][mode]];
+  stage.update(9.017, orbit.target, 3, t);
+  motion(state, mode, c.fps / c.frames, t, .371);
+  const g = animalGesture(state, sp.id, action, mode, t, .371, 3);
+  pack.begin();
+  pack.put(matrix, 0, state.off, state.rate, mode, 3, state.prev, true, enabled('gesture') ? g : null, state);
+  pack.end();
+  if (enabled('effects')) stage.render();
+  else { stage.sky.position.copy(camera.position); renderer.render(scene, camera); }
+}
+requestAnimationFrame(frame);
+</script></body></html>

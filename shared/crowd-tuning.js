@@ -87,7 +87,12 @@ export const FACE = {
   blinkEvery: [4.8, 0, 12],                              // a blink every … seconds (0: never)
 };
 /** The clips the mouth talks in, and those that smile (render/charClips.js TRIPO_CLIPS names). */
-export const TALK_CLIPS = ['agree', 'sit_talk', 'call_stand', 'make_a_call_01', 'greet_02', 'greet_male', 'laugh_01', 'act_sing', 'cheer'];
+// Internal tracks only: the wire still carries talk / sit_talk.
+export const STANDING_SPEECH = ['speak_open', 'speak_explain', 'speak_nod'];
+export const SEATED_SPEECH = ['seated_open', 'seated_explain', 'seated_nod'];
+export const SPEECH = [...STANDING_SPEECH, ...SEATED_SPEECH];
+export const SPEECH_SECONDS = 4.6;
+export const TALK_CLIPS = [...SPEECH, 'agree', 'sit_talk', 'call_stand', 'make_a_call_01', 'greet_02', 'greet_male', 'laugh_01', 'act_sing', 'cheer'];
 export const SMILE_CLIPS = ['laugh_01', 'cheer', 'clap', 'clap_02', 'greet_02', 'greet_male', 'wave_goodbye_01', 'wave_stand', 'wave_sit', 'agree', 'sit_talk', 'dance_01', 'dance_02', 'dance_03', 'dance_04', 'dance_05', 'dance_06', 'act_sing', 'act_dj', 'play_arcade'];
 
 const num = (v, lo, hi, d = 0) => { const x = Number(v); return Number.isFinite(x) ? Math.min(hi, Math.max(lo, x)) : d; };
@@ -194,6 +199,7 @@ export function groupAngles(g, v) {
 // half floats (the animation's texels)
 const F32 = new Float32Array(1), U32 = new Uint32Array(F32.buffer);
 let HALF = null;
+export function halfValues() { return HALF ??= fromHalfTable(); }
 function fromHalfTable() {
   const t = new Float32Array(65536);
   for (let h = 0; h < 65536; h++) {
@@ -219,9 +225,8 @@ export function toHalf(x) {
  * hips' own motion taken off — the body's sway, breathing and looks about kept, the feet where they stand.
  */
 export const PLANT_CLIPS = ['idle', 'hold_idle', 'hold_phone', 'hold_drink'];
-/** Each body's idles, each resident one of them (render/characters.js idleFor; the same product owner's picks, 2026-11-20):
- *  a woman the planted idle, the relaxed wait or hands on hips; a man the relaxed wait or hands on hips. */
-export const IDLES = { f: ['idle', 'wait_02', 'wait'], m: ['wait_02', 'wait'] };
+// Keep 'wait' (hands akimbo) for explicit previews only, never an automatic rest pose.
+export const IDLES = { f: ['idle', 'wait_02', 'idle_male'], m: ['wait_02', 'idle'] };
 /**
  * Clips made for another body's proportions, set right for the builder's (2026-11-20, the product owner: hands on hips
  * "way too exaggerating … the mid section of the body … way too flexed, also their hand is floating where the hip will
@@ -231,8 +236,8 @@ export const IDLES = { f: ['idle', 'wait_02', 'wait'], m: ['wait_02', 'wait'] };
  */
 export const CLIP_FIX = { f: {}, m: {} };   // (2026-11-20: a fitted fix for wait looked worse — the owner sets it in the Crowd Studio's skeleton)
 /** The owner's per-clip turns (a body's: { [clip]: { [group]: [3] } }) with CLIP_FIX's added under them. */
-export function withClipFix(sex, clips) {
-  const fix = CLIP_FIX[sex] || {}, out = {};
+export function withClipFix(sex, clips, base = CLIP_FIX[sex]) {
+  const fix = base || {}, out = {};
   for (const name of new Set([...Object.keys(fix), ...Object.keys(clips || {})])) {
     const a = fix[name] || {}, b = clips?.[name] || {}, g = {};
     for (const id of new Set([...Object.keys(a), ...Object.keys(b)])) {
@@ -299,10 +304,11 @@ export function applyRig(anim, rig, byClip = null) {
   const kids = short.map(() => []); parent.forEach((p, j) => { if (p >= 0) kids[p].push(j); });
   const under = j => { const out = [j]; for (let k = 0; k < out.length; k++) out.push(...kids[out[k]]); return out; };
   const pivots = new Map(), pointOf = j => {
+    if (anim.bindPoints?.[j]) return anim.bindPoints[j];
     if (!pivots.has(j)) { const p = pivot(data, frames, bones, j, parent[j]); pivots.set(j, p.every(Number.isFinite) && Math.hypot(...p) <= 4 ? p : null); }
     return pivots.get(j);   // (a joint whose point the frames cannot tell — it never turns against its parent — stays)
   };
-  // (the hips have no parent to meet: their point, the middle of the two hip joints)
+  // Only legacy animations without bind joints need the midpoint approximation.
   const hipPoint = j => { const l = short.indexOf('LeftUpLeg'), r = short.indexOf('RightUpLeg'), a = l >= 0 ? pointOf(l) : null, b = r >= 0 ? pointOf(r) : null; return a && b ? [0, 1, 2].map(i => (a[i] + b[i]) / 2) : null; };
   const turnsOf = groups => {
     const out = [];
@@ -313,7 +319,7 @@ export function applyRig(anim, rig, byClip = null) {
     // single bones (the studio's skeleton): each about its own joint, in the bind pose's axes, carrying what hangs from it
     for (const [name, v] of Object.entries(groups?.bones || {})) {
       const j = short.indexOf(name); if (j < 0 || !Array.isArray(v) || !v.some(x => x)) continue;
-      const p = parent[j] < 0 ? hipPoint(j) : pointOf(j);
+      const p = parent[j] < 0 && !anim.bindPoints?.[j] ? hipPoint(j) : pointOf(j);
       if (p) out.push({ j, R: rot(v), p, under: under(j) });
     }
     return out.sort((a, b) => a.j - b.j);   // (the bones come parents first)

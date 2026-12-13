@@ -4,6 +4,11 @@
 // Vertex attribute aC = (linear rgb, flags) where flags = tint(1) + emit*2 (emit 1 screen, 2 night lamp, 3 neon, 4 disco,
 // 5 chase: marquee bulbs running, 6 cycle: slowly through the colours).
 import * as THREE from 'three';
+import { nativeBuilder } from './furniture-finish.js';
+import { addWorkplace, receptionUse } from './furniture-workplace.js';
+import { addHome } from './furniture-home.js';
+import { addRetail } from './furniture-retail.js';
+import { addCommons, arcadeControls } from './furniture-commons.js';
 import { AD_ASSETS, INDOOR_SIGNS, stylesOf, parseSignGeoKey } from '/shared/signs.js';
 import { addArcadeFurniture } from './furniture-arcade.js';
 import { addDebateFurniture } from './furniture-debate.js';
@@ -42,6 +47,17 @@ export class FB {
     return this;
   }
   endPart() { if (this.main) { this.o = this.main.o; this.g = this.main.g; this.main = null; } return this; }
+  // A mechanical part is baked into the regular instanced mesh at rest. During an
+  // interaction record only its contiguous vertex ranges (including both sides of glass).
+  // Pivots are item-local, after any nested push/pop. No extra draw per moving part.
+  motion(name, pivot, draw, move, use) {
+    if (!this.ranges) return draw();
+    const solid = this.o.P.length, glass = this.g.P.length;
+    draw();
+    if (solid !== this.o.P.length) this.ranges.push({ name, pivot, move, use, start: solid, end: this.o.P.length, glass: false });
+    if (glass !== this.g.P.length) this.ranges.push({ name, pivot, move, use, start: glass, end: this.g.P.length, glass: true });
+  }
+  using(use) { return this.useSlots?.find(s => s.use === use); }
   buf() { return this.gl ? this.g : this.o; }
   vert(x, y, z, nx, ny, nz, shade = 1) {
     const b = this.buf();
@@ -190,7 +206,7 @@ function officeChair(f, x, z, yaw, seat = '#30343b') {
   for (let k = 0; k < 5; k++) { const a = k * TAU / 5 + 0.3; f.rod([0, 0.07, 0], [Math.sin(a) * 0.28, 0.045, Math.cos(a) * 0.28], 0.018, 5); f.sph(Math.sin(a) * 0.28, 0.025, Math.cos(a) * 0.28, 0.025, 0.025, 0.025, 6, 3); }
   f.col(C.chrome); f.cyl(0, 0, 0.028, 0.07, 0.4, 8);
   f.col(seat); f.box(-0.24, 0.4, -0.23, 0.24, 0.47, 0.22);
-  f.box(-0.22, 0.52, -0.3, 0.22, 0.98, -0.245);
+  f.box(-0.22, 0.52, -0.295, 0.22, 0.98, -0.245);
   f.col(C.dark); f.rod([0, 0.42, -0.2], [0, 0.58, -0.275], 0.02, 5);
   for (const s of [-1, 1]) { f.box(0.23 * s - 0.03, 0.6, -0.16, 0.23 * s + 0.03, 0.625, 0.1); f.rod([0.23 * s, 0.45, -0.06], [0.23 * s, 0.6, -0.06], 0.012, 4); }
   f.pop(); f.pop();
@@ -234,7 +250,11 @@ function bigMonitor(f, x, z, yaw = 0) {
   f.col('#8d96a3', 0, 1); f.box(-0.012, y0 - 0.013, 0.008, 0.012, y0 - 0.009, 0.0105);   // its light
   f.pop();
 }
-function mug(f, x, y, z, col = C.white) { f.col(col); f.cyl(x, z, 0.04, y, y + 0.1, 10); f.col('#3e2718'); f.cyl(x, z, 0.034, y + 0.085, y + 0.092, 10); }
+function mug(f, x, y, z, col = C.white) {
+  // Rolled rim and dark drink in the opening, not inside a solid cap.
+  f.col(col).lathe(x,z,[[.03,y],[.04,y+.092],[.04,y+.1],[.035,y+.1],[.035,y+.084]],10);
+  f.col('#3e2718').lathe(x,z,[[.035,y+.088],[0,y+.088]],10);
+}
 function potPlant(f, x, z, s = 1, potCol = C.pot) {
   f.col(potCol); f.lathe(x, z, [[0, 0.0], [0.16 * s, 0.0], [0.2 * s, 0.34 * s], [0.21 * s, 0.36 * s], [0.18 * s, 0.36 * s], [0, 0.33 * s]], 12);
   f.col(C.soil); f.cyl(x, z, 0.18 * s, 0.3 * s, 0.33 * s, 10);
@@ -285,7 +305,6 @@ D.desk = f => {
   bigMonitor(f, 0, -0.16);
   mug(f, -0.55, 0.755, 0.12);
   f.col('#b5432f'); f.box(0.42, 0.755, -0.02, 0.63, 0.773, 0.27); f.col(C.paper); f.box(0.427, 0.773, -0.013, 0.623, 0.775, 0.263);   // a notebook
-  potPlant(f, 0.56, -0.26, 0.3);
   officeChair(f, 0, 0.58, P);
 };
 D.desk_l = f => {
@@ -297,7 +316,6 @@ D.desk_l = f => {
   f.col(C.paper); f.box(0.5, 0.755, 0.4, 0.8, 0.765, 0.7); f.col('#3a6ea5'); f.box(0.52, 0.765, 0.45, 0.78, 0.775, 0.65);   // papers, a folder
   f.col(C.dark); f.cyl(0.72, -0.28, 0.07, 0.755, 0.77, 10); f.rod([0.72, 0.77, -0.28], [0.62, 1.12, -0.2], 0.012);   // a desk lamp
   f.col(C.lamp, 0, 2); f.lathe(0.6, -0.15, [[0.04, 1.15], [0.1, 1.07], [0.1, 1.06], [0.03, 1.14]], 10);
-  potPlant(f, -0.72, -0.25, 0.45, '#e8e4dc');
   officeChair(f, 0, 0.6, P, '#26313f');
 };
 D.desk_exec = f => {
@@ -311,7 +329,7 @@ D.desk_exec = f => {
   f.push(0, 0, 0.66, P); f.push(0, 0, -0.04);
   f.col(C.dark); for (let k = 0; k < 5; k++) { const a = k * TAU / 5 + 0.3; f.rod([0, 0.07, 0], [Math.sin(a) * 0.3, 0.045, Math.cos(a) * 0.3], 0.02, 5); }
   f.col(C.chrome); f.cyl(0, 0, 0.03, 0.07, 0.4, 8);
-  f.col('#3b2418'); f.box(-0.27, 0.4, -0.25, 0.27, 0.48, 0.24); f.box(-0.25, 0.5, -0.33, 0.25, 1.18, -0.25);
+  f.col('#3b2418'); f.box(-0.27, 0.4, -0.25, 0.27, 0.48, 0.24); f.box(-0.25, 0.5, -0.296, 0.25, 1.18, -0.25);
   for (const s of [-1, 1]) f.box(0.27 * s - 0.04, 0.48, -0.25, 0.27 * s + 0.04, 0.66, 0.14);
   f.pop(); f.pop();
 };
@@ -331,7 +349,6 @@ D.cubicle = f => {
   f.col('#1f2329'); f.box(0.24, 0.759, 0.1, 0.3, 0.781, 0.19);
   bigMonitor(f, 0, -0.16);
   mug(f, -0.6, 0.755, 0.15);
-  potPlant(f, 0.6, -0.25, 0.3);
   officeChair(f, 0, 0.58, P);
 };
 D.standing_desk = f => {
@@ -417,8 +434,10 @@ D.armchair = f => {
 };
 D.beanbag = f => {
   f.tint();
-  f.sph(0, 0.2, 0.02, 0.44, 0.22, 0.42, 14, 8, { cut: -0.6, disp: (x, y, z) => (y > 0.2 && z > -0.2 ? -0.25 * (y - 0.2) : 0) });
-  f.sph(0, 0.38, -0.24, 0.36, 0.26, 0.2, 12, 7);
+  f.motion('softSeat', [0, 0.085, 0], () => {
+    f.sph(0, 0.2, 0.02, 0.44, 0.22, 0.42, 14, 8, { cut: -0.6, disp: (x, y, z) => (y > 0.2 && z > -0.2 ? -0.25 * (y - 0.2) : 0) });
+    f.sph(0, 0.38, -0.24, 0.36, 0.26, 0.2, 12, 7);
+  }, (m, { w }) => m.makeScale(1 + w * 0.022, 1 - w * 0.065, 1 + w * 0.011));
 };
 D.coffee_table = f => {
   f.col(C.woodL); f.box(-0.6, 0.38, -0.33, 0.6, 0.42, 0.33);
@@ -520,8 +539,7 @@ D.arcade = f => {
   // the controls on the panel's slope: a stick with a red ball, three big buttons, two small start buttons
   const slope = Math.atan2(0.07, 0.25), on = t => [0.40 - 0.25 * t, 0.98 + 0.07 * t];
   const at = (x, t, fn) => { const [z, y] = on(t); f.push(x, y, z); f.m.multiply(new THREE.Matrix4().makeRotationX(slope)); fn(); f.pop(); };
-  at(-0.17, 0.45, () => { f.col('#0e0f12'); f.cyl(0, 0, 0.035, 0, 0.006, 12); f.col(C.chrome); f.cyl(0, 0, 0.007, 0, 0.075, 6); f.col('#e11d48'); f.sph(0, 0.09, 0, 0.026, 0.026, 0.026, 10, 6); });
-  [['#ef476f', 0.03], ['#06d6a0', 0.12], ['#ffd166', 0.21]].forEach(([col, x]) => at(x, 0.5, () => { f.col('#0e0f12'); f.cyl(0, 0, 0.03, 0, 0.004, 12); f.col(col, 0, 1); f.cyl(0, 0, 0.022, 0.004, 0.018, 12); }));
+  arcadeControls(f, at);
   for (const x of [-0.04, 0.04]) at(x, 0.86, () => { f.col('#e2e8f0', 0, 1); f.cyl(0, 0, 0.012, 0, 0.01, 8); });
   // the coin door: two lit coin slots and the return
   f.col('#2b2e36'); f.box(-0.13, 0.40, 0.34, 0.13, 0.70, 0.355);
@@ -991,7 +1009,15 @@ const STANDING = {
   },
 };
 const WALLED = {
-  frame(f, w, h) { f.col('#1f2226'); f.box(-w / 2 - 0.03, -h / 2 - 0.03, -0.03, w / 2 + 0.03, h / 2 + 0.03, 0.032); },
+  frame(f, w, h) {
+    f.col('#1f2226').box(-w / 2 - 0.03, -h / 2 - 0.03, -0.03, w / 2 + 0.03, h / 2 + 0.03, 0.032);
+    f.col('#a7b6be');
+    for (const side of [-1, 1]) {
+      const x = side * (w / 2 + 0.016), y = side * (h / 2 + 0.016);
+      f.box(x-.005,-h/2-.021,.032,x+.005,h/2+.021,.035,'k');
+      f.box(-w/2-.011,y-.005,.032,w/2+.011,y+.005,.035,'k');
+    }
+  },
   lightbox(f, w, h) {
     f.col('#20242a'); f.box(-w / 2 - 0.03, -h / 2 - 0.03, -0.06, w / 2 + 0.03, h / 2 + 0.03, 0.03);
     LIGHT(f); const e = 0.034, z0 = -0.055, z1 = 0.026;
@@ -1094,6 +1120,7 @@ D.dance_floor = f => {   // (raised 9 cm, so it holds its own over the floor's f
 // a work surface, two monitors and two chairs
 const ARC = { cz: -5.3, r: 6.0, a: 0.4668 };   // (its front: an arc of radius r about (0, cz), from −a to a)
 D.art_reception = f => {
+  if (f.useSlot) receptionUse(f, true);
   const { cz, r, a } = ARC, ri = r - 0.42;
   f.col('#2a2c30'); f.lathe(0, cz, [[r - 0.12, 0], [r - 0.12, 0.13]], 40, -a, a);                                   // its base
   f.col('#fff1d6', 0, 2); f.lathe(0, cz, [[r - 0.1, 0.02], [r - 0.1, 0.07]], 40, -a, a);                           // a line of light
@@ -1110,7 +1137,7 @@ D.art_reception = f => {
     bigMonitor(f, x, -0.2, P); f.col('#1f2329'); f.box(x - 0.19, 0.76, -0.55, x + 0.19, 0.773, -0.42);
     officeChair(f, x, -1.05, 0, '#1e2a36');
   }
-  potPlant(f, 0, -0.35, 0.45, '#e8e4dc');
+  f.push(0, 0.76, 0); potPlant(f, 0, -0.35, 0.45, '#e8e4dc'); f.pop();
 };
 // the screen behind it (shared/catalog.js show_board): its picture, the shows on and coming, is drawn on it by
 // render/art-lobby.js (SHOW_SCREEN); bronze posts either side, a dark frame, a line of light along its top
@@ -1124,13 +1151,13 @@ D.show_board = f => {
   f.col('#cfd6dc', 0, 11); f.box(-hw, S.y + S.h / 2 + 0.1, -0.05, hw, S.y + S.h / 2 + 0.13, 0.05);                   // a light along its top
 };
 D.reception = f => {
+  if (f.useSlot) receptionUse(f);
   f.tint(); f.box(-1.5, 0, 0.25, 1.5, 1.15, 0.45); f.box(-1.5, 0, -0.45, -1.35, 1.15, 0.25); f.box(1.35, 0, -0.45, 1.5, 1.15, 0.25);
   f.col('#e5e2dc'); f.box(-1.55, 1.15, 0.2, 1.55, 1.19, 0.5); f.col(C.woodL); f.box(-1.35, 0.72, -0.45, 1.35, 0.76, 0.25);
   f.col('#c9a45a', 0, 3); f.box(-1.2, 0.6, 0.45, 1.2, 0.66, 0.46);
   // (the monitor and keyboard straight ahead of the seat (0, -0.85), as far from it as a workstation's: the typing hands land on the keys)
   bigMonitor(f, 0, -0.08, P); f.col('#1f2329'); f.box(-0.19, 0.76, -0.43, 0.19, 0.773, -0.3);
   f.col('#454b55'); f.box(-0.18, 0.773, -0.42, 0.18, 0.776, -0.31);
-  potPlant(f, 1.05, -0.2, 0.5, '#e8e4dc');
   officeChair(f, 0, -0.85, 0, '#26313f');
 };
 // the airport's terminal: a departures board (glowing rows of flights), a walk-through security scanner, a baggage belt
@@ -1164,12 +1191,34 @@ D.door = f => {
   f.col('#8a7a66'); f.box(-0.62, 0, -0.08, -0.52, 2.22, 0.08); f.box(0.52, 0, -0.08, 0.62, 2.22, 0.08); f.box(-0.62, 2.12, -0.08, 0.62, 2.22, 0.08);
 };
 addArcadeFurniture(D);   // the arcade's pieces (render/furniture-arcade.js)
-addDebateFurniture(D, { officeChair });   // the Debate Hall's (render/furniture-debate.js)
+addDebateFurniture(D);   // the Debate Hall's (render/furniture-debate.js)
 addLoungeFurniture(D);   // the lounge's pieces (render/furniture-lounge.js)
 addCafeFurniture(D);   // the café's pieces (render/furniture-cafe.js)
 addClubFurniture(D);   // the night club's pieces (render/furniture-club.js)
 addStudioFurniture(D);   // the radio studio's pieces (render/furniture-studio.js)
-export const FURN_DEF = D;
+// Retain inexpensive original silhouettes in the street-level room batches. Don't let a
+// detailed vending cabinet use up a whole storefront's budget or load high-detail copies.
+// One base builder per catalog key and at most one room detail pass. A typo or a second
+// registration is an error, not an accidental replacement of another venue's furniture.
+export const FURN_DEF = { ...D };
+function roomModels(builders) {
+  for (const [type, draw] of Object.entries(builders)) {
+    if (!Object.hasOwn(D, type)) throw new Error('Unknown furniture: ' + type);
+    if (FURN_DEF[type] !== D[type]) throw new Error('Duplicate room model: ' + type);
+    FURN_DEF[type] = draw;
+  }
+}
+function extendModel(type, trim) {
+  roomModels({ [type]: f => { D[type](f); trim(f); } });
+}
+for (const add of [addWorkplace, addHome, addRetail, addCommons]) add(roomModels, extendModel);
+
+export function streetGeometry(type) {
+  if (D[type] === FURN_DEF[type]) return furnitureGeometry(type).geo;
+  const f = new FB();
+  D[type](f);
+  return f.build().geo;
+}
 
 // MVW's own things on a piece drawn with an Amazon model (shared/abo-replace.js props): the monitor, keyboard and mug on a
 // desk, the laptops on a meeting table, the TV on its stand, the lamp on a nightstand; at the same places as above
@@ -1249,14 +1298,15 @@ export const SCREENS = Object.freeze({
 // Every drawing call (quad, box, cyl ...) that lies wholly in one cut [y, top, x0, z0, x1, z1] (standing on its shelf,
 // under its top, narrower than 0.6 m: not a board, a side or a post) is dropped. Key: 'type#fill:' + the cuts in cm.
 const PRIMS = ['quad', 'box', 'boxC', 'lathe', 'cyl', 'rod', 'sph'];
-class CutFB extends FB {
-  constructor(cuts) { super(); this.cuts = cuts; this.depth = 0; }
+const NativeFB = nativeBuilder(FB);
+class CutFB extends NativeFB {
+  constructor(type, cuts) { super(type); this.cuts = cuts; this.depth = 0; }
 }
 const lens = b => [b.P.length, b.N.length, b.C.length, b.I.length, Object.fromEntries(Object.entries(b.X).map(([k, v]) => [k, v.length]))];
 for (const k of PRIMS) CutFB.prototype[k] = function (...a) {
-  if (this.depth) return FB.prototype[k].apply(this, a);
+  if (this.depth) return NativeFB.prototype[k].apply(this, a);
   const bufs = [this.o, this.g], before = bufs.map(lens);
-  this.depth++; const r = FB.prototype[k].apply(this, a); this.depth--;
+  this.depth++; const r = NativeFB.prototype[k].apply(this, a); this.depth--;
   let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
   bufs.forEach((b, i) => { for (let j = before[i][0]; j < b.P.length; j += 3) { const x = b.P[j], y = b.P[j + 1], z = b.P[j + 2]; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; if (z < z0) z0 = z; if (z > z1) z1 = z; } });
   if (x0 === Infinity || x1 - x0 > 0.6) return r;
@@ -1269,17 +1319,32 @@ export function fillKey(t, cuts) {
   return cuts?.length ? `${t}#fill:${cuts.map(c => c.map(v => Math.round(v * 100)).join(',')).join(';')}` : t;
 }
 
+function buildFurniture(type, slots) {
+  const at = type.indexOf('#fill:'), cuts = at > 0 ? type.slice(at + 6).split(';').map(c => c.split(',').map(v => +v / 100)) : null;
+  if (cuts) type = type.slice(0, at);
+  const fn = FURN_DEF[type] || signBuilder(type);
+  const f = cuts ? new CutFB(type, cuts) : FURN_DEF[type] ? new NativeFB(type) : new FB();
+  if (slots) {
+    f.useSlots = slots.map(s => s.slot);
+    f.useSlot = f.useSlots[0];
+    f.usedPads = slots.map(s => s.index);
+    f.slotIndex = slots[0].index;
+    f.ranges = [];
+  }
+  if (fn) fn(f); else { f.col('#9aa0a8'); f.box(-0.3, 0, -0.3, 0.3, 0.6, 0.3); }
+  const g = f.build();
+  if (slots) g.ranges = f.ranges;
+  return g;
+}
+
+// Active geometry is private to its operator(s). Do not mutate or insert into the shared cache.
+export function interactionGeometry(key, slots) { return buildFurniture(key, slots); }
+
 export function furnitureGeometry(type) {
-  const key = type;
-  let g = cache.get(key);
+  let g = cache.get(type);
   if (!g) {
-    const at = type.indexOf('#fill:'), cuts = at > 0 ? type.slice(at + 6).split(';').map(c => c.split(',').map(v => +v / 100)) : null;
-    if (cuts) type = type.slice(0, at);
-    const fn = D[type] || signBuilder(type);
-    const f = cuts ? new CutFB(cuts) : new FB();
-    if (fn) fn(f); else { f.col('#9aa0a8'); f.box(-0.3, 0, -0.3, 0.3, 0.6, 0.3); }
-    g = f.build();
-    cache.set(key, g);
+    g = buildFurniture(type);
+    cache.set(type, g);
   }
   return g;
 }

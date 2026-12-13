@@ -8,18 +8,24 @@
 //   ratio and drop to the next one's at an upshift (a moment off the throttle, the gearbox's clunk), the clutch slips them
 //   up pulling away, the throttle revs it at a standstill; on the throttle it sounds pulling, off it coasting; the tyres rolling on what is under them (asphalt, gravel
 //   and dirt, grass); a squeal whenever a wheel leaves a tyre mark (the marks' own rule), louder and higher the more wheels
-//   and the harder they slip and with the speed, a slide on loose ground; a crash by how
-//   hard the car stopped; the horn on H. A bus is a diesel and hisses its air brakes as it stops.
+//   and the harder they slip and with the speed, a slide on loose ground; a crash at the actual contact
+//   point with the material and impact energy; the horn on H. A bus is a diesel and hisses its air brakes as it stops.
 // - The cars around you (traffic, others' cars, residents driving): the nearest few within reach, each its engine at
 //   its speed and its tyres, idling while it waits at a light.
 // - Boats: your boat's outboard (small boats) or inboard (larger) by the throttle lever's revs, the water along the
 //   hull by the speed, its horn on H; the ferries' deep engine while they sail and their horn as they leave the dock.
 // The volume is Vehicles (Settings → Sound).
 import { S, bus } from '../core/state.js';
+import { utilityModel } from '/shared/vehicle-specs.js';
+import { serviceOf } from '/shared/robotaxi.js';
+import { TireSound } from './tyre-terrain.js';
 import { surfaceAt } from './footsteps.js';
 import { BOATS } from '/shared/boat-model.js';
 import { boatAt } from '/shared/ferries.js';
 
+// Electric pickups and passenger shuttles retain doors, horn, tyres and
+// surface sounds without starting, idling or shifting a petrol motor.
+const electricDrive = c => !!serviceOf(c) || (c.k === 2 && utilityModel(c.id).n === 'cybertruck');
 const KINDS = ['sedan', 'compact', 'suv', 'van', 'taxi', 'bus'];
 const PITCH = { sedan: 1, compact: 1.08, suv: 0.9, van: 0.87, taxi: 1, bus: 1 };   // (a small engine revs higher)
 const GEARS = [0, 6.5, 12, 18, 25, 33, 1e9];   // m/s at the top of each gear (a shift drops the revs to the next one's ratio)
@@ -71,20 +77,26 @@ function update(dt) {
 function myCar(dt) {
   const D = app.driving, id = D?.id || null, c = id ? D.driving : null;
   if (id !== lastId) {
-    if (lastId && mine) { const p = mine.pos; shot('car-stop', p, 0.6); shot('car-door-open', p, 0.6, 0.5); shot('car-door-close', p, 0.7, 1.3); for (const h of mine.loops) h.stop(0.8); mine = null; }
+    if (lastId && mine) { const p = mine.pos; if (!mine.electric) shot('car-stop', p, 0.6); shot('car-door-open', p, 0.6, 0.5); shot('car-door-close', p, 0.7, 1.3); mine.tires.stop(); for (const h of mine.loops) h.stop(0.8); mine = null; }
     lastId = id;
     if (id && c) {
-      const kind = kindOf(c.k), bus_ = kind === 'bus', p = posOf(c);
-      shot('car-door-open', p, 0.6); shot('car-door-close', p, 0.7, 0.7); if (!bus_) shot('car-start', p, 0.7, 1.1);
-      mine = { kind, bus: bus_, rpm: 0.13, gear: 1, load: 0, shift: 0, v: 0, t0: performance.now() + (bus_ ? 900 : 2200), pos: p, crashAt: 0,
-        idle: loop(bus_ ? 'bus-idle' : 'car-idle'), on: grain(bus_ ? 'engine-bus' : 'engine-on'), off: bus_ ? null : grain('engine-off'),
-        tyre: { road: loop('tyre-road'), gravel: loop('tyre-gravel'), grass: loop('tyre-grass') }, skid: loop('skid'), slide: loop('skid-dirt') };
-      mine.loops = [mine.idle, mine.on, mine.off, ...Object.values(mine.tyre), mine.skid, mine.slide].filter(Boolean);
+      const electric = electricDrive(c), kind = kindOf(c.k), bus_ = kind === 'bus', p = posOf(c);
+      shot('car-door-open', p, 0.6); shot('car-door-close', p, 0.7, 0.7); if (!bus_ && !electric) shot('car-start', p, 0.7, 1.1);
+      mine = { electric, kind, bus: bus_, rpm: 0.13, gear: 1, load: 0, shift: 0, v: 0, t0: performance.now() + (bus_ ? 900 : 2200), pos: p,
+        idle: electric ? null : loop(bus_ ? 'bus-idle' : 'car-idle'), on: electric ? null : grain(bus_ ? 'engine-bus' : 'engine-on'), off: bus_ || electric ? null : grain('engine-off'),
+        tires: new TireSound(fx()) };
+      // A hedge may take only a fraction of a second to cross.
+      for (const name of ['tyre-brush', 'tyre-stalks', 'tyre-spray', 'impact-snap', 'impact-fall', 'impact-tap', 'impact-pole', 'impact-bark', 'impact-bin', 'impact-soft', 'impact-scrape']) fx().preload(name);
+      mine.loops = [mine.idle, mine.on, mine.off].filter(Boolean);
     }
   }
   if (!mine || !c) return;
   const v = Math.abs(c.v || 0), p = mine.pos = posOf(c), inp = app.player?.drivingInput?.() || { throttle: 0 };
   const thr = Math.min(1, Math.abs(inp.throttle || 0));
+  const contacts = D.terrainFX?.cars.get(id)?.contacts, sk = squeal(c.wheels, v);
+  mine.tires.update(c, contacts, p, v, sk, dt, contacts ? 'road' : tyreSurface(c));
+  mine.squeal = +sk.gain.toFixed(2);
+  if (mine.electric) return;
   if (performance.now() < mine.t0) { for (const h of mine.loops) h.set({ gain: 0, pos: p }); return; }   // (the key turning)
   // the revs, as a gearbox makes them: in a gear they rise with the speed (its ratio: REDLINE at the top of the gear); an
   // upshift drops them to the next gear's (the throttle lifted for a moment, the gearbox's clunk); pulling away the
@@ -104,16 +116,7 @@ function myCar(dt) {
   mine.idle.set({ pos: p, gain: mine.bus ? E * (1 - run) : 0, rate: PITCH[mine.kind] });   // (a bus: its diesel idle)
   mine.on.set({ pos: p, gain: E * (mine.bus ? run * (0.55 + 0.45 * L) : run * L + (1 - run) * 0.75), hz: hz * (mine.bus ? 1 : PITCH[mine.kind]), tone: mine.bus ? tone : Math.max(tone, 3200) });
   mine.off?.set({ pos: p, gain: E * run * (1 - L) * 0.75, hz: hz * PITCH[mine.kind], tone: 1800 + 3000 * r });
-  // the tyres: rolling, skidding, sliding
-  const surf = tyreSurface(c), roll = Math.min(1, v / 22), contact = (c.wheels || []).some(w => w.contact);
-  for (const [s, h] of Object.entries(mine.tyre)) h.set({ pos: p, gain: contact && s === surf ? 0.55 * roll : 0, rate: 0.85 + roll * 0.35 });
-  const sk = squeal(c.wheels, v);
-  mine.skid.set({ pos: p, gain: surf === 'road' ? sk.gain : 0, rate: sk.rate });
-  mine.slide.set({ pos: p, gain: surf !== 'road' ? sk.gain : 0, rate: 0.9 + sk.rate * 0.1 });
-  mine.squeal = +sk.gain.toFixed(2);
-  // a crash: how hard it stopped
-  const dv = mine.v - v, now = performance.now();
-  if (mine.v > 3 && dv / dt > 14 && now > mine.crashAt) { mine.crashAt = now + 700; shot(dv > 7 ? 'crash-heavy' : 'crash-light', p, Math.min(1, 0.4 + dv / 10)); }
+  // Physical contacts have their own positioned sounds (vehicle-impacts.js).
   if (mine.bus && mine.v > 1.5 && v < 0.2) shot('air-brake', p, 0.6);
   mine.v = v;
 }
@@ -130,14 +133,14 @@ function nearCars() {
   for (const c of app.driving?.list?.() || []) {
     if (c.id === ownId) continue;
     const d = Math.hypot(c.x - L.x, (c.y ?? 0) - L.y, c.z - L.z); if (d > NEAR) continue;
-    out.push({ id: `v${c.id}`, d, x: c.x, y: c.y, z: c.z, v: Math.abs(c.v || 0), kind: kindOf(c.k), wheels: c.wheels });
+    out.push({ id: `v${c.id}`, d, x: c.x, y: c.y, z: c.z, v: Math.abs(c.v || 0), kind: kindOf(c.k), electric: electricDrive(c), wheels: c.mode === 0 ? null : c.wheels, contacts: app.driving.terrainFX?.cars.get(c.id)?.contacts });
   }
   for (const D of app.residentCars?.drives?.values?.() || []) {
     const a = D.at; if (!a || Math.abs(a.t - t) > 2) continue;
     const d = Math.hypot(a.x - L.x, a.y - L.y, a.z - L.z); if (d > NEAR) continue;
     const was = D.atPrev, v = was && a.t > was.t ? Math.abs(a.d - was.d) / (a.t - was.t) : 0;
     if (!was || a.t !== was.t) D.atPrev = { ...a, v };
-    out.push({ id: `r${D.i}`, d, x: a.x, y: a.y, z: a.z, v: D.atPrev?.v ?? v, kind: kindOf(D.k % 5) });
+    out.push({ id: `r${D.i}`, d, x: a.x, y: a.y, z: a.z, v: D.atPrev?.v ?? v, kind: kindOf(D.k % 5), electric: !!D.taxi || electricDrive({id:D.i, k:D.i % 5}) });
   }
   return out.sort((a, b) => a.d - b.d);
 }
@@ -149,7 +152,7 @@ function traffic(dt) {
     if (!o) {
       if (c.v < 0.3) continue;   // (a parked car stays quiet)
       const bus_ = c.kind === 'bus';
-      others.set(c.id, o = { bus: bus_, moved: now, v: c.v, eng: grain(bus_ ? 'engine-bus' : 'engine-on'), idle: loop(bus_ ? 'bus-idle' : 'car-idle'), tyre: loop('tyre-road'), skid: loop('skid') });
+      others.set(c.id, o = { bus: bus_, moved: now, v: c.v, eng: c.electric ? null : grain(bus_ ? 'engine-bus' : 'engine-on'), idle: c.electric ? null : loop(bus_ ? 'bus-idle' : 'car-idle'), tires: new TireSound(fx(), 0.8) });
     }
     if (c.v > 0.3) o.moved = now;
     if (now - o.moved > 20000) continue;   // (stopped for good: parked)
@@ -157,14 +160,13 @@ function traffic(dt) {
     const p = { x: c.x, y: (c.y ?? 0) + 0.5, z: c.z }, pitch = PITCH[c.kind] || 1, mv = ss(0.4, 2.5, c.v);
     let g = 1; while (c.v > GEARS[g] && g < GEARS.length - 2) g++;   // (its revs by the same gearbox as yours)
     const r = o.bus ? 0.16 + Math.min(1, c.v / 16) * 0.7 : Math.max(0.2, (c.v / GEARS[g]) * REDLINE);
-    o.eng.set({ pos: p, gain: o.bus ? 0.5 * mv : 0.5 * mv + 0.4 * (1 - mv), hz: o.bus ? 30 + r * 70 : (HZ_IDLE + r * (HZ_RED - HZ_IDLE)) * pitch, tone: 5000 });
-    const sk = squeal(c.wheels, c.v); o.skid.set({ pos: p, gain: sk.gain * 0.8, rate: sk.rate });
-    o.idle.set({ pos: p, gain: o.bus ? 0.45 * (1 - mv) : 0, rate: pitch });
-    o.tyre.set({ pos: p, gain: 0.45 * Math.min(1, c.v / 20), rate: 0.85 + Math.min(0.35, c.v / 60) });
+    o.eng?.set({ pos: p, gain: o.bus ? 0.5 * mv : 0.5 * mv + 0.4 * (1 - mv), hz: o.bus ? 30 + r * 70 : (HZ_IDLE + r * (HZ_RED - HZ_IDLE)) * pitch, tone: 5000 });
+    o.tires.update(c, c.contacts, p, c.v, squeal(c.wheels, c.v), dt);
+    o.idle?.set({ pos: p, gain: o.bus ? 0.45 * (1 - mv) : 0, rate: pitch });
     if (o.bus && o.v > 1.5 && c.v < 0.2) shot('air-brake', p, 0.5);
     o.v = c.v;
   }
-  for (const [id, o] of others) if (!keep.has(id)) { o.eng.stop(); o.idle.stop(); o.tyre.stop(); o.skid.stop(); others.delete(id); }
+  for (const [id, o] of others) if (!keep.has(id)) { o.eng?.stop(); o.idle?.stop(); o.tires.stop(); others.delete(id); }
 }
 
 // ------------------------------------------------------------------ boats

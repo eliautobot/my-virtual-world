@@ -1,16 +1,16 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
 // A character from the builder (client/js/builder/) baked into a character model the city draws like its own
-// (render/characters.js): one mesh at three levels of detail, its colours per vertex, and every clip the city plays.
+// (render/characters.js): one mesh at four levels of detail, its colours per vertex, and every clip the city plays.
 //
 // The kit (client/js/builder/export.js) is the assembled character in its bind pose: the 65 joints and each visible part
 // (body, face, hair, clothes), with its skin weights and colours, in the builder's units (a body about 1 tall). Here:
 // - the parts are joined and scaled to the city's metres (the original bake's: the pelvis of the base body at 0.94 m);
-// - two lighter levels of detail are made (meshoptimizer), each part on its own so seams stay closed;
+// - close-up, near, middle and far meshes are made (meshoptimizer), each part on its own so seams stay closed;
 // - the clips: the bake's own (idle, walk, run, sitting, dancing … 39) moved onto this skeleton from the closest of the
 //   original characters of its sex (tools/chars/retarget.mjs); then the clips added to every character — swimming,
 //   holding things, eating, cooking, fishing, the arcade, nights out, in a car — posed on its own body by
 //   tools/chars/extra-clips.mjs, as for every other character, with where it holds things, its head and how it sits;
-// - written as <id>.json + <id>.bin, whole (its clips, grips, head and seats in its own manifest).
+// - written as <id>.json + <id>.bin and an on-demand close-up file (its clips, grips, head and seats in its own manifest).
 // Usage (a kit file): node tools/chars/custom-kind.mjs --kit kit.bin --out dir [--id c_…]
 import fs from 'node:fs';
 import os from 'node:os';
@@ -21,6 +21,9 @@ import { fileURLToPath } from 'node:url';
 import { loadRig, f2h, h2f } from './rig.mjs';
 import { retarget } from './retarget.mjs';
 import { encodeKit, decodeKit, KIT_VERSION } from '../../shared/char-kit.js';
+import { BUDGET, key, partLevels, ROLES } from './mesh-detail.mjs';
+import { bakeAttrs, normalizeTuning } from '../../shared/crowd-tuning.js';
+import { CrowdBake } from '../../server/crowd-bake.js';
 import { faceTags } from './face-tags.mjs';
 import { buildBVH, bakeAO } from './bake-ao.mjs';
 // (baked occlusion: not drawn — 2026-11-19, the owner reverted the characters' lighting — so not worked out on a save)
@@ -65,6 +68,9 @@ function joinParts(kit) {
     for (let i = 0; i < pn; i++) {
       const w = [p.w[i * 4], p.w[i * 4 + 1], p.w[i * 4 + 2], p.w[i * 4 + 3]], s = w[0] + w[1] + w[2] + w[3] || 1;
       const q = w.map(x => Math.round(x * 255 / s)); let d = 255 - (q[0] + q[1] + q[2] + q[3]); const k = q.indexOf(Math.max(...q)); q[k] += d;
+      // chSkin skips influences below .004 (one byte). Keep their
+      // mass on the strongest joint rather than shrinking seams.
+      for (let h = 1; h < 4; h++) if (q[h] === 1) { q[0]++; q[h] = 0; }
       out.w.set(q, (v0 + i) * 4);
     }
     if (p.lid) for (let i = 0; i < pn; i++) out.lid[v0 + i] = p.lid[i] >= 0 ? p.lid[i] * SCALE : -1;
@@ -76,69 +82,61 @@ function joinParts(kit) {
   return out;
 }
 
-/**
- * The levels of detail, each within its triangle budget (LOD_TRIS): every part simplified to the same error in metres —
- * the largest that keeps the whole within the budget (searched) — so a small part (an eye, a lip) keeps its shape as
- * well as a large one does, and the high-detail face shell gives up most. Colours and normals count as error too (a
- * stripe's edge stays). The full level keeps each part's borders (seams between the body's pieces, hems); the far ones
- * may close them and drop what is smaller than their error. Each level is made from the one before.
- */
-async function levels(M, log = () => {}) {
-  const { MeshoptSimplifier: S } = await import('meshoptimizer');
-  await S.ready;
-  const attrs = new Float32Array(M.n * 6);
-  for (let v = 0; v < M.n; v++) { for (let q = 0; q < 3; q++) attrs[v * 6 + q] = M.col[v * 4 + q] / 255; for (let q = 0; q < 3; q++) attrs[v * 6 + 3 + q] = M.nrm[v * 3 + q]; }
-  const WEIGHTS = [0.012, 0.012, 0.012, 0.004, 0.004, 0.004];
-  // (all parts at once: where two pieces meet at the same points — the body's pieces at the neck and shoulders — the
-  // simplifier keeps the seam closed; a part's own open edge — a hem, a lock of hair — moves only along itself)
-  let runs = [M.idx];
-  const out = [];
-  const mark = new Uint32Array(M.n);
-  let stamp = 0;
-  for (let L = 0; L < LOD_TRIS.length; L++) {
-    const flags = L === 0 ? ['ErrorAbsolute'] : ['ErrorAbsolute', 'Prune'];
-    // within budget: its triangles, and its vertices (each one skinned by four bones from two frames of two clips: a
-    // character's cost is mostly its vertices)
-    const fits = rs => {
-      let t = 0, v = 0; stamp++;
-      for (const a of rs) { t += a.length / 3; for (let i = 0; i < a.length; i++) if (mark[a[i]] !== stamp) { mark[a[i]] = stamp; v++; } }
-      return t <= LOD_TRIS[L] && v <= LOD_VERTS[L];
-    };
-    const at = err => runs.map(ix => (ix.length <= 3 ? ix : S.simplifyWithAttributes(ix, M.pos, 3, attrs, 6, WEIGHTS, null, 3, err, flags)[0]));
-    let best = runs;
-    if (!fits(runs)) {
-      // the smallest error (in metres, on a log scale) whose result fits
-      let lo = 1e-5, hi = 0.08;
-      best = at(hi);
-      for (let k = 0; k < 12; k++) {
-        const mid = Math.sqrt(lo * hi), r = at(mid);
-        if (!fits(r)) lo = mid; else { hi = mid; best = r; }
-      }
-      // still over (the seams and open edges the simplifier keeps — a printed cloth's, the pieces' hems): a far level is
-      // searched again with those free to move too (Permissive), still within the same error in metres
-      if (!fits(best) && L > 0) {
-        const w = runs;
-        const atW = err => w.map(ix => (ix.length <= 3 ? ix : S.simplifyWithAttributes(ix, M.pos, 3, attrs, 6, WEIGHTS, null, 3, err, [...flags, 'Permissive'])[0]));
-        let lo2 = 1e-5, hi2 = 0.12, b2 = atW(hi2);
-        for (let k = 0; k < 12; k++) { const mid = Math.sqrt(lo2 * hi2), r = atW(mid); if (!fits(r)) lo2 = mid; else { hi2 = mid; b2 = r; } }
-        if (fits(b2)) best = b2;
-      }
-      // and if even that is over: the coarse way, ignoring seams and colours, at the most triangles that fit
-      if (!fits(best) && L > 0) {
-        log(`level ${L}: coarse simplification (over its budget)`);
-        const all = new Uint32Array(best.reduce((n, a) => n + a.length, 0)); { let o = 0; for (const a of best) { all.set(a, o); o += a.length; } }
-        let target = Math.min(all.length, LOD_TRIS[L] * 3) - (Math.min(all.length, LOD_TRIS[L] * 3) % 3), r = [all];
-        for (let k = 0; k < 24 && target >= 30; k++) { r = [S.simplifySloppy(all, M.pos, 3, null, target, 1)[0]]; if (fits(r)) break; target = Math.floor(target * 0.85 / 3) * 3; }
-        best = r;
-      }
-    }
-    runs = best;
-    out.push(compact(M, runs));
+// Same sections, simplifier, eye layers and seam as the modular crowd. Work
+// with the actual custom positions / colours / 65 joints, never a substitute
+// head or outfit. Rejoin the reduced sections into a single draw per level.
+const category = new Map(Object.entries(ROLES).flatMap(([cat, roles]) => roles.map(role => [role, cat])));
+async function levels(M, bake) {
+  const groups = new Map(), skin = new Map(), lock = new Uint8Array(M.n);
+  const point = v => key(M.pos[v * 3], M.pos[v * 3 + 1], M.pos[v * 3 + 2]);
+  for (const p of M.parts) {
+    // E.g. a face detail from the editor not in the resident wardrobe.
+    const cat = category.get(p.role) || 'head';
+    if (!groups.has(cat)) groups.set(cat, []);
+    groups.get(cat).push(p);
+    if (p.role === 'body') for (let v = p.v0; v < p.v0 + p.vn; ++v) skin.set(point(v), false);
   }
-  return out;
+  for (const p of M.parts) if (p.role === 'base') for (let v = p.v0; v < p.v0 + p.vn; ++v) {
+    const k = point(v);
+    if (skin.has(k)) { skin.set(k, true); lock[v] = 1; }
+  }
+  for (const p of groups.get('body') || []) for (let v = p.v0; v < p.v0 + p.vn; ++v) if (skin.get(point(v))) lock[v] = 1;
+
+  const attrs = bakeAttrs(M.col, M.nrm, M.n), runs = [[], [], [], []];
+  // Keep the old 6,400-vertex middle distance budget even on a head
+  // with unusually dense eyes. Reserve those first; share the remainder
+  // between the parts actually worn. Explicit Studio settings take priority.
+  let scale = 1;
+  const sections = [...groups].sort(([a], [b]) => Number(b === 'head') - Number(a === 'head'));
+  for (const [cat, parts] of sections) {
+    const idx = new Uint32Array(parts.reduce((n, p) => n + p.tn * 3, 0));
+    let off = 0;
+    for (const p of parts) { idx.set(M.idx.subarray(p.t0 * 3, (p.t0 + p.tn) * 3), off); off += p.tn * 3; }
+    const budget = BUDGET[cat].slice();
+    budget[1] = Math.floor(budget[1] * scale);
+    const { L, CL } = await partLevels({ ...M, idx, attrs }, cat, bake, cat === 'head' || cat === 'body' ? lock : null, budget);
+    if (cat === 'head' && bake.middle == null) {
+      const remaining = 6400 - new Set(L[1]).size;
+      const need = sections.reduce((sum, [name]) => sum + (name === 'head' ? 0 : BUDGET[name][1]), 0);
+      if (need > remaining) scale = Math.max(.5, remaining / need);
+    }
+    L.forEach((indices, i) => runs[i].push(indices));
+    // The crowd draws the creator's actual close groom. Don't collapse its
+    // fine tips or the reserved strand UVs when it is already within budget.
+    const groom = cat === 'hair' && parts.reduce((n, p) => n + p.vn, 0) <= BUDGET.hair[0] * 4 && idx.length <= BUDGET.hair[0] * 24;
+    runs[3].push(groom ? idx : CL);
+  }
+  return runs.map(r => compact(M, r));
 }
-/** The budgets: those of the ready-made characters (m01: 24,368 vertices / 40,728 triangles, 6,319 / 9,140, 2,288 / 2,640). */
-const LOD_TRIS = [44000, 9200, 2700], LOD_VERTS = [24500, 6400, 2400];
+
+// Read the active library, not an unsaved Studio slider. The release's
+// close-up error (metres) is the fallback when a library predates close-ups.
+function detailSettings(out, gender) {
+  const lib = new CrowdBake({ root: ROOT, dataDir: path.dirname(path.resolve(out)) });
+  const manifest = path.join(lib.activeDir(), gender + '.json');
+  const stored = fs.existsSync(manifest) ? JSON.parse(fs.readFileSync(manifest, 'utf8')).made?.bake : null;
+  return { close: 0.000283, ...normalizeTuning({ bake: stored }).bake };
+}
 /** The vertices the given index runs use, renumbered. */
 function compact(M, keep) {
   const all = new Uint32Array(keep.reduce((s, a) => s + a.length, 0));
@@ -210,7 +208,8 @@ export async function buildKind(kit, { id, out, log = () => {} } = {}) {
   const ft = faceTags(full); Object.assign(full, { face: ft.face, faceU: ft.u, faceW: ft.w });
   // (which of its vertices face either way: its clothes, hair and face features — the body and head's skin face out)
   full.two = new Uint8Array(full.n); for (let v = 0; v < full.n; v++) { const r = full.roles[full.partOf[v]]; full.two[v] = r !== 'body' && r !== 'base' ? 1 : 0; }
-  const lods = await levels(full, log);
+  const bake = detailSettings(out, kit.gender);
+  const lods = await levels(full, bake);
   // its ambient occlusion at each level's vertices, against the whole of it at full detail (bind pose): what faces either
   // way from its more open side (2026-11-19: worked out on the full mesh, saving took four times as long)
   if (OCCLUSION) {
@@ -223,6 +222,15 @@ export async function buildKind(kit, { id, out, log = () => {} } = {}) {
     log(`ambient occlusion: ${lods.map(L => L.n).join('/')} vertices in ${Date.now() - t1} ms`);
   }
   log(`kit ${full.n}v/${full.t}t → lods ${lods.map(L => `${L.n}v/${L.t}t`).join(' ')} (${Date.now() - t0} ms)`);
+  // Compact, self-describing fourth mesh. No duplicate maps, skeleton or
+  // animation frames. A previously saved preset can gain this file alone
+  // without replacing the immutable base model or its manifest.
+  const closeBin = new Bin(), level = lodEntry(closeBin, lods.pop());
+  const header = Buffer.from(JSON.stringify({ v: 1, id, level, eyes: ft.eyes }));
+  const pre = Buffer.alloc(4 + Math.ceil(header.length / 4) * 4);
+  pre.writeUInt32LE(header.length); header.copy(pre, 4);
+  const detail = Buffer.concat([pre, ...closeBin.chunks]);
+  const close = { file: id + '.close-v1.bin', bytes: detail.length, error: bake.close };
   // the clips: moved onto this skeleton from the nearest original character
   const R = pickReference(kit.gender, J);
   const rt = retarget(R, { N: BONES, J }, { seated: SEATED, delta: TRUNK });
@@ -262,13 +270,16 @@ export async function buildKind(kit, { id, out, log = () => {} } = {}) {
     const frames = new Float32Array(rt.frames.length + exF.length + veF.length);
     frames.set(rt.frames); frames.set(exF, rt.frames.length); frames.set(veF, rt.frames.length + exF.length);
     const clips = [...base.man.clips, ...ex.clips.map(c => ({ ...c, off: nBase + c.off })), ...ve.clips.map(c => ({ ...c, off: nBase + nEx + c.off }))];
-    const done = write(frames, clips, { grips: ex.grips[id], head: ve.heads[id], seated: ve.seated[id] });
+    const done = write(frames, clips, { close, grips: ex.grips[id], head: ve.heads[id], seated: ve.seated[id] });
     fs.mkdirSync(out, { recursive: true });
     // (written beside, then renamed: a reader never sees half a file; the model's compressed copies first, the manifest
     // last — a character is there once its manifest is; its preset, to open it in the builder again)
     const zlib = await import('node:zlib'), json = JSON.stringify(done.man);
     const files = [['.bin.br', zlib.brotliCompressSync(done.bin, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 7, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: done.bin.length } })],
       ['.bin.gz', zlib.gzipSync(done.bin, { level: 7 })], ['.bin', done.bin], ['.json.gz', zlib.gzipSync(json)]];
+    const ext = close.file.slice(id.length);
+    files.push([ext + '.br', zlib.brotliCompressSync(detail, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 5 } })],
+      [ext + '.gz', zlib.gzipSync(detail, { level: 5 })], [ext, detail]);
     if (kit.preset) files.push(['.preset.json', JSON.stringify(kit.preset)]);
     files.push(['.json', json]);
     for (const [ext, data] of files) {

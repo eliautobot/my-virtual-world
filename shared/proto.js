@@ -11,6 +11,10 @@ export const F_HIDDEN = 1;    // not drawn (inside an elevator car / underground
 export const F_FACE = 2;      // keep `yaw` while translating (sliding into a seat, side steps)
 export const F_TRAVEL = 4;    // travelling toward the activity in `use`
 export const F_SNAP = 8;      // no animation cross-fade into this segment
+// Plan.jump (including schedule changes) switches context right
+// away. Never interpolate the old location inside the new room. ~50 ms on
+// the wire is float32; longer no-crossfade animations still move normally.
+export const instantTransfer = (flags, dur) => (flags & F_SNAP) !== 0 && dur <= .050001;
 export const CTX_UNDER = -2, CTX_OUT = -1;
 export const VEH_CAR = 1, VEH_BOAT = 2;
 export const MSG_PLANS = 1;
@@ -84,11 +88,11 @@ export function decodePlans(buf, cb) {
  *  resident per frame; it must agree with the server's evalPlan (server/sim/plan.js). */
 export function evalDecoded(p, t, out = {}) {
   const rel = t - p.base, n = p.n, T = p.t0;
-  if (rel <= 0 || n === 0) { out.k = 0; out.u = 0; out.x = p.sx; out.y = p.sy; out.z = p.sz; return out; }
+  if (rel < 0 || n === 0) { out.k = 0; out.u = 0; out.x = p.sx; out.y = p.sy; out.z = p.sz; return out; }
   if (rel >= T[n]) { const k = n - 1; out.k = k; out.u = 1; out.x = p.x[k]; out.y = p.y[k]; out.z = p.z[k]; return out; }
   let lo = 0, hi = n - 1;
   while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (T[mid] <= rel) lo = mid; else hi = mid - 1; }
-  const k = lo, dur = T[k + 1] - T[k], u = dur > 1e-6 ? (rel - T[k]) / dur : 1;
+  const k = lo, dur = T[k + 1] - T[k], u = dur > 1e-6 && !instantTransfer(p.flags?.[k], dur) ? (rel - T[k]) / dur : 1;
   const ax = k ? p.x[k - 1] : p.sx, ay = k ? p.y[k - 1] : p.sy, az = k ? p.z[k - 1] : p.sz;
   out.k = k; out.u = u; out.x = ax + (p.x[k] - ax) * u; out.y = ay + (p.y[k] - ay) * u; out.z = az + (p.z[k] - az) * u;
   return out;

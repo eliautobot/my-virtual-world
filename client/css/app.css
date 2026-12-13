@@ -164,6 +164,10 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 #speed .btn .tri { width: 12px; height: 12px; fill: currentColor; flex: none; }
 #speed .spd { min-width: 52px; }
 #speed .spd b { font-size: 11px; font-weight: 800; letter-spacing: .2px; }
+/* real time (shared/real-clock.js): no pause, speed or skip, only the badge that opens Settings → World clock */
+#speed .rt { display: none; white-space: nowrap; font-weight: 600; }
+#speed.real .rt { display: inline-flex; }
+#speed.real .pause, #speed.real .spd, #speed.real .skip { display: none !important; }
 #topbar .spacer { flex: 1; }
 #stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; color: var(--dim); }
 #stats span { display: flex; flex-direction: column; align-items: center; font-size: 11px; line-height: 1.25; }
@@ -305,7 +309,9 @@ kbd { background: var(--line); border: 1px solid var(--line); border-bottom-widt
 #phud .prompt { display: inline-block; padding: 8px 14px; border-radius: 10px; background: var(--label-4); border: 1px solid var(--btn-on-b); font-weight: 600; margin-bottom: 8px; }
 #phud .keys { display: none; }   /* the controls live behind ? in the top bar (2026-10-06); the prompt above stays */
 #elev { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); padding: 12px; width: 240px; }
-#elev .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; max-height: 300px; overflow-y: auto; margin-top: 8px; }
+#elev .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; max-height: min(300px, max(74px, 100dvh - 226px)); overflow-y: auto; margin-top: 8px; }
+#elev .roof-stop { width: 100%; margin-top: 8px; font-weight: 650; color: var(--accent2); border-color: var(--hl-line); }
+#elev .roof-stop.on { color: var(--strong); }
 #fade { position: fixed; inset: 0; background: var(--curtain); opacity: 0; pointer-events: none !important; transition: opacity .25s; z-index: 4; }
 #fade.on { opacity: 1; }
 #help { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(640px, calc(100vw - 30px));
@@ -1653,6 +1659,9 @@ body.flying #phud .keys, body.flying #phud .prompt, body.flying #pbtns { display
 #flighthud { position: fixed; left: 0; right: 0; margin: 0 auto; width: fit-content; bottom: 14px; z-index: 4; pointer-events: none; display: grid; gap: 6px; justify-items: center;
   font-variant-numeric: tabular-nums; color: #eaf4ff; text-shadow: 0 1px 3px rgba(0,0,0,.7); }
 #flighthud.hidden { display: none; }
+/* The panel replaces the floating instruments. Keep the stall warning. */
+#flighthud.pilot-view :is(.fh-row,.fh-keys,.fh-att,.fh-name) { display: none; }
+#flighthud.pilot-view { top: 22%; bottom: auto; }
 .fh-top { display: flex; gap: 10px; align-items: center; font-size: 13px; }
 .fh-warn { background: #d62e2e; color: #fff; font-weight: 800; padding: 1px 10px; border-radius: 6px; letter-spacing: .12em; animation: fhblink .5s steps(2) infinite; text-shadow: none; }
 @keyframes fhblink { 50% { opacity: .35; } }
@@ -1734,13 +1743,29 @@ body.flying #joy { display: none !important; }
   background: rgba(8,14,22,.6); color: #eaf4ff; border-color: rgba(160,200,255,.35); }
 .ft-b b { font-size: 22px; line-height: 1; } .ft-b small { font-size: 11px; }
 .ft-b.on { background: rgba(127,240,178,.45); }
-.ft-row { display: flex; gap: 8px; }
+.ft-row { display: flex; gap: 6px; }
+@media (max-width: 410px) { .ft-row { max-width: 136px; flex-wrap: wrap; justify-content: end; } }
+@media (orientation: portrait), (max-height: 535px) {
+  #flighttouch.pilot-view .ft-stick { left: 4vw; bottom: calc(40px + env(safe-area-inset-bottom)); width: min(36vw,140px); height: min(36vw,140px); }
+  #flighttouch.pilot-view .ft-btns { bottom: calc(24px + env(safe-area-inset-bottom)); right: 3vw; grid-template-columns: repeat(2, min(22vw,75px)); gap: 5px; }
+  #flighttouch.pilot-view .ft-row { display: contents; }
+  #flighttouch.pilot-view .ft-btns button { width: 100%; height: 48px; padding: 2px; }
+}
+@media (max-height: 535px) {
+  #flighttouch:not(.pilot-view) :is(.ft-btns,.ft-stick) { bottom: 28px; }
+}
 .ft-s { min-width: 56px; height: 44px; border-radius: 12px; touch-action: none; background: rgba(8,14,22,.6); color: #ffe08a; }
 @media (pointer: coarse) { body.flying .rg-open { display: none; } #flighthud { bottom: 6px; } }
 
 /* ---- out in a boat (player/boating.js): the gauges, the phone's wheel and lever */
 #boathud { position: fixed; left: 0; right: 0; margin: 0 auto; width: fit-content; bottom: 14px; z-index: 4; pointer-events: none; display: grid; gap: 6px; justify-items: center; color: #e8f1fa; text-shadow: 0 1px 3px rgba(0,0,0,.6); }
 #boathud.hidden { display: none; }
+/* Keep the wheel, throttle and sounder clear in first person. The phone
+   keeps its centred gauges between the two touch controls. */
+@media (min-width: 1100px) and (pointer: fine) {
+  #boathud.helm-view { left: auto; right: 18px; justify-items: end; }
+  #boathud.helm-view .bh-keys { max-width: 380px; text-align: right; line-height: 1.6; }
+}
 .bh-top { display: flex; gap: 10px; align-items: center; font-size: 13px; }
 .bh-warn { background: #1f6fb2; color: #fff; font-weight: 800; padding: 1px 10px; border-radius: 6px; letter-spacing: .12em; text-shadow: none; }
 .bh-row { display: flex; gap: 8px; background: rgba(8,18,26,.62); border: 1px solid rgba(150,220,255,.22); border-radius: 12px; padding: 8px 12px; backdrop-filter: blur(6px); }

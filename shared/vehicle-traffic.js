@@ -10,13 +10,31 @@ import {RNG} from './rng.js';
 import {Island} from './terrain.js';
 import {buildLaneGraph,connectorPoints,curveSpeed,PathLane} from './lane-graph.js';
 import {DEFAULT_ROAD_PROFILES} from './roads.js';
-import {VEHICLE_KINDS as K, VEHICLE_BODY_COLORS as BODY, VEHICLE_BUS_COLORS as BUS} from './vehicle-specs.js';
+import {VEHICLE_KINDS as K, utilityModel, sedanModel, Z32_MODEL, VEHICLE_BODY_COLORS as BODY, VEHICLE_BUS_COLORS as BUS} from './vehicle-specs.js';
 const STOP=11.7,GAP=2.4,OFFSETS=[1.85,5],SUM=K.reduce((n,k)=>n+k.p,0);
 /** The city's lane centres and stop lines (m): the avenue's own lanes and the road kit's stop bars once the grid is widened
  *  to it (shared/city-roads.js), else today's 14 m street. */
 export function cityLanes(grid){const set=cityRoadSet(grid);return set?{offsets:sectionOf(set.profiles['avenue-4']).lanes.map(l=>l.o),stop:set.stopAt}:{offsets:OFFSETS,stop:STOP};}
 // Roads beyond the city: a car per this many metres of lane at full density, at most ISLAND_MAX; braking for junctions.
-const ISLAND_SPACING=300,ISLAND_MAX=200,DECEL=2.5,PORTAL_NEAR=8,OBSTACLE_LOOK=45,OBSTACLE_HALF=1.1,CITY_LIMIT=DEFAULT_ROAD_PROFILES['avenue-4'].speedLimit;
+const ISLAND_SPACING=300,ISLAND_MAX=200,DECEL=2.5,PORTAL_NEAR=8,CITY_LIMIT=DEFAULT_ROAD_PROFILES['avenue-4'].speedLimit;
+// Bumper clearance in metres. Use the lane width, not the other vehicle's
+// length, for the lateral test (a bus one lane over must not stop this lane).
+// A same-lane leader stays a leader even inside the braking distance. For
+// crossing moves the vehicle already alongside has priority; don't lock both.
+export const QUEUE_LOOK = 65;
+export function queueRoom(along, side, len, otherLen, alignment = 1) {
+  if (!(along > 0 && along <= QUEUE_LOOK) || Math.abs(side) >= (otherLen < 1 ? 1.42 : 2.25)) return Infinity;
+  const crossing = Math.abs(alignment) < .55;
+  if ((crossing || Math.abs(side) > 1.6) && along < len / 2 + .6) return Infinity;
+  const rear = crossing ? Math.min(1.2, otherLen / 2) : otherLen / 2;
+  return Math.max(0, along - rear - len / 2 - (otherLen < 1 ? 1 : GAP));
+}
+export function obstacleRoom(c, fx, fz, len, o, otherLen = o.len) {
+  const x = o.x - c.x, z = o.z - c.z;
+  return queueRoom(fx * x + fz * z, fx * z - fz * x, len, otherLen,
+    o.fx === undefined ? 1 : fx * o.fx + fz * o.fz);
+}
+
 export function trafficDensity(h){const day=h>6.5&&h<21.5?1:0,g=(c,w)=>Math.exp(-(((h-c)/w)**2));return Math.min(1,.14+.3*day+.42*g(8.4,1.3)+.48*g(17.7,1.6)+.1*g(12.5,1.5));}
 export class VehicleTraffic {
  constructor(world,{seed='traffic',nextId=1,max=330}={}){
@@ -38,7 +56,7 @@ export class VehicleTraffic {
   *  again from the city. Returns the ids of the cars that left. */
  setRoads(world){const gone=[];
   for(const l of this.graphLanes)for(const c of l.cars){this.all.delete(c.id);gone.push(c.id);}
-  for(const l of this.lanes){l.next=[];l.feeders=[];for(const c of l.cars)c.nextLane=undefined;}
+  for(const l of this.lanes){l.next=[];l.feeders=[];for(const c of l.cars)c.nextLane=undefined;c.queuedAt=undefined;}
   this.graphLanes=[];this.roadLanes=[];this.roadLen=0;this.islandCount=0;
   if(world.terrain&&world.roads?.length)this.addRoads(world);
   this.allLanes=[...this.lanes,...this.graphLanes];return gone;}
@@ -66,7 +84,7 @@ export class VehicleTraffic {
   }
  }
  car(l,s){let x=this.random()*SUM,k=K.length-1;for(let i=0;i<K.length;i++){x-=K[i].p;if(x<0){k=i;break;}}const p=k===5?BUS:BODY;
-  const c={id:this.nextId++,k,s,len:K[k].L,v:K[k].v*.8,vmax:K[k].v*(.85+this.random()*.25),col:parseInt(p[(this.random()*p.length)|0].slice(1),16),mode:0,driver:0,lane:l};this.all.set(c.id,c);return c;
+  const id=this.nextId++,c={id,k,s,len:k===2?utilityModel(id).L:k===0&&sedanModel(id)==='z32'?Z32_MODEL.L:K[k].L,v:K[k].v*.8,vmax:K[k].v*(.85+this.random()*.25),col:parseInt(p[(this.random()*p.length)|0].slice(1),16),mode:0,driver:0,lane:l};this.all.set(c.id,c);return c;
  }
  /** Cars wanted on the roads beyond the city at this hour. */
  islandTarget(hour){return Math.round(Math.min(ISLAND_MAX,this.roadLen/ISLAND_SPACING)*trafficDensity(hour));}
@@ -75,7 +93,7 @@ export class VehicleTraffic {
   for(const l of this.roadLanes){let s=l.len-this.random()*gap;while(s>0&&this.islandCount<want){const c=this.car(l,s);l.cars.push(c);this.islandCount++;s-=c.len+GAP+gap*(.5+this.random());}}
  }
  /** Let go of a car's junction commitments (it leaves the road network or is taken over by a driver). */
- release(c){if(c.nextLane?.reserved)c.nextLane.reserved.delete(c.id);if(c.lane?.reserved)c.lane.reserved.delete(c.id);c.nextLane=undefined;}
+ release(c){if(c.nextLane?.reserved)c.nextLane.reserved.delete(c.id);if(c.lane?.reserved)c.lane.reserved.delete(c.id);c.nextLane=undefined;c.queuedAt=undefined;}
  remove(c){if(c.lane){c.lane.cars=c.lane.cars.filter(x=>x!==c);if(c.lane.graph)this.islandCount--;}this.release(c);this.all.delete(c.id);}
  detach(c){if(c.lane){c.lane.cars=c.lane.cars.filter(x=>x!==c);if(c.lane.graph)this.islandCount--;}this.release(c);c.lane=null;}
  cityPose(l,s,c){const a=l.start+l.dir*s;c.x=l.axis===0?l.fixed:a;c.z=l.axis===0?a:l.fixed;c.y=0;c.yaw=l.axis===0?(l.dir>0?-Math.PI/2:Math.PI/2):(l.dir>0?0:Math.PI);return c;}
@@ -89,6 +107,19 @@ export class VehicleTraffic {
   *  2026-10-21: traffic on the drawn roads stood still at junctions — a car went in, stopped on its connector behind a
   *  queue reaching back to the junction, and held up every crossing move, until queues locked round whole blocks). */
  room(N,c){const X=N.to;if(!X)return true;const r=X.cars.at(-1);return !r||r.s-r.len/2>=Math.min(c.len+GAP+1,X.len*.5);}
+ // Parallel lanes on a drawn road can merge into the same exit. Always taking the
+ // first lane in graph order can strand the second through successive green lights.
+ // Yield only to a longer-waiting lead car on green that can actually clear the box.
+ olderQueue(N,c,t){
+  for(const path of N.to.feeders){
+   if(path===N)continue;
+   const from=path.from,other=from?.cars[0];
+   if(!other||other.nextLane!==path||other.queuedAt==null||other.queuedAt>=(c.queuedAt??t))continue;
+   const signal=from.signal;
+   if(signal&&signalFor(signal.plan,signal.arm,t)===2&&path.free(other)&&this.room(path,other))return true;
+  }
+  return false;
+ }
  speed(c,l){return l.graph?Math.min(l.limit*(c.vmax/K[c.k].v)*(c.k===5?.8:1),l.limit*1.05):c.vmax;}
  /** One step. `obstacles`: what traffic must not drive into ({ x, z, len }: cars people drive, people on foot); a car
   *  slows and stops for one ahead of it in its own lane. */
@@ -100,29 +131,37 @@ export class VehicleTraffic {
    if(n===0&&l.next.length){if(c.nextLane===undefined)c.nextLane=this.choose(l,c,islandWant);const N=c.nextLane;
     if(N){const toEnd=l.len-c.s;
      // a signalled junction (shared/road-kit.js): green any move, the arrow only left turns, amber only if it can't stop
-     let go=true;if(l.signal&&N.kind==='path'&&!N.reserved.has(c.id)){const lt=signalFor(l.signal.plan,l.signal.arm,t);go=lt===2||(lt===3&&N.turn==='left')||(lt===1&&l.len-front<c.v*c.v/6+.5);}
+     let go=true,green=false;if(l.signal&&N.kind==='path'&&!N.reserved.has(c.id)){if(c.v<.35&&l.len-front<4)c.queuedAt??=t;const lt=signalFor(l.signal.plan,l.signal.arm,t);green=lt===2;go=green||(lt===3&&N.turn==='left')||(lt===1&&l.len-front<c.v*c.v/6+.5);}
      // a stop sign: stop at the bar (nearly still, within a few metres of the lane's end), then go when the way is free
      if(l.stopSign&&N.kind==='path'&&!N.reserved.has(c.id)&&c.stopped!==l.id){go=false;if(c.v<.35&&l.len-front<4)c.stopped=l.id;}
-     if(go&&N.kind==='path'&&!N.reserved.has(c.id)&&toEnd<=c.v*c.v/(2*DECEL)+c.len/2+4&&N.free(c)&&this.room(N,c))N.reserved.add(c.id);
+     if(go&&N.kind==='path'&&!N.reserved.has(c.id)&&toEnd<=c.v*c.v/(2*DECEL)+c.len/2+4&&N.free(c)&&this.room(N,c)&&
+        !(green&&N.to?.feeders?.length>1&&this.olderQueue(N,c,t)))N.reserved.add(c.id);
      if(N.kind==='path'&&!N.reserved.has(c.id))gap=Math.min(gap,l.len-front-.5);
      else{const r=N.cars.at(-1);if(r)gap=Math.min(gap,l.len-front+r.s-r.len/2-GAP);}
      cap=Math.sqrt(N.limit*N.limit+2*DECEL*Math.max(0,toEnd));}}
-   if(obstacles.length&&c.x!==undefined){const fx=Math.cos(c.yaw),fz=-Math.sin(c.yaw);
-    // An obstacle (as a circle of its half length) counts when all of it is ahead of this car's front and it reaches into
-    // this car's lane; something already beside it (pushing in from the side at a junction) doesn't stop it there,
-    // so the two never wait for each other.
-    for(const o of obstacles){const dx=o.x-c.x,dz=o.z-c.z,along=dx*fx+dz*fz,r=o.len/2;if(along-r<c.len/2-.5||along>OBSTACLE_LOOK)continue;
-     if(Math.abs(dz*fx-dx*fz)<OBSTACLE_HALF+r*.6)gap=Math.min(gap,along-r-c.len/2-1);}}
-   const des=Math.min(this.speed(c,l),cap,Math.sqrt(Math.max(0,6.4*gap))),dv=des-c.v;c.v=Math.max(0,c.v+(dv>0?Math.min(dv,2.4*dt):Math.max(dv,-9*dt)));c.s+=c.v*dt;this.pose(c);
+   if(obstacles.length){
+    if(c.x===undefined)this.pose(c);
+    const fx=Math.cos(c.yaw),fz=-Math.sin(c.yaw);
+    for(const o of obstacles)gap=Math.min(gap,obstacleRoom(c,fx,fz,c.len,o));
+   }
+   const des=Math.min(this.speed(c,l),cap,Math.sqrt(Math.max(0,6.4*gap))),dv=des-c.v;c.v=Math.max(0,c.v+(dv>0?Math.min(dv,2.4*dt):Math.max(dv,-9*dt)));
+   // A late merge, a newly visible car or a long tick can leave less room
+   // than the normal braking ramp needs. Never integrate through a leader.
+   if(c.v*dt>gap)c.v=0;
+   c.s+=c.v*dt;this.pose(c);
   }
   while(C.length&&(C[0].nextLane?C[0].s>l.len:C[0].s-C[0].len/2>l.len)){const c=C.shift();
    if(c.nextLane)this.moveTo(c,l,c.nextLane,c.s-l.len);else{if(l.graph)this.islandCount--;this.release(c);this.all.delete(c.id);}}}
   if(!this.lanes.length){   // no city to drive in from (a world without one): the roads' cars are topped up where their lanes start
    const want=this.islandTarget(hour);
-   for(let tries=0;tries<6&&this.islandCount<want&&this.roadLanes.length;tries++){const l=this.roadLanes[(this.random()*this.roadLanes.length)|0],last=l.cars.at(-1);if((!last||last.s-last.len/2>14)&&(l.feeders||[]).every(f=>!f.cars.length&&!f.reserved?.size)){l.cars.push(this.car(l,0));this.pose(l.cars.at(-1));this.islandCount++;}}
+   for(let tries=0;tries<6&&this.islandCount<want&&this.roadLanes.length;tries++){const l=this.roadLanes[(this.random()*this.roadLanes.length)|0],last=l.cars.at(-1);if((!last||last.s-last.len/2>14)&&(l.feeders||[]).every(f=>!f.cars.length&&!f.reserved?.size)){
+    if(obstacles.length){const entry=l.at(0,{});if(obstacles.some(o=>Math.hypot(o.x-entry.x,o.z-entry.z)<8+o.len/2))continue;}
+    l.cars.push(this.car(l,0));this.pose(l.cars.at(-1));this.islandCount++;}}
    return;}
-  let n=this.all.size-this.islandCount,want=Math.round(this.max*trafficDensity(hour));for(let tries=0;tries<6&&n<want;tries++){const l=this.lanes[(this.random()*this.lanes.length)|0],last=l.cars.at(-1);if((!last||last.s-last.len/2>14)&&l.feeders.every(f=>!f.cars.length&&!f.reserved.size)){l.cars.push(this.car(l,0));this.pose(l.cars.at(-1));n++;}}
+  let n=this.all.size-this.islandCount,want=Math.round(this.max*trafficDensity(hour));for(let tries=0;tries<6&&n<want;tries++){const l=this.lanes[(this.random()*this.lanes.length)|0],last=l.cars.at(-1);if((!last||last.s-last.len/2>14)&&l.feeders.every(f=>!f.cars.length&&!f.reserved.size)){
+    if(obstacles.length){const entry=this.cityPose(l,0,{});if(obstacles.some(o=>Math.hypot(o.x-entry.x,o.z-entry.z)<8+o.len/2))continue;}
+    l.cars.push(this.car(l,0));this.pose(l.cars.at(-1));n++;}}
  }
  moveTo(c,from,N,s){if(from.reserved)from.reserved.delete(c.id);if(!from.graph&&N.graph)this.islandCount++;else if(from.graph&&!N.graph)this.islandCount--;
-  c.lane=N;c.s=s;c.nextLane=undefined;N.cars.push(c);this.pose(c);}
+  c.lane=N;c.s=s;c.nextLane=undefined;c.queuedAt=undefined;N.cars.push(c);this.pose(c);}
 }

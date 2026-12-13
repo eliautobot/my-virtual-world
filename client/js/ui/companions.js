@@ -207,6 +207,14 @@ function closePanel() {
   E.top.querySelector('.party-head')?.classList.remove('on');
   E.top.querySelector('.party-head')?.setAttribute('aria-expanded', 'false');
 }
+function transport() {
+  if (!app.taxi?.available) return '';
+  return '<label class="party-here">Transport <select class="btn small" data-ride aria-label="Preferred transport"><option value="">Automatic</option><option value="cybercab">Cybercab</option><option value="robovan">Robovan</option></select></label>';
+}
+function rideOf(root) {
+  const taxi = root.querySelector('[data-ride]')?.value;
+  return taxi ? { taxi } : {};
+}
 function paintPanel(own) {
   if (!E.pop) return;
   const active = new Set(C.list.map(c => c.agent));
@@ -222,13 +230,16 @@ function paintPanel(own) {
     ${own.length > 1 || C.spot ? `<div class="pp-sec"><div class="pp-sh">${own.length > 1 ? 'Meet up' : 'Send'}</div>
       <div class="party-pick">${own.map(a => `<label class="pp-chip"><input type="checkbox" data-mu="${a.id}"><span>${av(a)}${esc(a.name)}</span></label>`).join('')}</div>
       ${C.spot ? `<div class="party-spot"><span>📍</span><b>${esc(C.spot.name)}</b><button type="button" class="btn small icon" data-a="unspot" aria-label="Name a place instead" title="Name a place instead">✕</button></div>` : placeField('mu')}
+      ${transport()}
       <button type="button" class="btn primary pp-go" data-a="meetup">${own.length > 1 ? 'Meet up there' : 'Send there'}</button></div>` : ''}
     ${C.list.length ? '<div class="pp-sec pp-foot"><button type="button" class="btn small pp-letgo" data-a="all">✋ Let everyone go</button></div>' : ''}`;
   if (html !== E.popHtml) {
     // what is being typed or ticked survives a new list
     const kept = [...E.pop.querySelectorAll('input')].map(x => [x.dataset.place ? `p${x.dataset.place}` : x.dataset.mu ? `m${x.dataset.mu}` : x.dataset.here ? `h${x.dataset.here}` : '', x.type === 'checkbox' ? x.checked : x.value]).filter(k => k[0]);
     const focus = document.activeElement?.closest?.('.party-pop') ? document.activeElement.dataset.place : null;
+    const preferred = rideOf(E.pop);
     E.popHtml = html; E.pop.innerHTML = html;
+    if (preferred.taxi && E.pop.querySelector('[data-ride]')) E.pop.querySelector('[data-ride]').value = preferred.taxi;
     for (const [k, v] of kept) {
       const x = E.pop.querySelector(k[0] === 'p' ? `[data-place="${k.slice(1)}"]` : k[0] === 'm' ? `[data-mu="${k.slice(1)}"]` : `[data-here="${k.slice(1)}"]`);
       if (x) { if (x.type === 'checkbox') x.checked = v; else x.value = v; }
@@ -264,7 +275,7 @@ async function onPanel(e) {
     if (!ids.length) { toast('Tick who meets up', 'bad'); return; }
     const where = C.spot ? { spot: { x: C.spot.x, z: C.spot.z, ctx: -1 } } : placeOf(E.pop, 'mu');
     if (!where) { toast('Name the place to meet', 'bad'); return; }
-    try { const r = await post('/api/companions', { action: 'meetup', agents: ids, ...where }); toast(r.text, 'good', 4200, '👥'); C.spot = null; await refresh(); } catch (err) { toast(err.message, 'bad', 5000); }
+    try { const r = await post('/api/companions', { action: 'meetup', agents: ids, ...where, ...rideOf(E.pop) }); toast(r.text, 'good', 4200, '👥'); C.spot = null; await refresh(); } catch (err) { toast(err.message, 'bad', 5000); }
   }
 }
 /** A place to name: a text field with the city's places to pick from, and the floor being looked at (sim mode). */
@@ -316,6 +327,7 @@ function paintMenu() {
   let body;
   if (m.view === 'send') body = `<div class="pp-body"><button type="button" class="pp-back" data-m="back">‹ Back</button><div class="pp-sh">Send ${esc(rec.name)} to…</div>${placeField('send')}
       <label class="party-here"><input type="checkbox" data-stay="1"> and wait there for me</label>
+      ${transport()}
       <button type="button" class="btn primary pp-go" data-m="send-go">Go</button></div>`;
   else if (m.view === 'with') body = `<div class="pp-body"><button type="button" class="pp-back" data-m="back">‹ Back</button><div class="pp-sh">${esc(rec.name)} goes with…</div>
       ${others.length ? others.map(a => `<button type="button" class="pp-item" role="menuitem" data-m="with-go" data-id="${a.id}">${av(a, 'sm')}<span>${esc(a.name)}</span></button>`).join('') : '<div class="pp-empty">No other agent of yours is in the city.</div>'}</div>`;
@@ -361,7 +373,7 @@ async function onMenu(e) {
   else if (m === 'send-go') {
     const where = placeOf(E.menu, 'send');
     if (!where) { toast('Name the place', 'bad'); return; }
-    ok = await command({ agent: id, action: E.menu.querySelector('[data-stay]')?.checked ? 'stay' : 'go', ...where });
+    ok = await command({ agent: id, action: E.menu.querySelector('[data-stay]')?.checked ? 'stay' : 'go', ...where, ...rideOf(E.menu) });
   }
   if (ok) closeMenu();
 }

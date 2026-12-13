@@ -1,192 +1,427 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
-// Boats in the city's style (the design review 2026-10-03: "animals need to be more detailed ... also for other assets like
-// boats/ferries"): hulls lofted from cross-sections — fine at the bow, flared, a transom at the stern, painted in bands
-// (antifouling, boot top, topsides, sheer stripe) — with their fittings: a sailing dinghy (open cockpit, mast, boom,
-// mainsail and jib in curved cloth), a motor launch (cabin with a raked windscreen, rails, an outboard) and the island
-// ferry (two passenger decks with window bands that light at night, a wheelhouse, funnel, mast with radar, lifeboats,
-// railings and lifebuoys). Bow along +z, the waterline at y = 0. Geometry from FB (render/furniture.js), so the
-// furniture material draws it (aC; windows marked to glow at night).
-import { FB } from './furniture.js';
-
-const TAU = Math.PI * 2;
-/**
- * A hull: L long (z from −L/2 to L/2), B wide, its sheer (deck edge) `free` above the water rising `rise` to the bow,
- * `draft` deep, V-shaped (vee 0 round-bilged … 1 deep V), the transom `transom` of the full beam. bands: the paint from
- * the keel up, [[top y, colour], ...], the last reaching the deck edge.
- * Returns the deck edge points per station [{ z, b, s }] for fittings.
- */
-export function hull(f, { L, B, free, rise = 0.3, draft, vee = 0.4, transom = 0.8, stations = 14, bands, open = false, wall = 0.06 }) {
-  const st = [];
-  for (let i = 0; i <= stations; i++) {
-    const t = i / stations, z = -L / 2 + L * t;
-    // the beam: full amidships, a fine entry to the stem, the transom cut square
-    const fwd = t > 0.55 ? Math.pow(Math.max(0, 1 - (t - 0.55) / 0.45), 0.75) : 1, aft = transom + (1 - transom) * Math.min(1, t / 0.3);
-    const b = B / 2 * Math.min(fwd, aft), s = free + rise * t * t, k = draft * (t > 0.85 ? 1 - (t - 0.85) / 0.15 * 0.8 : 1) * (t < 0.08 ? 0.8 + 2.5 * t : 1);
-    st.push({ z, b: Math.max(b, 0.02), s, k });
-  }
-  // the section, gunwale to keel: flared topsides, a turn of the bilge (round or V), the keel
-  const sec = (S, inset = 0) => {
-    const b = Math.max(0.01, S.b - inset), k = S.k, s = S.s - inset * 0.5;
-    return [[b, s], [b * 0.99, s * 0.45], [b * 0.93, 0], [b * (0.78 - 0.15 * vee), -k * (0.35 + 0.25 * vee)], [b * (0.42 - 0.2 * vee), -k * (0.8 + 0.1 * vee)], [0, -k]].map(([x, y]) => [x, Math.max(y, -k)]);
+// Scheduled island ferry and non-boardable water traffic. Each shape has
+// a lightweight version, with the same waterline, silhouette and colours.
+import {
+  Yard,
+  WHITE,
+  GREY,
+  STEEL,
+  DARK,
+  SEAL,
+  GLASS,
+  WOOD,
+  VINYL,
+  NAVY,
+  GOLD,
+  RED,
+  BLUE,
+  sides,
+  TAU,
+  trunk,
+  pad,
+  tube,
+  ring,
+  rail,
+  cleat,
+  badge,
+  join,
+} from './marine-yard.js';
+import { outboard, hatch, seat, nav } from './marine-fittings.js';
+export const WATERLINES = {
+  dinghy: { L: 4.2, B: 1.62, free: 0.55, rise: 0.12, draft: 0.22, vee: 0.15, transom: 0.72 },
+  launch: { L: 7.5, B: 2.6, free: 1, rise: 0.35, draft: 0.5, vee: 0.75, transom: 0.92 },
+  ferry: { L: 22, B: 7.2, free: 2.3, rise: 0.6, draft: 1.2, vee: 0.35, transom: 0.86 },
+};
+function sail(f, jib) {
+  // The foot, luff and leech all meet their fittings. The billow goes
+  // to zero at the edges. Put the seams in the cloth, not on top of it.
+  const n = f.far ? 3 : 9,
+    camber = jib ? 0.131 : 0.252;
+  const bands = jib
+    ? [[0, RED], [0.072, WHITE], [0.738, NAVY], [0.802, WHITE], [1]]
+    : [[0, NAVY], [0.061, WHITE], [0.092, RED], [0.144, WHITE], [0.635, BLUE], [0.677, NAVY], [0.795, RED], [0.848, WHITE], [1]];
+  const rows = [
+    ...new Set([...bands.map((p) => p[0]), ...Array.from({ length: f.far ? 2 : 15 }, (_, i) => i / (f.far ? 2 : 15))]),
+  ].sort((a, b) => a - b);
+  const cloth = (u, h) => {
+    const width = (jib ? 1.298 : 2.722) * (1 - h) * (1 + 0.116 * h);
+    const edge = jib ? 2.169 - 1.272 * h : 0.87;
+    const z = edge - u * width,
+      y = (jib ? 0.719 : 1.073) + h * (jib ? 4.22 : 4.838) + Math.sin(Math.PI * u) * 0.043 * (1 - h);
+    const x = 0.011 + camber * (1 - h) * Math.sin(u * Math.PI);
+    return [x, y, z];
   };
-  // the sides, band by band (crisp lines between the paints): each band a strip from its lower edge to its upper one,
-  // the section's half-width read off its outline at those heights
-  const xAt = (P, y) => { for (let j = 0; j + 1 < P.length; j++) { const [x0, y0] = P[j], [x1, y1] = P[j + 1]; if (y <= y0 && y >= y1) return y0 === y1 ? x0 : x0 + (x1 - x0) * (y - y0) / (y1 - y0); } return 0; };
-  const slope = (P, y) => { const e = 0.05, a = xAt(P, y + e), b = xAt(P, y - e); return [1, -(a - b) / (2 * e)]; };   // outward normal (x, y), unnormalised
-  for (let bI = 0; bI < bands.length; bI++) {
-    const lo = bI ? bands[bI - 1][0] : -1e3, hi = bands[bI][0], col = bands[bI][1];
-    const strip = st.map(S => { const P = sec(S), y0 = Math.max(-S.k, Math.min(S.s, lo)), y1 = Math.max(-S.k, Math.min(S.s, hi)); return { S, P, ys: [y0, (y0 + y1) / 2, y1] }; });
-    f.col(col);
-    for (const side of [1, -1]) {
-      const rows = strip.map(({ S, P, ys }) => ys.map(y => { const [nx, ny] = slope(P, y); return f.vert(side * xAt(P, y), y, S.z, side * nx, ny, 0); }));
-      for (let i = 0; i + 1 < rows.length; i++) for (let j = 0; j < 2; j++) { f.tri(rows[i][j], rows[i + 1][j], rows[i + 1][j + 1]); f.tri(rows[i][j], rows[i + 1][j + 1], rows[i][j + 1]); }
+  for (let j = 1; j < rows.length; j++) {
+    const lo = rows[j - 1],
+      hi = rows[j];
+    const base = bands.findLast(([p]) => lo >= p)[1];
+    for (const s of sides) {
+      f.col(base);
+      join(
+        f,
+        [lo, hi].map((h) =>
+          Array.from({ length: n + 1 }, (_, i) => {
+            const u = i / n,
+              [x, y, z] = cloth(u, h);
+            return f.vert(x, y, z, s, 0.029 * s, (Math.cos(Math.PI * u) * camber * Math.PI * s) / (jib ? 1.298 : 2.722));
+          })
+        )
+      );
+    }
+    if (!f.far && j % 2 === 0 && hi < 0.93)
+      tube(
+        f,
+        Array.from({ length: n + 1 }, (_, i) => cloth(i / n, hi)),
+        0.0045,
+        '#b2babd',
+        4
+      );
+  }
+}
+export function dinghy(far = false) {
+  const f = new Yard(far);
+  const st = f.hull(WATERLINES.dinghy, {
+    body: '#28589a',
+    accent: '#e46839',
+    cap: WOOD,
+    sole: WOOD,
+    wall: 0.096,
+    floors: [[-2.1, 2.1, 0.176]],
+    rake: 0.023,
+  });
+  f.col(STEEL).cyl(0, 0.897, 0.047, 0.163, 6, far ? 6 : 12, 0.028);
+  f.col(STEEL).rod([0, 1.062, 0.897], [0, 1.062, -1.894], 0.032, 7);
+  sail(f, false);
+  sail(f, true);
+  tube(
+    f,
+    [
+      [0, 0.658, 2.154],
+      [0, 4.92, 0.896],
+      [0, 5.399, 0.896],
+    ],
+    0.009,
+    STEEL,
+    5
+  );
+  pad(f, 0, 0.177, 0.332, 0.173, 0.251, 1.311, 0.041, WHITE);
+  for (const z of [-1.302, -0.097]) pad(f, 0, 0.394, z, z < -1 ? 1.312 : 1.521, 0.069, 0.285, 0.05, WOOD);
+  f.col(NAVY).boxC(0, 0.02, -2.139, 0.032, 0.48, 0.075);
+  f.col(WOOD).rod([0, 0.427, -2.177], [0.129, 0.676, -1.02], 0.029);
+  if (!far) {
+    for (const s of sides) {
+      const q = st.find((q) => q.z > 0.25);
+      tube(
+        f,
+        [
+          [s * (q.b - 0.038), q.s, q.z],
+          [0, 4.027, 0.89],
+        ],
+        0.008,
+        STEEL,
+        4
+      );
+      const pts = st.filter((q) => q.z > -1.8 && q.z < 0.63).map((q) => [s * (q.b - 0.149), q.s - 0.092, q.z]);
+      tube(f, pts, 0.092, WOOD, 8);
+      tube(
+        f,
+        [
+          [0, 0.719, 0.865],
+          [s * 0.543, 0.559, -0.18],
+          [s * 0.615, 0.387, -0.839],
+        ],
+        0.008,
+        RED,
+        5
+      );
+      for (const q of [st[3], st[21]]) cleat(f, s * (q.b - 0.038), q.s, q.z, 0.66);
+    }
+    f.col(GREY).rod([0, 0.41, -1.303], [0, 1.069, -1.62], 0.011, 5);
+    f.col(NAVY).cyl(0, -1.289, 0.062, 0.451, 0.517, 9);
+    f.col(RED).quad(
+      [
+        [0, 5.975, 0.901],
+        [0, 5.879, 0.883],
+        [0, 5.864, 0.428],
+        [0, 5.935, 0.551],
+      ],
+      [1, 0, 0]
+    );
+  }
+  return f.build().geo;
+}
+// Cabin launch: sweeping wraparound windscreen, two skylights and a
+// transom bench. The swim step straddles the single outboard.
+export function launch(far = false) {
+  const f = new Yard(far);
+  const st = f.hull(WATERLINES.launch, {
+    body: NAVY,
+    edge: WHITE,
+    accent: GOLD,
+    cap: WOOD,
+    sole: WOOD,
+    wall: 0.114,
+    rake: 0.045,
+    floors: [
+      [-3.75, 1.319, 0.452],
+      [1.319, 3.75, 1.049],
+    ],
+    marks: [1.5, 2.912],
+  });
+  trunk(
+    f,
+    [
+      [0.449, 0, -0.15, 0.849, 1.774, 0.251],
+      [1.072, 0, -0.091, 0.934, 1.842, 0.294],
+      [1.288, 0, -0.077, 0.927, 1.73, 0.279, NAVY],
+      [1.384, 0, -0.08, 0.929, 1.721, 0.294, GLASS],
+      [2.188, 0, -0.357, 0.878, 1.352, 0.285, WHITE],
+      [2.263, 0, -0.353, 0.884, 1.361, 0.283],
+    ],
+    WHITE,
+    5
+  );
+  trunk(
+    f,
+    [
+      [2.212, 0, -0.437, 0.963, 1.642, 0.269, NAVY],
+      [2.262, 0, -0.422, 0.997, 1.7, 0.307, WHITE],
+      [2.341, 0, -0.445, 0.936, 1.606, 0.354],
+      [2.376, 0, -0.438, 0.797, 1.448, 0.393],
+    ],
+    WHITE,
+    4
+  );
+  for (const s of sides) {
+    const fore = st.filter((q) => q.z > 1.05 && q.b > 0.15).map((q) => [s * (q.b - 0.057), q.s - 0.017, q.z + q.dz]);
+    rail(f, fore, 0.484, 0.91, 0.021, far ? 1 : 2);
+    f.col(WHITE).rod([s * 0.916, 1.326, 0.64], [s * 0.866, 2.255, 0.176], 0.037, 6);
+    f.col(NAVY).rod([s * 0.916, 1.326, -0.793], [s * 0.866, 2.237, -0.924], 0.032, 6);
+    pad(f, s * 0.812, 0.474, -3.982, 0.613, 0.117, 0.612, 0.088, WHITE);
+    if (!far) {
+      pad(f, s * 0.812, 0.591, -3.982, 0.554, 0.029, 0.561, 0.077, WOOD);
+      tube(
+        f,
+        [
+          [s * 0.73, 2.33, -1.629],
+          [s * 0.73, 2.462, -1.514],
+          [s * 0.73, 2.462, 0.758],
+          [s * 0.73, 2.33, 0.898],
+        ],
+        0.019,
+        STEEL
+      );
+      pad(f, s * 0.324, 2.369, 0.236, 0.502, 0.039, 0.71, 0.062, GLASS);
+      f.col(WHITE).rod([s * 0.022, 1.31, 1.708], [s * 0.022, 2.225, 0.97], 0.024, 6);
+      for (const z of [-1.445, -0.669, 0.187]) f.col(STEEL).rod([s * 0.936, 0.958, z], [s * 0.946, 1.159, z], 0.04);
+      nav(f, s * 0.887, 2.323, 0.654, s);
+      tube(
+        f,
+        [
+          [s * 0.559, 2.345, -1.339],
+          [s * 0.42, 2.842, -1.487],
+          [0, 2.842, -1.487],
+        ],
+        0.049,
+        STEEL
+      );
+      cleat(f, s * 1.2, 1.046, -1.814);
+      cleat(f, s * 1.246, 1.085, 0.026);
     }
   }
-  // the transom: the stern's section closed off
-  const T = st[0], TP = sec(T), tr = [];
-  const bandAt = y => (bands.find(b => y <= b[0] + 1e-6) || bands.at(-1))[1];
-  for (const side of [1, -1]) for (let j = 0; j < TP.length; j++) { const [x, y] = side > 0 ? TP[j] : TP[TP.length - 1 - j]; f.col(bandAt(y)); tr.push(f.vert(side * x, y, T.z, 0, 0, -1)); }
-  f.col(bandAt(0.5)); const tc = f.vert(0, (T.s - T.k) / 2, T.z, 0, 0, -1);
-  for (let j = 0; j + 1 < tr.length; j++) f.tri(tc, tr[j + 1], tr[j]);
-  f.tri(tc, tr[0], tr[tr.length - 1]);   // (and its top, between the gunwales: left out, it was a V-shaped hole in the stern, 2026-10-15)
-  if (open) {
-    // an open boat: the inside of the hull and a floor
-    for (let i = 0; i + 1 < st.length; i++) {
-      const A = sec(st[i], wall), Bq = sec(st[i + 1], wall);
-      for (const side of [1, -1]) {
-        f.col('#e9e4d8');
-        const a0 = f.vert(side * A[0][0], A[0][1], st[i].z, -side, 0, 0), a1 = f.vert(side * A[2][0], 0.12, st[i].z, -side, 0.4, 0);
-        const b0 = f.vert(side * Bq[0][0], Bq[0][1], st[i + 1].z, -side, 0, 0), b1 = f.vert(side * Bq[2][0], 0.12, st[i + 1].z, -side, 0.4, 0);
-        f.tri(a0, b0, b1); f.tri(a0, b1, a1);
-        // the gunwale's top edge
-        f.col('#9a7650');
-        const g0 = f.vert(side * st[i].b, st[i].s, st[i].z, 0, 1, 0), g1 = f.vert(side * st[i + 1].b, st[i + 1].s, st[i + 1].z, 0, 1, 0);
-        f.tri(a0, g0, g1); f.tri(a0, g1, b0);
+  f.push(0, 0.75, -3.763);
+  outboard(f, true);
+  f.pop();
+  pad(f, 0, 0.44, -3.32, 1.774, 0.35, 0.55, 0.079, WHITE);
+  seat(f, 0, 0.787, -3.294, 1.731, 0.525);
+  if (!far) {
+    pad(f, 0, 2.822, -1.483, 0.484, 0.133, 0.431, 0.153, WHITE);
+    f.col(DARK).boxC(0, 1.257, -1.881, 0.312, 0.782, 0.072);
+    f.col(GLASS, 0, 12).boxC(0, 1.645, -1.955, 0.268, 0.31, 0.009);
+    f.col(STEEL).boxC(0.215, 1.188, -1.974, 0.061, 0.021, 0.015);
+    hatch(f, 0, 1.049, 2.317, 0.867, 0.764, GLASS);
+    badge(f, 4, 0, 1.518, -1.968, 0.444, 0.082);
+  }
+  return f.build().geo;
+}
+// One passenger saloon with rounded corner windows and inset mullions.
+function saloon(f, y, w, d, z, h, deck, bridge = false) {
+  const lip = bridge ? 0.185 : -0.197;
+  trunk(
+    f,
+    [
+      [y - 0.055, 0, z, w, d, 0.65],
+      [y + h * 0.316, 0, z, w, d, 0.634, NAVY],
+      [y + h * 0.381, 0, z, w + 0.018, d + 0.018, 0.644, GLASS],
+      [y + h * 0.874, 0, z, w + lip * 0.45, d + lip, 0.649, NAVY],
+      [y + h * 0.912, 0, z, w + lip * 0.45, d + lip, 0.656],
+      [y + h, 0, z, w + lip * 0.45, d + lip, 0.656],
+    ],
+    WHITE,
+    5
+  );
+  trunk(
+    f,
+    [
+      [y + h - 0.08, 0, z, w + 0.258, d + 0.346, 0.636, NAVY],
+      [y + h + 0.088, 0, z, w + 0.258, d + 0.346, 0.636, WHITE],
+      [y + h + 0.193, 0, z, w + 0.167, d + 0.278, 0.633, deck],
+    ],
+    WHITE,
+    4
+  );
+  if (f.far) return;
+  for (const s of sides) {
+    const count = Math.ceil((2 * d - 1.58) / 1.534);
+    const panel = (d * 2 - 1.58) / count;
+    for (let j = 0; j < count; j++) {
+      const a = z - d + 0.79 + j * panel,
+        b = a + panel - 0.094;
+      const x = s * (w + 0.028),
+        xt = s * (w + lip * 0.45 + 0.011);
+      f.col(GLASS, 0, 12).quad(
+        [
+          [x, y + h * 0.391, a],
+          [x, y + h * 0.391, b],
+          [xt, y + h * 0.87, b],
+          [xt, y + h * 0.87, a],
+        ],
+        [s, 0.07, 0]
+      );
+      f.col(bridge ? DARK : WHITE).rod([x, y + h * 0.365, a - 0.048], [xt, y + h * 0.89, a - 0.048], 0.039, 5);
+    }
+    for (let i = -2; i <= 2; i++) {
+      const x = i * (w - 0.76) * 0.478;
+      f.col(WHITE).rod([x, y + h * 0.362, z + s * (d + 0.029)], [x, y + h * 0.91, z + s * (d + lip + 0.017)], 0.048, 6);
+    }
+  }
+}
+export function ferry(far = false) {
+  const f = new Yard(far),
+    c = '#137b8a';
+  const st = f.hull(WATERLINES.ferry, {
+    body: '#154268',
+    accent: '#e5b052',
+    edge: WHITE,
+    boot: '#a4382a',
+    cap: WHITE,
+    sole: '#9daeb2',
+    rake: 0.037,
+    wall: 0.233,
+    floors: [[-11, 11, 2.137]],
+  });
+  saloon(f, 2.121, 2.781, 6.648, -1.871, 2.382, '#abb8bd');
+  saloon(f, 4.676, 2.475, 4.327, -0.421, 2.062, WHITE);
+  saloon(f, 6.918, 1.891, 1.577, 1.635, 1.788, WHITE, true);
+  // Tapered stack and crown. The stern's upper observation deck is open.
+  trunk(
+    f,
+    [
+      [6.902, 0, -2.443, 0.726, 1.151, 0.474, NAVY],
+      [7.26, 0, -2.54, 0.712, 1.101, 0.459, c],
+      [8.284, 0, -2.839, 0.574, 0.842, 0.42, WHITE],
+      [8.434, 0, -2.88, 0.559, 0.82, 0.416, RED],
+      [8.801, 0, -2.969, 0.532, 0.768, 0.384, DARK],
+      [9.067, 0, -3.046, 0.497, 0.727, 0.371],
+    ],
+    NAVY
+  );
+  f.col(WHITE).cyl(0, 1.772, 0.11, 8.787, 11.057, 9, 0.049);
+  f.col(WHITE).rod([-0.811, 10.21, 1.772], [0.811, 10.21, 1.772], 0.051, 6);
+  f.col('#fff2cf', 0, 2).sph(0, 11.067, 1.772, 0.098, 0.11, 0.098, 7, 5);
+  for (const s of sides) {
+    const pts = st.filter((q) => q.b > 0.37).map((q) => [s * (q.b - 0.119), q.s, q.z + q.dz]);
+    rail(f, pts, 0.86, 1.9, 0.036, far ? 1 : 3);
+    rail(
+      f,
+      [
+        [s * 2.745, 4.68, -8.498],
+        [s * 2.787, 4.68, -4.401],
+        [s * 2.787, 4.68, 3.993],
+      ],
+      0.997,
+      2,
+      0.033,
+      far ? 1 : 2
+    );
+    const x = s * 2.292;
+    // Enclosed life rafts with mounting cradles on the aft promenade.
+    for (const z of [-2.309, -3.875]) {
+      f.col(STEEL).boxC(x, 7.049, z, 0.264, 0.123, 0.438);
+      pad(f, x, 7.146, z, 0.618, 0.39, 1.31, 0.247, '#f0642e', 0.101);
+      if (!far) for (const u of [-0.294, 0.294]) f.col(WHITE).boxC(x, 7.342, z + u, 0.317, 0.202, 0.039);
+    }
+    if (far) continue;
+    for (const q of [st[3], st[10], st[17], st[22]]) {
+      const x = s * (q.b + 0.077),
+        z = q.z + q.dz;
+      f.col(DARK).rod([x, 1.1, z - 0.186], [x, q.s + 0.018, z], 0.126, 8);
+      f.col(STEEL).rod([x, q.s, z], [x - s * 0.17, q.s + 0.044, z], 0.037);
+    }
+    for (const z of [-6.68, -0.18, 2.511]) {
+      f.push(s * 2.837, 5.161, z, Math.PI * 0.5);
+      ring(f, 0, 0, 0, 0.274, 0.057, RED);
+      for (let a = 0; a < 4; a++) {
+        const u = Math.sin((a * TAU) / 4),
+          v = Math.cos((a * TAU) / 4);
+        f.col(WHITE).rod(
+          [0.274 * u - 0.041 * v, 0.274 * v + 0.041 * u, 0],
+          [0.274 * u + 0.041 * v, 0.274 * v - 0.041 * u, 0],
+          0.061,
+          7
+        );
       }
-      f.col('#c9b28c');
-      const fl = [[-A[2][0], st[i].z], [A[2][0], st[i].z], [Bq[2][0], st[i + 1].z], [-Bq[2][0], st[i + 1].z]].map(([x, z]) => f.vert(x, 0.12, z, 0, 1, 0));
-      f.tri(fl[0], fl[1], fl[2]); f.tri(fl[0], fl[2], fl[3]);
+      f.pop();
     }
-  } else {
-    // a deck over it, with a slight camber
-    f.col('#d9d2c4');
-    for (let i = 0; i + 1 < st.length; i++) {
-      const a = st[i], b = st[i + 1];
-      const v = [f.vert(-a.b, a.s, a.z, 0, 1, 0), f.vert(0, a.s + a.b * 0.04, a.z, 0, 1, 0), f.vert(a.b, a.s, a.z, 0, 1, 0), f.vert(-b.b, b.s, b.z, 0, 1, 0), f.vert(0, b.s + b.b * 0.04, b.z, 0, 1, 0), f.vert(b.b, b.s, b.z, 0, 1, 0)];
-      f.tri(v[0], v[1], v[4]); f.tri(v[0], v[4], v[3]); f.tri(v[1], v[2], v[5]); f.tri(v[1], v[5], v[4]);
+    nav(f, s * 1.823, 8.888, 2.738, s, 0.078);
+    for (const z of [-7.608, -6.594, -5.58]) {
+      f.col(DARK).boxC(s * 0.863, 4.856, z, 0.552, 0.177, 0.203);
+      pad(f, s * 0.863, 5.025, z, 1.255, 0.088, 0.44, 0.061, WOOD);
+      f.col(WHITE).boxC(s * 0.863, 5.198, z - 0.192, 0.612, 0.201, 0.051);
     }
-  }
-  return st;
-}
-/** A rail along deck-edge points: posts and a top rail (thin rods). */
-export function rail(f, pts, h, col = '#d7dbe0', every = 1.4) {
-  f.col(col);
-  let acc = every;
-  for (let i = 0; i + 1 < pts.length; i++) {
-    const [ax, ay, az] = pts[i], [bx, by, bz] = pts[i + 1], L = Math.hypot(bx - ax, bz - az);
-    f.rod([ax, ay + h, az], [bx, by + h, bz], 0.025, 4);
-    for (acc += L; acc >= every; acc -= every) { const t = 1 - (acc - every) / L; f.rod([ax + (bx - ax) * t, ay + (by - ay) * t, az + (bz - az) * t], [ax + (bx - ax) * t, ay + (by - ay) * t + h, az + (bz - az) * t], 0.02, 4); }
-  }
-}
-/** Curved sail cloth over a triangle (tack, head, clew), bellied `camber` to one side; both faces; seams across it. */
-function sail(f, tack, head, clew, camber, col = '#fbfaf6', seam = '#e2dfd6') {
-  const N = 6, M = 4, grid = [];
-  for (let i = 0; i <= N; i++) {
-    const u = i / N, row = [];
-    for (let j = 0; j <= M; j++) {
-      const v = j / M * (1 - u);
-      const p = [0, 1, 2].map(k => tack[k] + (head[k] - tack[k]) * u + (clew[k] - tack[k]) * v);
-      const belly = Math.sin(Math.PI * Math.min(1, v / Math.max(1e-3, 1 - u))) * (1 - u * 0.7) * camber;
-      p[0] += belly;
-      row.push(p);
+    const x0 = s * 2.488;
+    for (let j = 0; j < 10; j++) f.col(GREY).boxC(x0, 2.21 + j * 0.263, -10.631 + j * 0.23, 0.292, 0.067, 0.129);
+    for (const side of sides) {
+      const u = x0 + side * 0.24;
+      f.col(NAVY).rod([u, 2.111, -10.634], [u, 4.647, -8.425], 0.061, 6);
+      tube(
+        f,
+        [
+          [u, 2.118, -10.636],
+          [u, 3.017, -10.636],
+          [u, 5.56, -8.461],
+          [u, 4.619, -8.461],
+        ],
+        0.039,
+        STEEL
+      );
     }
-    grid.push(row);
+    const end = st.find((q) => q.z > 7.3);
+    cleat(f, s * (end.b - 0.135), end.s, end.z + end.dz, 2.8);
+    badge(f, 5, s * 2.792, 2.675, -1.029, 3.551, 0.433, s);
+    badge(f, 6, s * 1.902, 7.262, 1.584, 1.376, 0.243, s);
   }
-  for (const side of [1, -1]) for (let i = 0; i < N; i++) for (let j = 0; j < M; j++) {
-    const q = [grid[i][j], grid[i + 1][j], grid[i + 1][Math.min(j + 1, M)], grid[i][j + 1]];
-    f.col(i % 2 ? seam : col);
-    const v = q.map(p => f.vert(p[0] + side * 0.005, p[1], p[2], side, 0, 0));
-    f.tri(v[0], v[1], v[2]); f.tri(v[0], v[2], v[3]);
+  if (!far) {
+    rail(
+      f,
+      [
+        [-2.776, 4.677, -8.538],
+        [0, 4.677, -8.538],
+        [2.776, 4.677, -8.538],
+      ],
+      0.993,
+      1.2,
+      0.036,
+      2
+    );
+    f.col(DARK).boxC(0, 3.459, -8.527, 0.88, 1.296, 0.09);
+    for (const s of sides) f.col(GLASS, 0, 12).boxC(s * 0.421, 3.376, -8.622, 0.382, 1.12, 0.011);
+    badge(f, 14, 0, 1.391, -11.005, 3.818, 0.496);
+    f.col(WHITE).cyl(0, 1.772, 0.222, 9.453, 9.726, 12);
+    f.col(WHITE).boxC(0, 9.737, 1.779, 1.417, 0.085, 0.113);
+    pad(f, 0, 2.125, 7.884, 1.18, 0.57, 0.996, 0.166, DARK);
+    f.col(STEEL).rod([-0.817, 2.763, 7.878], [0.817, 2.763, 7.878], 0.236, 10);
+    for (const s of sides) f.col(DARK).cyl(s * 0.841, 7.881, 0.286, 2.149, 2.98, 10);
   }
-}
-
-/** A sailing dinghy, 4.2 m. */
-export function dinghy() {
-  const f = new FB();
-  hull(f, { L: 4.2, B: 1.62, free: 0.55, rise: 0.12, draft: 0.22, vee: 0.15, transom: 0.72, open: true, bands: [[0.02, '#1d4e89'], [0.42, '#f4f1ea'], [9, '#1d4e89']] });
-  f.col('#a07a52'); f.box(-0.7, 0.32, -0.15, 0.7, 0.36, 0.1);                         // thwart
-  f.col('#8a6a48'); f.box(-0.05, 0.12, 0.2, 0.05, 0.42, 0.9);                          // centreboard case
-  f.col('#c8c3b8'); f.lathe(0, 0.95, [[0.055, 0.12], [0.045, 3.0], [0.03, 6.0]], 8);   // mast
-  f.rod([0, 1.15, 0.95], [0, 1.0, -1.8], 0.035, 6);                                     // boom
-  sail(f, [0.02, 1.2, 0.9], [0.02, 5.9, 0.9], [0.02, 1.05, -1.75], 0.28);              // mainsail
-  sail(f, [0.02, 0.6, 2.0], [0.02, 4.6, 0.98], [0.02, 0.75, 0.75], 0.18);              // jib
-  f.col('#8a6a48'); f.box(-0.03, -0.45, -2.2, 0.03, 0.5, -2.05); f.rod([0, 0.5, -2.1], [0, 0.55, -1.3], 0.025, 5);   // rudder, tiller
-  return f.build().geo;
-}
-
-/** A motor launch, 7.5 m. */
-export function launch() {
-  const f = new FB();
-  const st = hull(f, { L: 7.5, B: 2.6, free: 1.0, rise: 0.35, draft: 0.5, vee: 0.75, transom: 0.92, bands: [[-0.05, '#8a2a24'], [0.12, '#c0392b'], [0.85, '#ffffff'], [9, '#1d4e89']] });
-  // cabin: walls, a raked windscreen of glass, a roof overhanging it
-  f.col('#efece6'); f.box(-0.95, 1.0, -1.6, 0.95, 1.9, 0.9);
-  f.col('#4d6a82');
-  const w = [[-0.95, 1.9, 0.9], [0.95, 1.9, 0.9], [0.9, 1.45, 1.55], [-0.9, 1.45, 1.55]].map(p => f.vert(p[0], p[1], p[2], 0, 0.6, 0.8));
-  f.tri(w[0], w[1], w[2]); f.tri(w[0], w[2], w[3]);
-  f.col('#efece6'); f.box(-0.9, 1.0, 0.9, 0.9, 1.45, 1.55);
-  f.col('#24384d'); f.box(-0.97, 1.45, -1.4, 0.97, 1.75, 0.7);                         // side windows
-  f.col('#f6f4f0'); f.box(-1.05, 1.9, -1.8, 1.05, 2.0, 1.0);                           // roof
-  // rails round the foredeck and the stern
-  const fwd = st.filter(S => S.z > 1.2).map(S => [S.b - 0.08, S.s, S.z]);
-  rail(f, fwd, 0.55); rail(f, fwd.map(([x, y, z]) => [-x, y, z]), 0.55);
-  // the outboard: a cowled engine on the transom, its leg into the water
-  f.col('#2b2e33'); f.box(-0.28, 0.75, -4.15, 0.28, 1.35, -3.65); f.col('#3a3e45'); f.box(-0.08, -0.35, -4.0, 0.08, 0.8, -3.85);
-  f.col('#ffd166', 0, 2); f.cyl(0, 1.0, 0.05, 2.0, 2.12, 6);                           // navigation light
-  return f.build().geo;
-}
-
-/** The island ferry, 22 m. */
-export function ferry() {
-  const f = new FB();
-  const st = hull(f, { L: 22, B: 7.2, free: 2.3, rise: 0.6, draft: 1.2, vee: 0.35, transom: 0.86, stations: 18, bands: [[-0.1, '#8a2a24'], [0.35, '#1d3557'], [1.95, '#f3f1ec'], [9, '#c0392b']] });
-  // main deck saloon and the upper deck, window bands (lit at night)
-  const deck = (x0, y0, z0, x1, y1, z1) => {
-    f.col('#f1efe9'); f.box(x0, y0, z0, x1, y1, z1);
-    f.col('#2d4256', 0, 2); for (const sx of [x0 - 0.02, x1 + 0.02]) f.box(sx - 0.01, y0 + (y1 - y0) * 0.38, z0 + 0.4, sx + 0.01, y0 + (y1 - y0) * 0.78, z1 - 0.4);
-    f.col('#2d4256', 0, 2); f.box(x0 + 0.4, y0 + (y1 - y0) * 0.38, z1 + 0.01, x1 - 0.4, y0 + (y1 - y0) * 0.78, z1 + 0.03);
-    f.col('#e4e1da'); f.box(x0 - 0.15, y1, z0 - 0.15, x1 + 0.15, y1 + 0.18, z1 + 0.15);   // roof edge
-    // mullions between the windows
-    f.col('#f1efe9'); for (let z = z0 + 1.6; z < z1 - 0.6; z += 1.6) for (const sx of [x0 - 0.04, x1 + 0.04]) f.box(sx - 0.02, y0 + (y1 - y0) * 0.35, z - 0.06, sx + 0.02, y0 + (y1 - y0) * 0.8, z + 0.06);
-  };
-  deck(-3.0, 2.3, -8.5, 3.0, 4.7, 5.5);
-  deck(-2.4, 4.88, -6.0, 2.4, 6.9, 2.0);
-  // the wheelhouse at the front of the upper deck, glass all round
-  f.col('#ffffff'); f.box(-1.6, 6.9, 0.4, 1.6, 8.5, 2.6);
-  f.col('#2d4256', 0, 2); f.box(-1.65, 7.6, 0.6, 1.65, 8.25, 2.65);
-  f.col('#e4e1da'); f.box(-1.8, 8.5, 0.2, 1.8, 8.65, 2.85);
-  // funnel: an oval stack with a black cap, the company's band
-  f.col('#c0392b'); f.lathe(0, -4.2, [[0.9, 6.9], [0.85, 8.6], [0.8, 9.4]], 14);
-  f.col('#f3f1ec'); f.lathe(0, -4.2, [[0.87, 8.0], [0.86, 8.4]], 14);
-  f.col('#1f2226'); f.lathe(0, -4.2, [[0.82, 9.35], [0.84, 9.8], [0, 9.82]], 14);
-  // mast with a radar bar and lights
-  f.col('#d7dbe0'); f.rod([0, 8.65, 1.6], [0, 11.6, 1.6], 0.07, 6); f.rod([-0.9, 10.6, 1.6], [0.9, 10.6, 1.6], 0.05, 5);
-  f.col('#ffffff', 0, 2); f.cyl(0, 1.6, 0.09, 11.6, 11.8, 8);
-  // lifeboats on the upper deck's sides, orange, on their davits
-  for (const s of [-1, 1]) {
-    f.push(s * 2.9, 5.3, -3.2);
-    f.col('#e8742d'); f.lathe(0, 0, [[0, -0.35], [0.45, -0.25], [0.55, 0.05], [0.5, 0.3], [0, 0.35]], 10);
-    f.pop();
-    f.col('#d7dbe0'); f.rod([s * 2.4, 4.9, -4.2], [s * 2.9, 5.9, -4.2], 0.05, 5); f.rod([s * 2.4, 4.9, -2.2], [s * 2.9, 5.9, -2.2], 0.05, 5);
-  }
-  // railings: round the foredeck, the open stern and the upper deck
-  const edge = st.filter(S => S.z > 5.6 || S.z < -8.6).map(S => [S.b - 0.12, S.s, S.z]);
-  const fore = edge.filter(p => p[2] > 0), aft = edge.filter(p => p[2] < 0);
-  for (const L of [fore, aft]) { rail(f, L, 1.0); rail(f, L.map(([x, y, z]) => [-x, y, z]), 1.0); }
-  rail(f, [[-2.4, 6.9, 2.0], [2.4, 6.9, 2.0]], 1.0); rail(f, [[2.4, 6.9, 2.0], [2.4, 6.9, -6.0]], 1.0); rail(f, [[-2.4, 6.9, 2.0], [-2.4, 6.9, -6.0]], 1.0); rail(f, [[-2.4, 6.9, -6.0], [2.4, 6.9, -6.0]], 1.0);
-  // lifebuoys on the saloon's sides
-  for (const s of [-1, 1]) for (const z of [-5, 1.5]) { f.push(s * 3.05, 3.2, z, s * Math.PI / 2); f.col('#e8742d'); f.lathe(0, 0, [[0.18, -0.06], [0.3, -0.06], [0.3, 0.06], [0.18, 0.06], [0.18, -0.06]], 12); f.pop(); }
-  // anchor and bollards on the foredeck
-  f.col('#2b2e33'); for (const s of [-1, 1]) { f.cyl(s * 1.6, 8.5, 0.12, st.at(-4).s, st.at(-4).s + 0.4, 8); f.cyl(s * 1.6, -9.6, 0.12, st[2].s, st[2].s + 0.4, 8); }
-  void TAU;
   return f.build().geo;
 }

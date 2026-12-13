@@ -87,7 +87,7 @@ function span(G, s0, s1, dir) { const d = (s1 - s0) * dir; return G.closed ? ((d
  * The quickest way along the roads from (ax, az) to (bx, bz): the road nearest each (within `reach` m), then by the
  * roads' speed limits. [{ id, s0, s1, dir, len, from, to }] (from/to: junction keys, 'A'/'B' at the ends), or null.
  */
-export function roadRoute(net, ax, az, bx, bz, { reach = 60, grid = null } = {}) {
+export function roadRoute(net, ax, az, bx, bz, { reach = 60, grid = null, fixedPickup = false } = {}) {
   const A = net.nearest(ax, az, reach), B = net.nearest(bx, bz, reach);
   if (!A || !B) return null;
   const g = graphOf(net, grid), lim = id => net.profiles[net.get(id).profile].speedLimit;
@@ -123,7 +123,7 @@ export function roadRoute(net, ax, az, bx, bz, { reach = 60, grid = null } = {})
     if (k === 'B') break;
     const out = [...(k === 'A' ? extra.get('A') || [] : adj(k)), ...(intoB.get(k) || [])];
     for (const e of out) {
-      if (done.has(e.to)) continue;
+      if (done.has(e.to) || (fixedPickup && k === 'A' && sA && e.dir !== sA)) continue;
       const turn = k === 'A' ? 0 : 2;   // (s: a junction costs a little: the straighter way wins a near tie)
       const d = best + e.cost + turn;
       if (d < (dist.get(e.to) ?? Infinity)) { dist.set(e.to, d); via.set(e.to, e); open.add(e.to); }
@@ -251,7 +251,7 @@ export function withLegs(path, head = null, tail = null) {
 }
 
 /** The light a stop shows at time t: 0 red, 1 amber, 2 green, 3 left arrow. */
-function lightAt(st, plans, t) {
+export function lightAt(st, plans, t) {
   if (st.city) return sigLight(st.city.ix, t, st.city.axis);
   const P = plans.get(st.key); return P ? signalFor(P, st.arm, t) : 2;
 }
@@ -261,9 +261,14 @@ function lightAt(st, plans, t) {
  * bar, a left turn also goes on its arrow, a stop sign stops it first), to a stop at the end. Knots { ks: [arc length],
  * ts: [time] } kept where its speed changes (straight lines between them in time), t1 when it has stopped there.
  */
-export function driveTimetable(path, t0, { plans = new Map() } = {}) {
-  const { S, vmax, stops, len } = path, D = DRIVE, dt = D.dt, ks = [0], ts = [t0];
-  let s = 0, v = 0, t = t0, next = 0, waited = 0, lastV = 0, lastT = t0, here = 0;
+// A traffic correction continues at the current distance and speed. Predict
+// the leader only briefly; the live fleet is sampled again before expiry.
+// Re-run downstream lights at the new arrival times, not at the old ETA.
+export function driveTimetable(path, t0, { plans = new Map(), carLen = DRIVE.carLen, resume, leader } = {}) {
+  const { S, vmax, stops, len } = path, D = DRIVE, dt = D.dt;
+  let s = resume?.s ?? 0, v = resume?.v ?? 0, t = t0, next = 0, waited = 0, lastV = v, lastT = t0, here = 0;
+  const ks = [s], ts = [t0];
+  if (resume) while (next < stops.length && stops[next].s < s + carLen / 2) next++;
   const limitAt = x => { let lo = 0, hi = S.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (S[m] <= x) lo = m; else hi = m - 1; } return Math.min(vmax[lo], vmax[Math.min(lo + 1, vmax.length - 1)]); };
   for (let guard = 0; guard < 40000; guard++) {
     // as fast as the road here and the slower stretches ahead allow (slowing in time for them), and the end
@@ -271,28 +276,138 @@ export function driveTimetable(path, t0, { plans = new Map() } = {}) {
     while (here < S.length - 1 && S[here + 1] <= s) here++;
     for (let k = here + 1; k < S.length; k++) { const d = S[k] - s; if (d <= 0) continue; if (d > v * v / (2 * D.decel) + 40) break; want = Math.min(want, Math.sqrt(vmax[k] * vmax[k] + 2 * D.decel * d)); }
     want = Math.min(want, Math.max(0.6, Math.sqrt(2 * D.decel * Math.max(0, len - s))));   // (creeping the last bit: it gets there)
+    let ceiling = len;
+    if (leader && t < leader.until) {
+      const room = Math.max(0, leader.at + leader.v * (t - t0) - s);
+      want = Math.min(want, leader.v + Math.sqrt(2 * D.decel * room));
+      ceiling = Math.min(ceiling, s + room + leader.v * dt);
+    }
     // the next stop: its light or sign
     const st = stops[next];
     if (st) {
-      const d = st.s - D.stopShort - D.carLen / 2 - s;   // (s: the car's middle; its front stops short of the bar)
+      const d = st.s - D.stopShort - carLen / 2 - s;   // (s: the car's middle; its front stops short of the bar)
       let go = false;
       if (st.kind === 'sign') go = waited >= D.signPause;
       else { const lt = lightAt(st, plans, t); go = lt === 2 || (lt === 3 && st.turn === 'left') || (lt === 1 && d < v * v / 6 + 0.5); }
       if (!go) {
+        ceiling = Math.min(ceiling, s + Math.max(0, d));
         want = Math.min(want, Math.sqrt(2 * D.decel * Math.max(0, d)));
         if (d < 0.4 && v < 0.2) { v = 0; waited += dt; }
       }
-      if (go && s > st.s - D.carLen / 2) { next++; waited = 0; }
-      else if (go && st.kind === 'signal') { /* through on green: passes it as it goes */ if (s + D.carLen / 2 > st.s) { next++; waited = 0; } }
+      if (go && s > st.s - carLen / 2) { next++; waited = 0; }
+      else if (go && st.kind === 'signal') { /* through on green: passes it as it goes */ if (s + carLen / 2 > st.s) { next++; waited = 0; } }
     }
     const dv = want - v;
     v = Math.max(0, v + (dv > 0 ? Math.min(dv, D.accel * dt) : Math.max(dv, -2.5 * D.decel * dt)));
+    v = Math.min(v, Math.max(0, ceiling - s) / dt);
     s = Math.min(len, s + v * dt); t += dt;
-    if (Math.abs(v - lastV) > 0.8 || t - lastT >= 6 || (v === 0) !== (lastV === 0) || s >= len) { ks.push(+s.toFixed(2)); ts.push(+t.toFixed(2)); lastV = v; lastT = t; }
-    if (s >= len - 0.05) { s = len; break; }
+    if ((resume && t - t0 <= 1) || Math.abs(v - lastV) > 0.8 || t - lastT >= 6 || (v === 0) !== (lastV === 0) || s >= len) { ks.push(+s.toFixed(2)); ts.push(+t.toFixed(2)); lastV = v; lastT = t; }
+    if (s >= len - 0.05 && ceiling >= len) { s = len; break; }
   }
   if (ks.at(-1) !== len) { ks.push(+len.toFixed(2)); ts.push(+t.toFixed(2)); }
   return { ks, ts, t0, t1: ts.at(-1) };
+}
+
+// Autonomous rides use the same distances and stops as the original lane path.
+// A polyline is a straight line plus a ramp (s - knot)+ at each change of
+// direction. Round just those ramps, not the car's last frame: a parked taxi
+// stays still, and spectators, seat transforms and the server can seek in time.
+const MAX_BLEND = 7; // metres either side; never blend across an endpoint
+export function withTaxiTurns(path, pickup = null) {
+  const { pts, S } = path, last = S.length - 1, bends = new Array(last);
+  let dx = 0, dz = 0, prev = 0;
+  for (let i = 0; i < last; i++) {
+    const span = S[i + 1] - S[i];
+    if (span < 1e-6) continue;
+    const x = (pts[2 * i + 2] - pts[2 * i]) / span, z = (pts[2 * i + 3] - pts[2 * i + 1]) / span;
+    if (prev) {
+      const ax = x - dx, az = z - dz, change = Math.hypot(ax, az);
+      // Blend enough neighbours to suppress decimetre rounding, with less
+      // reach on tight turns so the vehicle doesn't cut across a corner.
+      const reach = Math.min(MAX_BLEND, S[i], S[last] - S[i], Math.max(3.2, 1.85 * Math.min(prev, span)));
+      if (change > 1e-6) bends[i] = { ax, az, radius: Math.min(reach, 1.4 / change) };
+    }
+    dx = x; dz = z; prev = span;
+  }
+  // Booked cars already have a pose at the kerb. The first road point
+  // is rounded and points out into the lane. Match both position and
+  // heading even if blocked for several seconds after closing the doors.
+  let launch = null;
+  if (pickup && S[1] > 0) launch = {
+    x: pickup.x - pts[0], z: pickup.z - pts[1],
+    dx: Math.cos(pickup.yaw) - (pts[2] - pts[0]) / S[1],
+    dz: -Math.sin(pickup.yaw) - (pts[3] - pts[1]) / S[1],
+  };
+  return { ...path, bends, launch };
+}
+
+// Rebuild from the points that actually go over the wire on both sides.
+export function timedDrive({ pts, ks, ts, taxi }) {
+  const S = arcLengths(pts);
+  if (!taxi) return { pts, S, ks, ts };
+  // Old and in-flight plans can contain two distances at the final
+  // timestamp (the last step followed by the exact stop). Keep the stop.
+  const end = ks.at(-1);
+  if (ts.length > 2 && ts.at(-1) === ts.at(-2)) {
+    ks = ks.slice(0, -1); ts = ts.slice(0, -1);
+    ks[ks.length - 1] = end;
+  }
+  // Positions travel to the nearest decimetre but times use the original
+  // path length. Calibrate once, so the last few cm don't pop or get lost.
+  if (end > 0 && S.at(-1) > 0) {
+    const scale = end / S.at(-1);
+    for (let i = 1; i < S.length; i++) S[i] *= scale;
+  }
+  return withTaxiTurns({ pts, S, ks, ts });
+}
+
+function roundAt(D, s, k, dx, dz, out) {
+  const { S, bends } = D;
+  let first = Math.max(k, 1);
+  while (first > 1 && s - S[first - 1] < MAX_BLEND) first--;
+  // Replace each hard tangent step by smoothstep over [-radius, radius].
+  // Its integral gives the matching position, with no drift after the turn.
+  for (let i = first; i < bends.length && S[i] - s < MAX_BLEND; i++) {
+    const b = bends[i];
+    if (!b) continue;
+    const d = s - S[i], u = 1 - Math.abs(d) / b.radius;
+    if (u <= 0) continue;
+    const offset = b.radius * u * u * u * (4 - u) / 16;
+    const slope = (d < 0 ? 1 : -1) * u * u * (3 - u) / 4;
+    out.x += b.ax * offset; out.z += b.az * offset;
+    dx += b.ax * slope; dz += b.az * slope;
+  }
+  // Fade the pickup correction and its tangent to zero over the first
+  // four metres. A distance-based Hermite offset, never a timer.
+  const a = D.launch;
+  if (a && s < 4) {
+    const u = s / 4, v = 1 - u, pos = v * v * (1 + 2 * u), dir = s * v * v;
+    out.x += a.x * pos + a.dx * dir; out.z += a.z * pos + a.dz * dir;
+    dx += v * (a.dx * (1 - 3 * u) - 1.5 * u * a.x);
+    dz += v * (a.dz * (1 - 3 * u) - 1.5 * u * a.z);
+  }
+  const len = Math.hypot(dx, dz) || 1;
+  out.dx = dx / len; out.dz = dz / len; out.yaw = yawTo(dx, dz);
+  return out;
+}
+
+// A short Hermite transition across changes of speed. Keep every timetable
+// knot exact, with zero velocity at each end of a wait. Long cruises keep
+// their middle at constant speed rather than borrowing time from a stop.
+function taxiDistance(ks, ts, i, elapsed, dt) {
+  const v = (ks[i + 1] - ks[i]) / dt;
+  if (v <= 0) return ks[i];
+  const span = Math.min(dt, 0.6);
+  let s = ks[i] + v * elapsed;
+  for (let side = 0; side < 2; side++) {
+    const t = side ? dt - elapsed : elapsed;
+    if (t >= span) continue;
+    const j = side ? i + 1 : i - 1;
+    const speed = j >= 0 && j + 1 < ts.length && ts[j + 1] > ts[j] ? (ks[j + 1] - ks[j]) / (ts[j + 1] - ts[j]) : 0;
+    const tangent = speed > 0 ? 2 * v * speed / (v + speed) : 0;
+    s += (side ? -1 : 1) * (tangent - v) * t * (1 - t / span) ** 2;
+  }
+  return s;
 }
 
 /** The point at arc length s along a drive's path: { x, z, dx, dz, yaw } (out reused). */
@@ -303,7 +418,9 @@ export function pathAt(D, s, out = {}) {
   const k = Math.min(lo, n - 2), L = S[k + 1] - S[k], u = L > 1e-6 ? (s - S[k]) / L : 0;
   const ax = P[2 * k], az = P[2 * k + 1], bx = P[2 * k + 2], bz = P[2 * k + 3];
   out.x = ax + (bx - ax) * u; out.z = az + (bz - az) * u;
-  const dx = bx - ax, dz = bz - az, l = Math.hypot(dx, dz) || 1; out.dx = dx / l; out.dz = dz / l; out.yaw = yawTo(out.dx, out.dz);
+  const dx = bx - ax, dz = bz - az;
+  if (D.bends && L > 1e-6) return roundAt(D, s, k, dx / L, dz / L, out);
+  const l = Math.hypot(dx, dz) || 1; out.dx = dx / l; out.dz = dz / l; out.yaw = yawTo(out.dx, out.dz);
   return out;
 }
 /** How far along its path a drive is at time t (before it starts: 0; after: its length). */
@@ -312,6 +429,7 @@ export function driveS(D, t) {
   if (t <= ts[0]) return 0; if (t >= ts[n - 1]) return ks[n - 1];
   let lo = 0, hi = n - 2; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (ts[m] <= t) lo = m; else hi = m - 1; }
   const dt = ts[lo + 1] - ts[lo];
+  if (D.bends && dt > 1e-6) return taxiDistance(ks, ts, lo, t - ts[lo], dt);
   return ks[lo] + (ks[lo + 1] - ks[lo]) * (dt > 1e-6 ? (t - ts[lo]) / dt : 1);
 }
 /** Where a drive's car is at time t: { x, z, dx, dz, yaw, s } (parked at its start before it goes, at its end after). */
