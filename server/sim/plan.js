@@ -405,7 +405,7 @@ export class Router {
     if (!drive && !sub && !A0.walk && !B0.walk && this.onDrive && direct > DRIVE_AFTER && Number.isFinite(direct)) {
       const taxi = rideChoice(o.i, B0, P.t);
       const taxiPath = taxi && this.nav.carRoute?.(A0,B0);
-      if (taxiPath) {
+      if (taxiPath && (!this.taxiAvailable || this.taxiAvailable(taxiPath))) {
         drive = { time: taxiPath.len/taxi.speed, taxiPath };
         o = { ...o, taxi };
       }

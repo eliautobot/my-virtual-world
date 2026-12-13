@@ -35,6 +35,7 @@ export class Sim {
     // resident may have more than one planned: there and back, each its own)
     this.driveTraffic = new DriveTraffic(this);
     this.drives = this.driveTraffic.records;
+    this.router.taxiAvailable = path => this.driveTraffic.available(path, this.now());
     this.router.onDrive = (rec, details) => this.driveTraffic.add(rec, details);
     this.index = o.index || new WorldIndex(world);
     this.brain = new Brain(this);

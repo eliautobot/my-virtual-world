@@ -10,7 +10,7 @@ make new ones on any AI model, with your own keys. Everything runs in the browse
 
 ![The starting city from above](docs/images/city.jpg)
 
-> **Version 4.0.0** adds shared taxi rides, real-time clocks, more detailed interiors and wildlife, and faster entry into the world.
+> **Version 4.1.0** helps city traffic clear intersections, merge in order and avoid crowded taxi stops.
 > Upgrading from 3.x? [Back up first and switch to the version 4 image](docs/INSTALL.md#updating).
 > See the [full release notes](CHANGELOG.md).
 

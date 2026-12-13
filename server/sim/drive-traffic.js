@@ -2,35 +2,25 @@
 // Scheduled drivers and live traffic share the same pre-step snapshot. A
 // clear road costs no extra messages. Only change the remainder of a ride
 // when its existing timetable would catch a queue or the queue pulls away.
-import { carAt, driveS, driveTimetable, timedDrive, lightAt, DRIVE } from '../../shared/car-route.js';
-import { QUEUE_LOOK, queueRoom } from '../../shared/vehicle-traffic.js';
+import { carAt, driveS, driveTimetable, timedDrive, DRIVE } from '../../shared/car-route.js';
+import { QUEUE_LOOK, queueRoom, leadsMerge } from '../../shared/vehicle-traffic.js';
 import { SERVICES, serviceOf } from '../../shared/robotaxi.js';
-import { appendDrive, evalPlan, Plan, residentLength } from './plan.js';
+import { cityBoxes, cityStop, gate } from './city-boxes.js';
+import { trimPlan, appendDrive, evalPlan, Plan, residentLength } from './plan.js';
 
 const key = r => r.i + ':' + (r.tIn ?? r.t0);
 
 // Project onto the driver's next stretch of road, not an infinite ray from
 // its nose. This also sees a queue round a bend and a lane being merged into.
-function nearest(c, { path, route }, traffic, others, cars, now) {
-  // A left turn from the kerb lane cuts across the parallel through
-  // lane. Let that lane start first on green, but not on a left arrow.
-  const turn = route.stops.find(s => s.s >= c.s);
-  const left = turn?.city && turn.turn === 'left' && turn.s - c.s < 22 &&
-    lightAt(turn, route.plans, now + .25) !== 3;
+function nearest(c, { path }, traffic, others, cars) {
   const { pts, S } = path, end = c.s + QUEUE_LOOK;
   let first = 1;
   while (first < S.length && S[first] <= c.s) first++;
   let best = Infinity, speed = 0;
   function see(o, len) {
     if (o === c || Math.abs(o.x - c.x) > QUEUE_LOOK || Math.abs(o.z - c.z) > QUEUE_LOOK) return;
-    if (left && o.mode === 0 && c.fx * Math.cos(o.yaw) - c.fz * Math.sin(o.yaw) > .93) {
-      const dx = o.x - c.x, dz = o.z - c.z;
-      const side = c.fx * dz - c.fz * dx, along = c.fx * dx + c.fz * dz;
-      if (side < -2.25 && side > -4.6 && along > -Math.max(4, o.v * 1.6) && along < 5 + len / 2) {
-        const bar = Math.max(0, turn.s - DRIVE.stopShort - c.len / 2 - c.s);
-        if (bar < best) { best = bar; speed = 0; }
-      }
-    }
+    if (Math.abs(o.x - c.x) <= 6 && Math.abs(o.z - c.z) <= 6 &&
+        leadsMerge(c, c.fx, c.fz, o, o.fx ?? Math.cos(o.yaw), o.fz ?? -Math.sin(o.yaw))) return;
     for (let j = first; j < S.length && S[j - 1] < end; j++) {
       const k = j * 2 - 2, h = S[j] - S[j - 1];
       if (h < 1e-6) continue;
@@ -85,6 +75,22 @@ export class DriveTraffic {
     this.records = new Map();
     this.state = new WeakMap(); // road maps, plan references and forecasts never go on the wire
   }
+  // Keep the discretionary city trips from oversubscribing one kerb.
+  // Count both pickups and drop-offs: four reservations at the same stop
+  // already need about 30 m of queue. Explicit bookings are not diverted.
+  available({ pts }, now) {
+    let from = 0, to = 0;
+    for (const r of this.records.values()) {
+      if (r.t1 < now) continue;
+      const p = r.pts;
+      if (!p) continue;
+      for (const k of [0, p.length - 2]) {
+        if (Math.hypot(pts[0] - p[k], pts[1] - p[k + 1]) < 8 && ++from >= 4) return false;
+        if (Math.hypot(pts.at(-2) - p[k], pts.at(-1) - p[k + 1]) < 8 && ++to >= 4) return false;
+      }
+    }
+    return true;
+  }
   add(r, details) {
     this.records.set(key(r), r);
     if (details) this.state.set(r, { ...details, len: residentLength(r.i, SERVICES.find(x => x.n === r.taxi)) });
@@ -111,7 +117,12 @@ export class DriveTraffic {
   }
   positions(traffic, others, now) {
     const cars = [], checks = [];
-    for (const r of this.active(now)) {
+    // An earlier booking may start later. Test new pickups against all
+    // cars already on the road, not just the preceding map entries.
+    const active = this.active(now);
+    const admitted = r => !!this.state.get(r)?.admitted;
+    if (traffic && active.length > 1) active.sort((a, b) => admitted(b) - admitted(a));
+    for (const r of active) {
       const st = this.state.get(r);
       if (!st || now < r.t0) continue;
       const D = st.path ??= timedDrive(r), c = carAt(D, now);
@@ -124,14 +135,17 @@ export class DriveTraffic {
         continue;
       }
       if (traffic) st.admitted = true;
+      if (traffic?.g) c.approach = cityStop(traffic, st, c);
       cars.push(c);
       if (traffic && now >= r.ts[0] && now < r.ts.at(-1) && !(now < st.check)) {
         st.check = now + .09;
         checks.push({ r, st, c });
       }
     }
+    if (traffic?.g) traffic.cityBlocks = cityBoxes(traffic, cars, others);
     for (const { r, st, c } of checks) {
-      const leader = correction(c, st, nearest(c, st, traffic, others, cars, now), now);
+      const front = nearest(c, st, traffic, others, cars);
+      const leader = correction(c, st, gate(traffic, c, st, front, now), now);
       if (leader !== undefined || st.refresh) this.retime(r, st, c, leader, now);
       st.refresh = false;
     }
@@ -167,6 +181,9 @@ export class DriveTraffic {
   }
   retime(r, st, c, leader, now) {
     const sim = this.sim, a = sim.agents[r.i], P = a.plan;
+    // Every update is encoded for spectators. Retain the lag window, not
+    // the entire sequence of past braking and restart segments.
+    trimPlan(P, now - sim.margin());
     const end = P.segs.indexOf(st.exit), e = evalPlan(P, now);
     if (end <= e.k) return;
     const T = driveTimetable(st.route, now, { plans: st.route.plans, carLen: c.len, resume: c, leader });

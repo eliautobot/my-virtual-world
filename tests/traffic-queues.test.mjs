@@ -3,8 +3,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateWorld } from '../server/world/generate.js';
 import { Sim } from '../server/sim/sim.js';
+import { cityBoxes, cityStop } from '../server/sim/city-boxes.js';
 import { Plan, evalPlan } from '../server/sim/plan.js';
-import { VehicleTraffic } from '../shared/vehicle-traffic.js';
+import { VehicleTraffic, obstacleRoom } from '../shared/vehicle-traffic.js';
 import { sigOffset, sigLight } from '../shared/constants.js';
 import { carAt, timedDrive } from '../shared/car-route.js';
 import { SERVICES } from '../shared/robotaxi.js';
@@ -155,4 +156,114 @@ test('following a moving vehicle through braking and restart stays ordered even 
     }
     assert.ok(carAt(timedDrive(r), f.now).s > 60, 'resumed at ' + dt);
   }
+});
+
+test('a green light does not invite a bus into a blocked box; it goes when the exit clears', () => {
+  const f = street(), bus = f.ambient(f.bar - 6), exit = f.bar + f.traffic.city.stop + 10;
+  Object.assign(bus, { len: 11.6, k: 5 });
+  const queue = { x: bus.x, z: f.lane.start + exit, len: 4.5, v: 0, fx: 0, fz: 1 };
+  while (sigLight(f.ix, f.now, 0) !== 2) f.step(.1, [queue]);
+  for (let n = 0; n < 35; n++) f.step(.1, [queue]);
+  assert.ok(bus.s + bus.len / 2 <= f.bar, 'keeps cross traffic clear');
+  for (let n = 0; n < 65; n++) f.step(.1);
+  assert.ok(bus.s > exit, 'uses the same green once there is space');
+});
+
+test('a crossing that has not cleared holds the other axis even after the signal changes', () => {
+  const f = street(), c = f.ambient(f.bar - 2.5);
+  const crossing = { x: c.x + 4, z: f.lane.start + f.bar + f.traffic.city.stop, len: 5, v: 0, fx: 1, fz: 0 };
+  while (sigLight(f.ix, f.now, 0) !== 2) f.step(.1, [crossing]);
+  for (let i = 0; i < 25; i++) f.step(.1, [crossing]);
+  assert.ok(c.s + c.len / 2 <= f.bar);
+  for (let i = 0; i < 60; i++) f.step(.1);
+  assert.ok(c.s > f.bar + f.traffic.city.stop);
+});
+
+test('road-kit left turn uses the arrow, not the adjacent through green', () => {
+  const f = street(), r = f.drive(0, f.bar - 27, SERVICES[1]);
+  const { route } = f.sim.driveTraffic.state.get(r), stop = route.stops[0];
+  const g = f.traffic.g;
+  const plan = { signalized: true, phases: [0], sigOffset: sigOffset(f.ix),
+    x: g.X[f.ix % (g.nx + 1)], z: g.Z[Math.floor(f.ix / (g.nx + 1))] };
+  delete stop.city;
+  Object.assign(stop, { turn: 'left', key: 'crossing', arm: 0 });
+  route.plans.set(stop.key, plan);
+  let passed = false;
+  for (let i = 0; i < 1200; i++) {
+    const t = f.now, [c] = f.step(.05);
+    if (c && c.s + c.len / 2 > stop.s) {
+      assert.equal(sigLight(f.ix, t, 0), 3); passed = true; break;
+    }
+  }
+  assert.ok(passed, 'not held by its own reservation');
+});
+
+test('a long queue keeps the driver plan bounded without losing its exit', () => {
+  const f = street(), r = f.drive(0, f.bar - 45, SERVICES[0], false);
+  const o = { x: f.lane.fixed, z: f.lane.start + f.bar - 20, len: 5, v: 0 };
+  for (let i = 0; i < 6000; i++) f.step(.1, [o]);
+  const p = f.sim.agents[0].plan;
+  assert.ok(p.base > f.now - 30 && p.segs.length < 100);
+  assert.equal(evalPlan(p, f.now).s.veh, VEH_CAR);
+  for (let i = 0; i < 400; i++) f.step(.1);
+  assert.ok(f.now > r.tOut && f.sim.drives.size === 0);
+});
+
+test('two merging cars that both see a nose ahead agree on who moves first', () => {
+  const through = { x: 0, z: 0, fx: 1, fz: 0, len: 4.445 };
+  const joining = { x: .005, z: .95, fx: Math.cos(.1), fz: -Math.sin(.1), len: 4.445 };
+  const room = (a, b) => obstacleRoom(a, a.fx, a.fz, a.len, b);
+  assert.equal(room(through, joining), Infinity);
+  assert.equal(room(joining, through), 0);
+  joining.x = 6; joining.z = 0;
+  assert.equal(room(through, joining), 0, 'normal bumper spacing still applies');
+});
+
+test('a crowded kerb redirects optional trips only, then accepts them again', () => {
+  const f = street(), { sim } = f, { router, nav } = sim;
+  const A = { x: 0, z: 0, bx: 0, bz: 0 }, B = { x: 500, z: 0, bx: 500, bz: 0 };
+  nav.streetCost = () => 400;
+  nav.carRoute = () => ({ pts: [0, 0, 500, 0], S: [0, 500], vmax: [12, 12], len: 500, plans: new Map(), stops: [] });
+  router.walkStreet = P => P.hold(400, 0);
+  const trip = preferredTaxi => router.streetTrip(new Plan(f.now, { ...A, y: 0, ctx: -1 }), A, B,
+    { i: 5, speed: 1.4, anim: 1, use: 1, noSubway: true, preferredTaxi });
+  for (let i = 0; i < 4; i++)
+    sim.driveTraffic.add({ i: 20 + i, tIn: f.now, t1: f.now + 30, pts: [100 + i * 30, 100, 500, 0] });
+  assert.equal(trip(), 'walk');
+  assert.equal(trip('robovan'), 'drive');
+  sim.driveTraffic.active(f.now + 500);
+  assert.equal(trip(), 'drive');
+});
+
+test('a connector narrowing to one lane does not aim an outgoing bus at the opposing queue', () => {
+  const fx = -.93, fz = Math.sqrt(1 - fx * fx);
+  const bus = { x: 0, z: -5.5, s: 0, len: 11.6, lane: { len: 5.3, junction: 'portal@test',
+    pts: [{ x: 0, z: -5.5 }, { x: -5, z: -4 }], to: { at: s => ({ x: -5 - s, z: -4 }) } } };
+  const oncoming = { x: -10.5, z: 0, len: 7.46, fx: 1, fz: 0 };
+  assert.equal(obstacleRoom(bus, fx, fz, bus.len, oncoming), Infinity);
+  bus.lane.pts.push({ x: -8, z: -1 });
+  assert.equal(obstacleRoom(bus, fx, fz, bus.len, oncoming), 0, 'still brakes on a real conflict');
+});
+
+test('a custom road signal without a city grid does not reserve a phantom city intersection', () => {
+  const traffic = { g: { empty: true, X: [], Z: [], nx: 0, nz: 0 }, city: { offsets: [2], stop: 12 }, all: new Map() };
+  const car = { x: 0, z: 0, fx: 1, fz: 0, len: 5, s: 0, v: 1 };
+  const stop = { s: 6, kind: 'signal', key: 'island', arm: 0 };
+  const route = { stops: [stop], plans: new Map([['island', { x: 0, z: 0, phases: [0] }]]) };
+  assert.equal(cityStop(traffic, { route }, car), undefined);
+  assert.equal(cityBoxes(traffic, [car], []).size, 0);
+});
+
+test('at a shared road exit, an older queue takes priority only if eligible to move', () => {
+  const { traffic } = street(), to = { cars: [], len: 30 };
+  const older = { queuedAt: 1, len: 4 }, later = { queuedAt: 3, len: 4 };
+  const plan = { signalized: true, phases: [0], sigOffset: 0 };
+  const path = { to, free: () => true, from: { cars: [older], signal: { plan, arm: 0 } } };
+  const current = { to };
+  older.nextLane = path;
+  to.feeders = [current, path];
+  assert.equal(traffic.olderQueue(current, later, 5), true);
+  assert.equal(traffic.olderQueue(current, later, 20), false, 'the older queue has red');
+  to.cars.push({ s: 2, len: 4 });
+  assert.equal(traffic.olderQueue(current, later, 5), false, 'the exit is blocked');
 });

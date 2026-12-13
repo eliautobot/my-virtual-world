@@ -29,8 +29,32 @@ export function queueRoom(along, side, len, otherLen, alignment = 1) {
   const rear = crossing ? Math.min(1.2, otherLen / 2) : otherLen / 2;
   return Math.max(0, along - rear - len / 2 - (otherLen < 1 ? 1 : GAP));
 }
+// At a shallow merge, each nose can project the other car a few cm
+// ahead. Order the pair on their common heading, so only one yields.
+// A tie goes to the car on the left (the through lane at a kerb).
+export function leadsMerge(c, fx, fz, o, ox, oz) {
+  const x = o.x - c.x, z = o.z - c.z;
+  if (Math.abs(x) > 6 || Math.abs(z) > 6 || fx * ox + fz * oz < .55) return false;
+  const along = (fx + ox) * x + (fz + oz) * z;
+  return along < 0 || (along === 0 && (fx + ox) * z > (fz + oz) * x);
+}
 export function obstacleRoom(c, fx, fz, len, o, otherLen = o.len) {
   const x = o.x - c.x, z = o.z - c.z;
+  // Anything outside the look-ahead (plus lane width) cannot project
+  // into this queue. Most pairs in a busy city end here.
+  if (Math.abs(x) > QUEUE_LOOK + 1 || Math.abs(z) > QUEUE_LOOK + 1) return Infinity;
+  if (o.fx !== undefined && leadsMerge(c, fx, fz, o, o.fx, o.fz)) return Infinity;
+  // Where two city lanes narrow to one, the connector swings inward.
+  // Its tangent alone can point at a car waiting on the opposite side.
+  // Verify that the actual curve and exit stay clear of that lane.
+  const lane = c.lane;
+  if (o.fx !== undefined && fx * o.fx + fz * o.fz < -.8 &&
+      lane?.junction?.startsWith('portal@') && lane.to?.at && Math.abs(fx * z - fz * x) < 2.25) {
+    const lateral = p => o.fx * (p.z - o.z) - o.fz * (p.x - o.x);
+    const side = Math.sign(lateral(c));
+    if (lane.pts.every(p => lateral(p) * side >= 2.25) &&
+        lateral(lane.to.at(Math.max(0, c.s + fx * x + fz * z - lane.len), {})) * side >= 2.25) return Infinity;
+  }
   return queueRoom(fx * x + fz * z, fx * z - fz * x, len, otherLen,
     o.fx === undefined ? 1 : fx * o.fx + fz * o.fz);
 }
@@ -124,9 +148,8 @@ export class VehicleTraffic {
  /** One step. `obstacles`: what traffic must not drive into ({ x, z, len }: cars people drive, people on foot); a car
   *  slows and stops for one ahead of it in its own lane. */
  step(dt,t,hour,obstacles=[]){const stamp=++this.stamp,islandWant=this.graphLanes.length?this.islandTarget(hour):0;
-  for(const l of this.allLanes){const C=l.cars;for(let n=0;n<C.length;n++){const c=C[n];if(c.stepped===stamp)continue;c.stepped=stamp;const front=c.s+c.len/2;let gap=1e9,cap=Infinity;
-   if(n>0){const a=C[n-1];gap=a.s-a.len/2-front-GAP;}
-   if(l.stops)for(const st of l.stops){if(st.s<front-.4)continue;const d=st.s-front;if(d>60)break;const lt=sigLight(st.ix,t,l.axis);if(lt===2)break;if(lt===1&&d<c.v*c.v/6+.5)break;gap=Math.min(gap,d-.1);break;}
+  for(const l of this.allLanes){const C=l.cars;for(let n=0;n<C.length;n++){const c=C[n];if(c.stepped===stamp)continue;c.stepped=stamp;const front=c.s+c.len/2;let gap=1e9,cap=Infinity,leaderSpeed=0;
+   if(n>0){const a=C[n-1];gap=a.s-a.len/2-front-GAP;leaderSpeed=a.v;}
    // the end of the lane: look into the next one; a junction is entered only when committed to (free when reached)
    if(n===0&&l.next.length){if(c.nextLane===undefined)c.nextLane=this.choose(l,c,islandWant);const N=c.nextLane;
     if(N){const toEnd=l.len-c.s;
@@ -142,7 +165,21 @@ export class VehicleTraffic {
    if(obstacles.length){
     if(c.x===undefined)this.pose(c);
     const fx=Math.cos(c.yaw),fz=-Math.sin(c.yaw);
-    for(const o of obstacles)gap=Math.min(gap,obstacleRoom(c,fx,fz,c.len,o));
+    for(const o of obstacles){
+     const room=obstacleRoom(c,fx,fz,c.len,o);
+     if(room<gap){gap=room;leaderSpeed=o.fx===undefined?0:(o.v||0)*(fx*o.fx+fz*o.fz);}
+    }
+   }
+   // Check after following distance and obstacles, so green never
+   // queues the tail of a bus across the junction. The final city
+   // exit has its own portal reservation (or leaves the network).
+   if(l.stops)for(const st of l.stops){
+    const d=st.s-front;if(d<-.4)continue;if(d>60)break;
+    const lt=sigLight(st.ix,t,l.axis);
+    const blocked=this.cityBlocks?.get(st.ix)&(1<<l.axis);
+    const spill=leaderSpeed<2&&this.cityBlocks&&st.s+2*this.city.stop<l.len&&gap<d+this.city.stop+this.city.offsets.at(-1)+2+c.len;
+    if((d>=0&&(blocked||spill))||!(lt===2||lt===1&&d<c.v*c.v/6+.5))gap=Math.min(gap,d-.1);
+    break;
    }
    const des=Math.min(this.speed(c,l),cap,Math.sqrt(Math.max(0,6.4*gap))),dv=des-c.v;c.v=Math.max(0,c.v+(dv>0?Math.min(dv,2.4*dt):Math.max(dv,-9*dt)));
    // A late merge, a newly visible car or a long tick can leave less room

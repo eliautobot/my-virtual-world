@@ -2,6 +2,25 @@
 
 My Virtual World, the self-hosted release (release 2). Release 1 was My Virtual World 1.0.
 
+## v4.1.0 (2026-12-13)
+
+**My Virtual World 4.1.0 · Keeping traffic moving**
+
+This self-hosted release addresses queues that used to spread from one blocked intersection across the city. Cars still wait at red lights and behind slower traffic.
+
+### What changed
+
+- Drivers check for crossing traffic and room on the other side before entering a city intersection. A bus can wait at the stop line instead of blocking the cross street. Left turns at city signals use the protected arrow.
+- At shallow merges, cars agree on which one goes first. A vehicle waiting in the opposite lane at a narrow exit is less likely to block an outgoing vehicle. The older eligible queue still gets priority when two lanes feed the same exit.
+- New taxi pickups yield to cars already on the road. If a pickup or drop-off is oversubscribed, residents can walk instead of adding another optional ride. Explicit taxi requests, essential transfers and manual driving controls are unchanged.
+- Long waits no longer cause the server to keep resending the entire history of a trip. Worlds built without a city keep using their own road junctions.
+
+### Updating from 4.0.0
+
+1. Back up your world and installation key. Keep both private. This release requires no new settings or database migration.
+2. Docker users following the default version 4 image can run `docker compose pull` and then `docker compose up -d` from the installation directory. If you pin a version, select `ghcr.io/eliautobot/my-virtual-world:4.1.0`. Keep your existing data and key volumes.
+3. For a native installation, follow the [update guide](https://github.com/eliautobot/my-virtual-world/blob/v4.1.0/docs/INSTALL.md#updating). Restart the application, check the saved world, and refresh open tabs so the browser and simulation are on the same version. Do not reset your city.
+
 ## v4.0.0 (2026-12-13)
 
 **My Virtual World 4.0.0 · A closer look at the city**
