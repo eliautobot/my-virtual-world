@@ -198,6 +198,34 @@ test('references are shared by everyone who may use the agent; only whoever mana
   assert.equal((await ben.get(`/api/chat-references?agent=${A}`)).json.references.length, 0);
 });
 
+test('paged history is private, exclusive and compatible with unpaged clients', async () => {
+  const a = await session(ann, 'Long'), b = await session(ann, 'Other'), c = await session(ben, 'Long');
+  const db = new DatabaseSync(path.join(s.data, 'next.db'));
+  try {
+    db.exec('PRAGMA busy_timeout=3000; BEGIN IMMEDIATE');
+    const ins = db.prepare(`INSERT INTO chat_messages(world_id,account_id,agent_id,session_id,role,text,ts)
+      SELECT world_id,account_id,agent_id,id,'user',?,? FROM chat_sessions WHERE id=?`);
+    for (let i = 1; i <= 673; i++) ins.run('row ' + i, i, a.id);
+    db.exec('COMMIT');
+  } finally { db.close(); }
+  const url = (id, limit, ticket) => `/api/providers/history?agent=${A}&session=${id}&limit=${limit}` + (ticket ? '&before=' + ticket : '');
+  const tail = (await ann.get(url(a.id, 500))).json;
+  assert.equal(tail.messages.length, 500); assert.equal(tail.messages[0].text, 'row 174'); assert.ok(tail.before);
+  assert.equal((await ben.get(url(a.id, 160, tail.before))).status, 404);
+  for (const [who, id] of [[ann, b.id], [ben, c.id]]) {
+    const r = await who.get(url(id, 160, tail.before));
+    assert.equal(r.status, 409); assert.equal(r.json.code, 'history_changed'); assert.ok(!r.json.messages);
+  }
+  assert.equal((await ann.get(url(a.id, 160, 'fabricated'))).status, 409);
+  for (const limit of [0, -1, 501, 1.5]) assert.equal((await ann.get(url(a.id, limit))).status, 400);
+  const mid = (await ann.get(url(a.id, 160, tail.before))).json;
+  const head = (await ann.get(url(a.id, 160, mid.before))).json;
+  assert.equal(head.before, null); assert.equal(head.messages.length, 13);
+  const all = [...head.messages, ...mid.messages, ...tail.messages];
+  assert.deepEqual(all.map(m => m.text), Array.from({ length: 673 }, (_, i) => 'row ' + (i + 1)));
+  assert.deepEqual(all, (await history(ann, a.id)).messages);
+});
+
 test('deleting a session removes it and its local history; history and sessions survive a restart (I11.9)', async () => {
   const keep = await session(ann, 'Keep'), gone = await session(ann, 'Gone');
   for (const sess of [keep, gone]) { const id = (await run(ann, sess.id, 'tool')).json.runId; assert.ok(await doneEvents(ann, id)); }

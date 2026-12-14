@@ -13,6 +13,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { RunTranslator, approvalOf, questionsOf, answerFor, DECISION_TO_CHOICE, historyOf, modelsOf, sessionOf, commandsOf, parseModelRef, stepsOf } from './translate.js';
+import { displayPage } from '../../chat/scrollback.js';
 import { nativeCall, nativeResult, sideOf, controlOf } from './native.js';
 
 export const LAZY = '@new';
@@ -395,7 +396,7 @@ export class LinkChat {
   }
   /** The session's history as the chat window draws it (Hermes' stored messages: its record), with its context use, model
    *  and the agent's todo list. */
-  async history({ agentKey, sessionKey }) {
+  async history({ agentKey, sessionKey, page }) {
     if (!sessionKey || sessionKey === LAZY) return { messages: [], authoritative: true };
     const profile = String(agentKey || '');
     let id = this.renamed.get(sessionKey) || sessionKey;
@@ -429,7 +430,7 @@ export class LinkChat {
     }
     const used = this.usage.get(sessionKey) || null;
     const todo = this.todos.get(sessionKey);
-    return { messages: historyOf(rows, { visible }), authoritative: true, ...(used ? { usage: used } : {}),
+    return { ...displayPage(historyOf(rows, { visible }), page), authoritative: true, ...(used ? { usage: used } : {}),
       session: s ? { model: s.model ? String(s.model) : null, effort: null } : null, running,
       ...(todo && todo.steps.length ? { plan: { steps: todo.steps, markdown: '', ...(Number.isInteger(todo.revision) ? { revision: todo.revision } : {}) } } : {}),
       planCan: { refresh: false, dismiss: false } };

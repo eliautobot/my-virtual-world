@@ -74,7 +74,10 @@ export class VehicleTraffic {
  random(){return this.rng.float();}
  addLane(axis,dir,k,off){const g=this.g,lo=axis===0?g.minZ:g.minX,hi=axis===0?g.maxZ:g.maxX,start=dir>0?lo:hi,stops=[];
   (axis===0?g.Z:g.X).forEach((c,m)=>{const s=dir>0?c-this.city.stop-start:start-c-this.city.stop;if(s>1)stops.push({s,ix:axis===0?m*(g.nx+1)+k:k*(g.nx+1)+m});});stops.sort((a,b)=>a.s-b.s);
-  this.lanes.push({axis,dir,fixed:axis===0?g.X[k]-dir*off:g.Z[k]+dir*off,start,len:hi-lo,stops,cars:[],next:[],feeders:[],limit:CITY_LIMIT});
+  // The first intersection's stop line can be outside the map. Traffic
+  // entering here must still respect a turn already crossing its lane.
+  const entryIx=axis===0?(dir>0?0:g.nz)*(g.nx+1)+k:k*(g.nx+1)+(dir>0?0:g.nx);
+  this.lanes.push({axis,dir,entryIx,fixed:axis===0?g.X[k]-dir*off:g.Z[k]+dir*off,start,len:hi-lo,stops,cars:[],next:[],feeders:[],limit:CITY_LIMIT});
  }
  /** The roads beyond the city changed (an administrator's edit): the cars on them leave, the lanes are rebuilt and fill
   *  again from the city. Returns the ids of the cars that left. */
@@ -219,6 +222,7 @@ export class VehicleTraffic {
     l.cars.push(this.car(l,0));this.pose(l.cars.at(-1));this.islandCount++;}}
    return;}
   let n=this.all.size-this.islandCount,want=Math.round(this.max*trafficDensity(hour));for(let tries=0;tries<6&&n<want;tries++){const l=this.lanes[(this.random()*this.lanes.length)|0],last=l.cars.at(-1);if((!last||last.s-last.len/2>14)&&l.feeders.every(f=>!f.cars.length&&!f.reserved.size)){
+    if(this.cityBlocks?.get(l.entryIx)&(1<<l.axis))continue;
     if(obstacles.length){const entry=this.cityPose(l,0,{});if(obstacles.some(o=>Math.hypot(o.x-entry.x,o.z-entry.z)<8+o.len/2))continue;}
     l.cars.push(this.car(l,0));this.pose(l.cars.at(-1));n++;}}
  }

@@ -68,6 +68,13 @@ test('a new chat makes a session on the gateway, follows it, and streams the ans
   assert.deepEqual(h.messages.map(m => [m.role, m.source]), [['user', 'provider'], ['assistant', 'provider']]);
   assert.match(h.messages[1].meta.thinking, /step by step/);
   assert.deepEqual(h.usage, { used: 15000, size: 128000, fresh: true });
+  const url = `/api/providers/history?agent=${agent}&session=${chat.id}&limit=1`;
+  const newest = (await owner.get(url)).json;
+  assert.equal(newest.historySource, 'provider'); assert.ok(newest.before);
+  assert.equal(newest.messages.length, 1); assert.equal(newest.messages[0].meta.thinking, h.messages[1].meta.thinking);
+  const earlier = (await owner.get(url + '&before=' + newest.before)).json;
+  assert.equal(earlier.before, null); assert.equal(earlier.messages.length, 1);
+  assert.equal(earlier.messages[0].text, h.messages[0].text);
 });
 
 test('a command waits for approval with the provider\'s choices; allowed once, it runs as a step', async () => {

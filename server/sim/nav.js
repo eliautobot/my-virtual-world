@@ -153,6 +153,15 @@ export class Nav {
     this._walk = { terrain: W.terrain, roads: W.roads, ferries: W.ferries, island, walk, padsKey: null, ground: null };
     return walk;
   }
+  /** A synchronous route or traffic pass can have hundreds of height queries.
+   *  Check the pad layout lazily once, not for every waypoint. Never cache a
+   *  coordinate or carry a "checked" flag across edits or failed passes. */
+  withGround(run) {
+    if (this._sampling) return run();
+    this._sampling = true;
+    try { return run(); }
+    finally { this._sampling = false; this._checkedWalk = null; }
+  }
   /** The ground's height beyond the city with the buildings' pads (for the paths from doors to the footpaths). */
   groundY(x, z) {
     let c = this._walk;
@@ -161,8 +170,12 @@ export class Nav {
       if (!this._bare || this._bare.terrain !== T) this._bare = { terrain: T, island: new Island(T), padsKey: null, ground: null };
       c = this._bare;
     }
-    const pads = buildingPads(this.world), key = JSON.stringify(pads);
-    if (c.padsKey !== key) { c.padsKey = key; c.ground = c.island.withPads(pads); }
+    // (the building pads checked once per synchronous sampling pass, and again whenever the world changes)
+    if (this._checkedWalk !== c || this._checkedVersion !== this.world.version) {
+      const pads = buildingPads(this.world), key = JSON.stringify(pads);
+      if (c.padsKey !== key) { c.ground = c.island.withPads(pads); c.padsKey = key; }
+      if (this._sampling) { this._checkedWalk = c; this._checkedVersion = this.world.version; }
+    }
     return c.ground.height(x, z);
   }
   /** Whether (x, z) is beyond the city's streets (on the island). */
@@ -401,6 +414,7 @@ export class Nav {
   // ---- access points (doors, park gates, subway entrances) ----
   refreshAccess() {
     const g = this.g;
+    this._checkedWalk = null;
     if (this._walk && (this._walk.terrain !== this.world.terrain || this._walk.roads !== this.world.roads || this._walk.ferries !== this.world.ferries)) this._walk = null;
     this.acc = this.world.buildings.map(b => (b.gone ? [] : this.accessFor(b)));
     this.stAcc = this.world.stations.map(s => {
@@ -491,14 +505,26 @@ export class Nav {
     if (lv?.roof) return findPath(lv.grid, sx, sz, ex, ez) || [[sx, sz]];
     const key = `${Math.round(sx * 4)},${Math.round(sz * 4)},${Math.round(ex * 4)},${Math.round(ez * 4)}`;
     let m = this.cache.get(lv); if (!m) { m = new Map(); this.cache.set(lv, m); }
-    let pts = m.get(key);
-    if (!pts) {
-      this.stats.searches++;
-      pts = findPath(this.grid(lv), sx, sz, ex, ez);
-      if (!pts) { this.stats.failed++; pts = this.detour(lv, sx, sz, ex, ez); }
-      if (m.size > 4000) m.clear();
-      m.set(key, pts);
+    // Hundreds of floors keep paths between visits. Store one flat array
+    // per path instead of retaining an array object for every waypoint.
+    // Preserve full precision and the detour flags, even for zero distance.
+    const saved = m.get(key);
+    if (saved) {
+      const pts = new Array(saved.length / 2);
+      for (let i = 0; i < pts.length; i++) pts[i] = [saved[2 * i], saved[2 * i + 1]];
+      if (saved.detour !== undefined) pts.detour = saved.detour;
+      if (saved.straight) pts.straight = true;
+      return pts;
     }
+    this.stats.searches++;
+    let pts = findPath(this.grid(lv), sx, sz, ex, ez);
+    if (!pts) { this.stats.failed++; pts = this.detour(lv, sx, sz, ex, ez); }
+    const flat = new Array(pts.length * 2);
+    for (let i = 0; i < pts.length; i++) { flat[2 * i] = pts[i][0]; flat[2 * i + 1] = pts[i][1]; }
+    if (pts.detour !== undefined) flat.detour = pts.detour;
+    if (pts.straight) flat.straight = true;
+    if (m.size > 4000) m.clear();
+    m.set(key, flat);
     return pts;
   }
   /** Path when A* finds none because the start or the end lies in a pocket that the floor's entrances do not reach

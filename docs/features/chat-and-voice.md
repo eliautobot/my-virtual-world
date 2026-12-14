@@ -4,6 +4,11 @@
   Stop, edit and regenerate, a model and thinking-effort picker per chat, attachments (images, PDFs, Word, Excel,
   PowerPoint, OpenDocument), projects with their own instructions, search across chats, pinned chats, a sidebar and a
   rail, floating or docked, on a phone or a computer.
+- **Earlier messages**: scroll toward the top or press **Load earlier messages** to read further back. A chat opens
+  with its latest page (up to 500 records); earlier requests ask for 160 at a time. Provider byte limits, tool steps
+  and grouped replies can give shorter pages. MVW keeps about 10,000 local messages per chat. A provider that owns
+  its transcript can supply older pages as far back as its history allows. This doesn't increase model context or
+  recover messages already removed. If a request fails, retry above the messages.
 - **Several chats at once**: up to four chat windows open together, each with its own agent and chat, sidebar, side
   panel, composer and voice, and its agent provider's own view (an OpenClaw agent's steps and cards, a Hermes agent as
   Hermes Desktop draws it). They float where they are put - moved by the header, sized from any edge or corner, side by

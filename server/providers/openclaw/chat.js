@@ -8,6 +8,7 @@
 // a run that ended meanwhile is finished from the history; a run whose connection stays down is ended as interrupted.
 import fs from 'node:fs/promises';
 import crypto from 'node:crypto';
+import { displayPage, fingerprint } from '../../chat/scrollback.js';
 import { normalizeSessionProjectionRunId } from '@openclaw/gateway-client';
 import { RunTranslator, historyOf, modelsOf, sessionOf, usageOf, textOf, commandsOf, mediaOf, mergeMedia } from './translate.js';
 
@@ -28,6 +29,55 @@ function cardOf(c) {
 //  ("stop", "please stop": docs/web/control-ui/chat.md), which only works as the whole message)
 const STOP_PHRASE = /^\s*(stop|stop run|stop action|stop openclaw|please stop|abort|halt)\s*[.!]?\s*$/i;
 const withNote = p => { const t = String(p.input || ''), n = typeof p.note === 'string' ? p.note.slice(0, 4000) : ''; return n && !/^\s*[/[]/.test(t) && !STOP_PHRASE.test(t) ? `${n}\n\n${t}` : t; };
+
+// Native limits count raw events (and bytes), not the turns left after
+// combining tool activity. Prefer a stable cursor over a moving tail offset.
+const rawKey = row => row?.__openclaw?.id ? fingerprint(row.__openclaw.id)
+  : row?.timestamp ? fingerprint(row.role, row.timestamp, row.content) : null;
+function nativeWindow(h, pos) {
+  let rows = Array.isArray(h?.messages) ? h.messages : [];
+  const cursor = typeof h?.olderCursor === 'string' && h.olderCursor.length <= 8192 && h.olderCursor;
+  const offset = h?.hasMore && Number.isSafeInteger(h.nextOffset) && h.nextOffset > 0 ? h.nextOffset : null;
+  if ((h?.hasMore && !cursor && !offset) || (pos && (h?.windowReset || !Array.isArray(h?.messages)
+      || (pos.session && h.sessionId !== pos.session) || (cursor && cursor === pos.cursor)
+      || (!cursor && offset && offset <= (pos.offset || 0))))) return { changed: true };
+  if (pos?.edge) {
+    // A reply can push an offset into the previous page. Only trim an
+    // actual overlap; never deduplicate merely because the words match.
+    const boundary = rows.findIndex(row => rawKey(row) === pos.edge);
+    if (boundary >= 0) rows = rows.slice(0, boundary);
+    else if (pos.offset && pos.time && rows[0]?.timestamp > pos.time) return { changed: true };
+    if (!rows.length && h.messages.length && (!offset || cursor)) return { changed: true };
+  }
+  return { rows, earlier: cursor || offset ? {
+    session: h.sessionId, edge: rawKey(rows[0]) || pos?.edge, time: rows[0]?.timestamp || pos?.time,
+    ...(cursor ? { cursor } : { offset }),
+  } : null };
+}
+
+async function gatewayPage(h, page, read) {
+  const rows = Array.isArray(h?.messages) ? h.messages : [];
+  if (!page) return { messages: historyOf(rows) };
+  const pos = page.position;
+  if (pos?.index != null || (!pos && !h?.olderCursor && !h?.hasMore)) {
+    // Exports and pre-cursor gateways: re-read the same window, even if
+    // the next display page asks for a different number of messages.
+    const result = displayPage(historyOf(rows), page);
+    if (result.earlier) result.earlier.window = pos?.window || page.limit;
+    return result;
+  }
+  const batch = nativeWindow(h, pos);
+  if (batch.changed) return batch;
+  // A byte cut can start inside a tool call. Bring the preceding step
+  // into the same translation, with strictly bounded extra work.
+  for (let n = 0; n < 2 && batch.earlier && ['custom', 'toolResult'].includes(batch.rows[0]?.role); n++) {
+    const more = nativeWindow(await read(batch.earlier, 8), batch.earlier);
+    if (more.changed) return more;
+    batch.rows = more.rows.concat(batch.rows);
+    batch.earlier = more.earlier;
+  }
+  return { messages: historyOf(batch.rows, rawKey), earlier: batch.earlier };
+}
 
 export class LinkChat {
   /** @param {import('./link.js').GatewayLink} link  @param {{ emit: (e: object) => void, kind: string }} o */
@@ -424,12 +474,26 @@ export class LinkChat {
     return this.link.request('question.resolve', { id, answers: { answers: a } });
   }
   /** The session's history as the chat window draws it, with its context use, model and progress card. The gateway's is the record. */
-  async history({ agentKey, sessionKey }) {
+  async history({ agentKey, sessionKey, page }) {
     if (!sessionKey || sessionKey === LAZY) return { messages: [], authoritative: true };
-    const [h, card] = await Promise.all([this.link.request('chat.history', { sessionKey, agentId: agentKey, limit: 300 }),
-      this.link.offers('progressCard.get') ? this.link.request('progressCard.get', { sessionKey, agentId: agentKey }).catch(() => null) : null]);
+    const pos = page?.position;
+    const read = args => this.link.request('chat.history', { sessionKey, agentId: agentKey, ...args });
+    const window = (position, limit) => read({ limit, maxBytes: 1048576,
+      ...(position?.cursor ? { cursor: position.cursor } : { offset: position?.offset || 0 }) });
+    const request = async () => {
+      if (!page) return read({ limit: 300 });
+      const limit = pos?.window || page.limit;
+      try { return await window(pos, limit); }
+      catch (e) {
+        // Gateways predating the pagination fields can still serve their tail.
+        if ((pos && !pos.window) || !/invalid.params|unexpected property|additional properties/i.test(e.code + ' ' + e.message)) throw e;
+        return read({ limit });
+      }
+    };
+    const [h, card] = await Promise.all([request(),
+      !pos && this.link.offers('progressCard.get') ? this.link.request('progressCard.get', { sessionKey, agentId: agentKey }).catch(() => null) : null]);
     const info = h && h.sessionInfo, c = card && card.card;
-    return { messages: historyOf(h && h.messages), authoritative: true, usage: usageOf(info), session: info ? sessionOf(info) : null,
+    return { ...await gatewayPage(h, page, window), authoritative: true, usage: usageOf(info), session: info ? sessionOf(info) : null,
       running: !!(h && h.inFlightRun), ...(c ? { plan: cardOf(c) } : {}),
       planCan: { refresh: this.link.offers('progressCard.refresh'), dismiss: this.link.offers('progressCard.put') } };
   }

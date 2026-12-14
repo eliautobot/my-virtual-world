@@ -846,7 +846,12 @@ export function createApi(d) {
   router.add({ method: 'GET', path: '/api/providers/commands', cap: 'chat.use', handler: ({ P, url }) => chatCall(() => d.chat.commands(P, need(qnum(url, 'agent'), 'agent'), qnum(url, 'session'))) });
   // approvals waiting on visitors' runs of the agents this account owns (C129)
   router.add({ method: 'GET', path: '/api/providers/approvals', cap: 'chat.use', handler: ({ P }) => chatCall(() => d.chat.pendingApprovals(P)) });
-  router.add({ method: 'GET', path: '/api/providers/history', cap: 'chat.use', handler: ({ P, url }) => chatCall(() => d.chat.history(P, need(qnum(url, 'agent'), 'agent'), need(qnum(url, 'session'), 'session'))) });
+  router.add({ method: 'GET', path: '/api/providers/history', cap: 'chat.use', handler: ({ P, url }) => chatCall(() => {
+    const before = url.searchParams.get('before');
+    const limit = url.searchParams.has('limit') ? need(qnum(url, 'limit'), 'limit') : null;
+    return d.chat.history(P, need(qnum(url, 'agent'), 'agent'), need(qnum(url, 'session'), 'session'),
+      before === null && limit === null ? null : { before, limit: limit ?? 160 });
+  }) });
   router.add({ method: 'GET', path: '/api/providers/models', cap: 'chat.use', handler: ({ P, url }) => chatCall(() => d.chat.models(P, need(qnum(url, 'agent'), 'agent'))) });
   router.add({ method: 'GET', path: '/api/providers/task', cap: 'chat.use', handler: ({ P, url }) => chatCall(() => d.chat.taskProgress(P, need(qnum(url, 'agent'), 'agent'), qnum(url, 'session'))) });
   // references: shared by everyone who may use the agent; whoever manages the agent changes them (C53)

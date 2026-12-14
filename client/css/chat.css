@@ -157,6 +157,11 @@
 .cw-wins-n:empty { display: none; }
 
 .cw-scroll { overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scroll-behavior: auto; min-width: 0; }
+.cw-older:not([hidden]) { display: block; margin: 14px auto 0; padding: 9px 16px;
+  max-width: 95%; color: var(--cw-acc); background: transparent; border: 1px solid var(--line-2);
+  border-radius: 999px; font: inherit; font-size: 13px; cursor: pointer; }
+.cw-older:hover, .cw-older:focus-visible { background: color-mix(in srgb, var(--cw-acc) 9%, transparent); }
+.cw-older:disabled { color: var(--dim); cursor: progress; }
 .cw-thread { max-width: var(--cw-col); margin: 0 auto; padding: 18px 18px 26px; display: flex; flex-direction: column; gap: 18px; }
 .cw-main:has(.cw-rail:not([hidden])) .cw-thread { padding-right: 32px; }
 .cw-msg { position: relative; min-width: 0; }

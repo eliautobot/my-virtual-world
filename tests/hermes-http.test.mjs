@@ -88,6 +88,13 @@ test('a new chat makes a Hermes session tagged as this installation\'s and strea
   assert.deepEqual(h.messages.map(m => m.role), ['user', 'assistant']);
   assert.equal(h.messages[1].meta.thinking, 'Let me think about this step by step.');
   assert.deepEqual(h.usage, { used: 1200, size: 256000 });
+  const url = `/api/providers/history?agent=${agent}&session=${chat.id}&limit=1`;
+  const newest = (await owner.get(url)).json;
+  assert.equal(newest.historySource, 'provider'); assert.ok(newest.before);
+  assert.equal(newest.messages.length, 1); assert.equal(newest.messages[0].meta.thinking, h.messages[1].meta.thinking);
+  const earlier = (await owner.get(url + '&before=' + newest.before)).json;
+  assert.equal(earlier.before, null); assert.equal(earlier.messages.length, 1);
+  assert.equal(earlier.messages[0].text, h.messages[0].text);
 });
 
 test('a command waits for Hermes\' approval with its four choices; denied, the step says it did not run', async () => {

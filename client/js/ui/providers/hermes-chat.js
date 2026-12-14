@@ -937,22 +937,22 @@ function addNote(ctx, { cmd = '', text, kind = 'slash', id = null, before = null
   // (after what is on the page — and after the answer being written, when one is; a side task's acknowledgement before
   // its answer, should the answer have come first)
   const next = before ? list.find(n => n.meta.note.id === before) : null;
-  const at = next ? next.meta.note.at : msgs ? msgs.filter(m => !m.meta?.note).length + (ctx.busy() ? 1 : 0) : null;
+  const at = next ? next.meta.note.at : msgs ? (ctx.historyStart?.() || 0) + msgs.filter(m => !m.meta?.note).length + (ctx.busy() ? 1 : 0) : null;
   const n = { role: 'system', text: String(text).slice(0, 40000), meta: { note: { cmd, kind, at, n: next ? next.meta.note.n - 0.5 : ++noteSeq, ...(id ? { id } : {}) } } };
   list.push(n); NOTES.set(sid, list);
   if (msgs) { const k = next ? msgs.indexOf(next) : -1; if (k >= 0) msgs.splice(k, 0, n); else msgs.push(n); ctx.repaint(); }
 }
 /** A chat's messages with its lines among them, where each was written. */
-export function withNotes(sid, messages) {
+export function withNotes(sid, messages, start = 0, end = Infinity) {
   const list = NOTES.get(sid);
   if (!list || !list.length) return messages;
   const plain = messages.filter(m => !m.meta?.note);
-  for (const n of list) if (n.meta.note.at === null) n.meta.note.at = plain.length;   // (an answer that came while the chat was closed: here)
+  for (const n of list) if (n.meta.note.at === null && end === Infinity) n.meta.note.at = start + plain.length;   // (an answer that came while the chat was closed: here)
   // (a kept partial that Hermes' record has after all — the same words where it was — is not shown twice)
-  const twice = n => { if (n.meta.note.kind !== 'partial') return false; const m = plain[n.meta.note.at], t = String(n.text || '').trim().slice(0, 80); return !!(m && m.role === 'assistant' && t && String(m.text || '').trim().startsWith(t)); };
-  const sorted = [...list].filter(n => !twice(n)).sort((a, b) => a.meta.note.at - b.meta.note.at || a.meta.note.n - b.meta.note.n), out = [];
+  const twice = n => { if (n.meta.note.kind !== 'partial') return false; const m = plain[n.meta.note.at - start], t = String(n.text || '').trim().slice(0, 80); return !!(m && m.role === 'assistant' && t && String(m.text || '').trim().startsWith(t)); };
+  const sorted = list.filter(n => n.meta.note.at >= start && n.meta.note.at < end && !twice(n)).sort((a, b) => a.meta.note.at - b.meta.note.at || a.meta.note.n - b.meta.note.n), out = [];
   let k = 0;
-  plain.forEach((m, i) => { while (k < sorted.length && sorted[k].meta.note.at <= i) out.push(sorted[k++]); out.push(m); });
+  plain.forEach((m, i) => { while (k < sorted.length && sorted[k].meta.note.at <= start + i) out.push(sorted[k++]); out.push(m); });
   while (k < sorted.length) out.push(sorted[k++]);
   return out;
 }
@@ -961,7 +961,7 @@ export function withNotes(sid, messages) {
 export function kept(ctx, m) {
   const sid = ctx.sessionId();
   if (sid === null || sid === undefined) return;
-  const msgs = ctx.messages(), at = msgs.filter(x => x !== m && !x.meta?.note).slice(0, Math.max(0, msgs.indexOf(m))).length;
+  const msgs = ctx.messages(), at = (ctx.historyStart?.() || 0) + msgs.filter(x => x !== m && !x.meta?.note).slice(0, Math.max(0, msgs.indexOf(m))).length;
   m.meta = { ...(m.meta || {}), note: { kind: 'partial', at, n: ++noteSeq } };
   const list = NOTES.get(sid) || [];
   list.push(m); NOTES.set(sid, list);

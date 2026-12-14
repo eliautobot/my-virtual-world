@@ -32,8 +32,8 @@ test('the transcript is kept per account, agent and session, with ids, meta and 
   assert.equal(t.truncateFrom(1, 3, list[1].id), 2, 'an answer and what came after it go');
   assert.deepEqual(t.read(1, 2, 3).map(e => e.text), ['hi']);
   t.remove(1, 2, 3); assert.deepEqual(t.read(1, 2, 3), []);
-  for (let i = 0; i < 5050; i++) t.append(1, 2, 4, { role: 'user', text: String(i) });
-  const capped = t.read(1, 2, 4); assert.equal(capped.length, 5000); assert.equal(capped[0].text, '50', 'the oldest go first');
+  for (let i = 0; i < 10050; i++) t.append(1, 2, 4, { role: 'user', text: String(i) });
+  const capped = t.read(1, 2, 4); assert.equal(capped.length, 10000); assert.equal(capped[0].text, '50', 'the oldest go first');
 });
 
 test('an account\'s chats are searched by word prefix, only its own and only live sessions', () => {

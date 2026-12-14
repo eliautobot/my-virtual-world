@@ -169,6 +169,30 @@ test('a green light does not invite a bus into a blocked box; it goes when the e
   assert.ok(bus.s > exit, 'uses the same green once there is space');
 });
 
+test('edge traffic cannot appear in front of a committed turn, even with space at the spawn point', () => {
+  for (const axis of [0, 1]) for (const dir of [1, -1]) {
+    const traffic = new VehicleTraffic(world, { max: 1 }), g = traffic.g;
+    // Force all the attempts onto the same inward lane, at the second
+    // street along this edge. Choose the crossing independently of entryIx.
+    const i = traffic.lanes.findIndex(l => l.axis === axis && l.dir === dir &&
+      Math.abs(l.fixed - (axis ? g.Z[1] : g.X[1])) < 3);
+    assert.ok(i >= 0);
+    traffic.random = () => (i + .5) / traffic.lanes.length;
+    const lane = traffic.lanes[i], start = traffic.cityPose(lane, 0, {});
+    const x = axis ? g.X[dir === 1 ? 0 : g.nx] : g.X[1];
+    const z = axis ? g.Z[1] : g.Z[dir === 1 ? 0 : g.nz];
+    const van = { x: x + (axis ? dir * 7 : 0), z: z + (axis ? 0 : dir * 7),
+      fx: axis ? -dir : 0, fz: axis ? 0 : -dir, v: 6, len: 7.46, turning: true };
+    assert.ok(Math.hypot(van.x - start.x, van.z - start.z) > 8 + van.len / 2);
+    traffic.cityBlocks = cityBoxes(traffic, [van], []);
+    traffic.step(.1, 1, 8.4, [van]);
+    assert.equal(lane.cars.length, 0, 'wait until the van clears');
+    traffic.cityBlocks = cityBoxes(traffic, [], []);
+    traffic.step(.1, 1.1, 8.4);
+    assert.equal(lane.cars.length, 1, 'next opportunity is open');
+  }
+});
+
 test('a crossing that has not cleared holds the other axis even after the signal changes', () => {
   const f = street(), c = f.ambient(f.bar - 2.5);
   const crossing = { x: c.x + 4, z: f.lane.start + f.bar + f.traffic.city.stop, len: 5, v: 0, fx: 1, fz: 0 };

@@ -9,6 +9,7 @@ import crypto from 'node:crypto';
 import { isExtKey } from '../agents.js';
 import { LAZY_KEY } from './sessions.js';
 import { mergeHistory } from './transcript.js';
+import { HistoryTickets, displayPage, fingerprint } from './scrollback.js';
 import { task as cleanTask, NATIVE_CALLS } from '../providers/bus.js';
 import { isAv } from './attachments.js';
 import { GROUP_MAX } from './groups.js';
@@ -82,6 +83,7 @@ export class Chat {
    */
   constructor({ agents, connections, registry, host, bus, sessions, transcripts, attachments, references, projects = null, work = null, agentOk, send, seeOf = null, groups = null, inproc = {}, media = null, log = null, now = () => Date.now() }) {
     this.groups = groups;   // (a group conversation's shared lines: server/chat/groups.js)
+    this.historyTickets = new HistoryTickets();
     this.talkAt = new Map();   // agent id → ms of the last line of a conversation with it (a message to it, its answer): conversing
     this.seeOf = seeOf;     // (its eyes: one frame from where it stands when a message is about the world — server/senses/eye.js)
     this.media = media;     // the media of providers' answers (./provider-media.js): signed addresses, fetched once, cached
@@ -972,23 +974,74 @@ export class Chat {
   }
 
   // ---------------------------------------------------------------- reading
-  async history(P, agentId, sessionId) {
+  async history(P, agentId, sessionId, options = null) {
     const { a, s } = this.need(P, agentId, sessionId);
     if (!s) throw new ChatError(400, 'bad_request', 'Which session?');
     // (an answer of this person's still being written in this chat — begun before this page was opened, or in another
     // tab: the page follows it from here, the events route giving what it missed)
     const liveRun = [...this.runs].find(([, r]) => r.sessionId === s.id && r.accountId === P.account.id && !r.done && !r.uncertain);
     const live = liveRun ? { live: liveRun[0] } : {};
-    const mirror = this.transcripts.read(P.account.id, a.id, s.id);
-    let provider = [], out = null;
-    if (s.key !== LAZY_KEY) {
-      try { out = await this.call(this.linkOf(a), 'history', { agentKey: a.nativeId || a.key, sessionKey: s.key }); provider = Array.isArray(out && out.messages) ? out.messages : []; } catch { /* the mirror still shows */ }
+    // No options: keep the existing API contract for non-window readers.
+    const ids = [P.account.id, a.id, s.id];
+    const scope = fingerprint(this.transcripts.w, ids, a.connectionId, a.nativeId || a.key, s.key);
+    const changed = () => { throw new ChatError(409, 'history_changed', 'This conversation changed. Refresh its history.'); };
+    let prior, page;
+    if (options) {
+      if (!Number.isSafeInteger(options.limit) || options.limit < 1 || options.limit > 500) throw new ChatError(400, 'bad_request', 'Choose 1–500 messages');
+      if (options.before != null) {
+        prior = this.historyTickets.read(scope, options.before);
+        if (!prior) changed();
+      }
+      page = { limit: options.limit, position: prior?.position ?? null };
+    }
+    const finish = (source, result) => {
+      if (result.changed || (prior && prior.source !== source)) changed();
+      if (!page) return { messages: result.messages };
+      return { messages: result.messages, historySource: source, start: result.earlier?.index ?? 0,
+        before: this.historyTickets.issue(scope, source, result.earlier) };
+    };
+    let out, unavailable = false;
+    if (s.key !== LAZY_KEY && prior?.source !== 'mirror') {
+      try {
+        const link = this.linkOf(a);
+        // Connected agents and model-backed agents keep their messages here.
+        if (!(this.inproc[link.kind] && ['models', 'agentapi'].includes(link.kind))) out = await this.call(link, 'history', {
+          agentKey: a.nativeId || a.key, sessionKey: s.key, ...(page && prior?.source !== 'merged' ? { page } : {}),
+        });
+      } catch (e) {
+        if (prior) throw e; // never substitute a new local tail for an older provider page
+        unavailable = true;
+      }
+    }
+    if (out?.changed) changed();
+    let provider = Array.isArray(out?.messages) ? out.messages : [];
+    if (page && !out?.authoritative && !provider.length) {
+      return { ...finish('mirror', this.transcripts.page(...ids, page)), ...(unavailable ? { unavailable: true } : {}), ...live };
     }
     // (the person's own words: the note about the agent's body this installation put before a message is the agent's to read)
     provider = provider.map(m => (m && m.role === 'user' && typeof m.text === 'string' && m.text.startsWith(NOTE_HEAD) ? { ...m, text: withoutNote(m.text) } : m));
     // a provider whose history is the record (Agent Providers: OpenClaw keeps every turn, its steps and reasoning): its
     // messages, with only this installation's own notes after them (a message that could not be sent)
     if (out && out.authoritative) {
+      const batch = page && !Object.hasOwn(out, 'earlier') ? displayPage(provider, page) : { messages: provider, earlier: out.earlier };
+      if (batch.changed) changed();
+      provider = batch.messages;
+      // Each local divider belongs to exactly one interval, even in a gap
+      // between pages. Failed sends after the final message are tail-only.
+      const first = provider.find(m => m.ts)?.ts;
+      const upper = page?.position?.until ?? Infinity;
+      const lower = batch.earlier ? (first || upper) : -Infinity;
+      // The city records a send slightly before the provider does. Move
+      // the user-mark boundary back to that send (not earlier identical
+      // prompts), and pass that same exclusive edge to the preceding page.
+      const marks = this.transcripts.marks(...ids);
+      const userUpper = page?.position?.userUntil ?? upper;
+      const lead = provider[0];
+      const sentAt = batch.earlier && lead?.role === 'user' && lead.ts
+        ? marks.findLast(m => m.role === 'user' && m.text === lead.text && m.ts <= lower && m.ts > lower - 1000)?.ts : null;
+      const userLower = sentAt ?? lower;
+      const mirror = marks.filter(m => m.role === 'user' ? m.ts >= userLower && m.ts < userUpper
+        : m.status !== 'outing' || (m.ts >= lower && m.ts < upper));
       const last = provider.reduce((t, m) => Math.max(t, Number(m.ts) || 0), 0);
       // (the files a person sent are this installation's — the provider keeps its own copies apart: each of the person's
       // messages gets back the files it went with, matched in order by its words)
@@ -1003,11 +1056,17 @@ export class Chat {
       // (the media of its answers: signed addresses for this agent and session)
       const withMedia = m => (m.meta && m.meta.media ? { ...m, meta: { ...m.meta, media: this.media ? this.media.view(a.id, s.id, m.meta.media) : undefined } } : m);
       // (and this installation's marks: an outing's dividers in their place, a line said to a group — ./marks.js)
-      return { messages: withMarks([...provider.map(m => ({ ...withMedia(withFiles(m)), source: 'provider' })), ...mirror.filter(m => m.role === 'system' && m.ts > last && /^(failed|uncertain)$/.test(m.status || ''))], mirror),
+      const rows = provider.map(m => ({ ...withMedia(withFiles(m)), source: 'provider' }));
+      if (!prior) rows.push(...mirror.filter(m => m.role === 'system' && m.ts > last && /^(failed|uncertain)$/.test(m.status || '')));
+      const earlier = batch.earlier && { ...batch.earlier, until: Number.isFinite(lower) ? lower : undefined,
+        userUntil: Number.isFinite(userLower) ? userLower : undefined };
+      return { ...finish('provider', { messages: withMarks(rows, mirror), earlier }),
         ...(out.usage ? { usage: out.usage } : {}), ...(out.session ? { session: { model: out.session.model, effort: out.session.effort } } : {}), ...(out.running ? { running: true } : {}),
         ...(out.plan ? { plan: out.plan } : {}), ...(out.planCan ? { planCan: { refresh: !!out.planCan.refresh, dismiss: !!out.planCan.dismiss } } : {}), ...live };
     }
-    return { messages: withMarks(mergeHistory(provider, mirror), mirror), ...live };
+    const mirror = this.transcripts.read(...ids);
+    const rows = withMarks(mergeHistory(provider, mirror), mirror);
+    return { ...finish(provider.length ? 'merged' : 'mirror', displayPage(rows, page)), ...live };
   }
   /**
    * One of a provider answer's media, for whoever may read its session: the file here ({ file, mime, size }), fetched

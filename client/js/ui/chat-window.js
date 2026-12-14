@@ -108,7 +108,13 @@ function spotFor(w, h, availW, availH, others) {
 }
 const store ={ get: (k, d) => { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } }, set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode */ } } };
 /** A chat's messages, asked for now (pick starts it with the rest). */
-const historyOf = (agentId, sessionId) => getJSON(`/api/providers/history?agent=${agentId}&session=${sessionId}`);
+const historyOf = (agentId, sessionId, before = null) => {
+  const q = new URLSearchParams({ agent: agentId, session: sessionId, limit: before ? 160 : 500 });
+  if (before) q.set('before', before);
+  return getJSON('/api/providers/history?' + q);
+};
+const visibleRows = j => (j.messages || []).filter(m => ['user', 'assistant', 'system'].includes(m.role));
+const rowKey = m => m.id > 0 ? 'local:' + m.id : m.historyId;
 const AV = /\.(mp4|m4v|mov|webm|mkv|avi|3gp|mp3|m4a|wav|ogg|oga|opus|flac|aac)$/i;
 const isAvFile = file => /^(video|audio)\//.test(file.type || '') || AV.test(file.name || '');
 const mb = n => `${Math.round(n / 1048576 * 10) / 10} MB`;
@@ -303,6 +309,7 @@ export function create(a, mgr, o = {}) {
     const tok = ++W.token;
     const other = W.agentId !== id;
     W.obs = null; stopWatching();
+    W.pages = null; W.stick = true; W.providerId = 0;
     W.agentId = id; W.session = null; W.messages = []; W.models = null; W.subs = new Map(); W.pending = { model: null, effort: null, mode: null }; W.newIn = project; W.usage = null; W.prov = null; W.plan = null;
     W.want = sessionId;   // (the chat it is opening: the other windows know it is taken before it has loaded)
     if (other) W.limits = null;
@@ -352,24 +359,48 @@ export function create(a, mgr, o = {}) {
     const back = W.back; W.back = null;
     if (back?.draft && !$w('.cw-in').value) { $w('.cw-in').value = back.draft; grow(); paintSend(); }
     if (back?.dock) W.dock.toggle(true, back.dock, { quiet: true });
+    toBottom();   // restored composer/dock may have changed the available height
     if (!touch() && mgr.isFront(me) && !W.min) W.el.querySelector('.cw-in').focus();   // (a window behind the others doesn't take the keys)
     loadModels(tok);
     loadLimits(tok);
     mgr.changed(me);
   }
 
+  // Local positive ids remain the edit targets. Provider rows receive
+  // stable, window-only negative ids, including when prepending older pages.
+  function prepareRows(rows, old = []) {
+    const known = new Map(old.filter(m => m.id < 0 && m.historyId).map(m => [m.historyId, m.id]));
+    for (const m of rows) if (m.id == null) {
+      m.id = known.get(m.historyId) ?? --W.providerId;
+      known.delete(m.historyId);
+    }
+    return rows;
+  }
   async function loadHistory(tok = W.token, started = null) {
-    if (!W.session) { W.messages = []; W.dock?.sync(); view()?.loaded?.(cctx()); return; }
+    if (!W.session) { W.pages = null; W.messages = []; W.dock?.sync(); view()?.loaded?.(cctx()); return; }
+    const win = W, sid = W.session.id, read = W.read = Symbol();
+    const current = () => W === win && W.token === tok && W.session?.id === sid && W.read === read;
     try {
-      const j = await (started || historyOf(W.agentId, W.session.id));
-      if (!W || tok !== W.token) return;
-      W.messages = (j.messages || []).filter(m => m.role === 'user' || m.role === 'assistant' || m.role === 'system');
-      // (a provider's own messages carry no id of this installation's: each gets one for this page — below zero, never a
-      // transcript id — so its actions, copy and read aloud find it)
-      let pid = 0;
-      for (const m of W.messages) if (m.id === undefined || m.id === null) m.id = -(++pid);
-      // (a provider view's own lines among them — Hermes: what its commands said, kept for the page's life)
-      if (view()?.withNotes) W.messages = view().withNotes(W.session.id, W.messages);
+      const j = await (started || historyOf(W.agentId, sid));
+      if (!current()) return;
+      const pages = W.pages;
+      if (j.unavailable && pages && pages.source !== 'mirror' && W.messages.length) {
+        app.toast?.('Provider unavailable. Keeping the last loaded history.', 'bad');
+        return;
+      }
+      const latest = prepareRows(visibleRows(j), W.messages);
+      // A live refresh only replaces the overlapping tail. Keep the earlier
+      // boundary (even an in-flight request) if we're still on that branch.
+      const key = latest.length && rowKey(latest[0]);
+      const join = j.before && key && pages?.sid === sid && pages.source === j.historySource
+        ? W.messages.findIndex(m => rowKey(m) === key) : -1;
+      if (join >= 0 && !pages.reset) {
+        W.messages = W.messages.slice(0, join).concat(latest);
+      } else {
+        W.pages = { sid, source: j.historySource, before: j.before, start: j.start || 0 };
+        W.messages = latest;
+      }
+      if (view()?.withNotes) W.messages = view().withNotes(sid, W.messages, W.pages.start);
       W.usage = j.usage || null; W.prov = j.session || null;   // (a provider's: the context meter, the session's own model and thinking)
       W.plan = j.plan && ((j.plan.steps && j.plan.steps.length) || j.plan.markdown) ? j.plan : null;   // (… and its progress card)
       W.planCan = j.planCan || {};
@@ -380,14 +411,20 @@ export function create(a, mgr, o = {}) {
       post('/api/notifications/read', { agent: W.agentId, session: W.session.id }).catch(() => {});   // (what told of this chat is read)
       view()?.loaded?.(cctx());   // (a provider view's own reading for the chat — Hermes: its commands)
       await apprStatus();
-    } catch (e) { if (W && tok === W.token) W.messages = [{ role: 'system', text: e.message }]; }
+    } catch (e) {
+      if (!current()) return;
+      if (e.status === 403 || e.status === 404) { W.pages = null; W.messages = []; }
+      if (W.messages.length) app.toast?.(e.message, 'bad');
+      else W.messages = [{ role: 'system', text: e.message }];
+    }
   }
   /** Where the approvals in this chat stand (pending ones are asked again: they may have been answered elsewhere). */
-  async function apprStatus(all = false) {
-    const ids = [...new Set([...W.messages.flatMap(m => (m.meta?.approvals || []).map(a => a.id)), ...(W.run?.approvals || []).map(a => a.id)])]
+  async function apprStatus(all = false, rows = W.messages) {
+    const approvals = W.apprs;
+    const ids = [...new Set([...rows.flatMap(m => (m.meta?.approvals || []).map(a => a.id)), ...(W.run?.approvals || []).map(a => a.id)])]
       .filter(id => /^econ:/.test(id) && (all || !W.apprs.has(id) || W.apprs.get(id) === 'pending'));
     if (!ids.length) return;
-    try { for (const a of (await getJSON(`/api/economy/approvals?ids=${encodeURIComponent(ids.map(x => x.slice(5)).join(','))}`)).approvals || []) W.apprs.set(`econ:${a.id}`, a.status); } catch { /* shown as asked */ }
+    try { for (const a of (await getJSON(`/api/economy/approvals?ids=${encodeURIComponent(ids.map(x => x.slice(5)).join(','))}`)).approvals || []) approvals.set(`econ:${a.id}`, a.status); } catch { /* shown as asked */ }
   }
   /** The largest file the agent's provider takes (OpenClaw announces it), to say so before a file is uploaded. */
   async function loadLimits(tok) {
@@ -452,7 +489,7 @@ export function create(a, mgr, o = {}) {
             <button type="button" class="btn icon cw-max" title="Full screen" aria-label="Full screen" aria-pressed="false"></button>
             <button type="button" class="btn icon cw-x" title="Close (Esc)" aria-label="Close">✕</button></div>
         </header>
-        <div class="cw-scroll"><div class="cw-thread" role="log" aria-live="polite" aria-relevant="additions"></div></div>
+        <div class="cw-scroll"><button type="button" class="cw-older" hidden></button><div class="cw-thread" role="log" aria-live="polite" aria-relevant="additions"></div></div>
         <button type="button" class="cw-down hidden" title="Go to the latest" aria-label="Go to the latest">⬇</button>
         <div class="cw-blocked hidden" role="status"></div>
         <footer class="cw-foot">
@@ -589,7 +626,20 @@ export function create(a, mgr, o = {}) {
     $('.cw-card').addEventListener('click', onCardClick);   // (the task progress card: open, fold, refresh)
     $('.cw-thread').addEventListener('error', mediaFailed, true);   // (a medium that couldn't be fetched: its card)
     const scroll = $('.cw-scroll');
-    scroll.addEventListener('scroll', () => { if (!W) return; W.stick = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80; $('.cw-down').classList.toggle('hidden', W.stick); cardOnScroll(scroll); });   // (a glide may end after it closed)
+    let previousTop = 0;
+    $('.cw-older').onclick = () => loadOlder(true);
+    scroll.addEventListener('scroll', () => {
+      if (!W) return;
+      const up = scroll.scrollTop < previousTop;
+      previousTop = scroll.scrollTop;
+      W.stick = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
+      $('.cw-down').classList.toggle('hidden', W.stick);
+      cardOnScroll(scroll);
+      if (up && scroll.scrollTop < 180 && !W.stick) loadOlder();
+    }, { passive: true });
+    scroll.addEventListener('wheel', e => {
+      if (e.deltaY < 0 && scroll.scrollTop <= 1) loadOlder();
+    }, { passive: true });
     $('.cw-down').onclick = () => { W.stick = true; toBottom(true); };
     // the rail: back to any message the person sent
     W.rail = new Rail(scroll, main, { onJump: () => { if (W) W.stick = false; } });
@@ -945,7 +995,19 @@ export function create(a, mgr, o = {}) {
     if (!sessionOf(sid)) await loadList();
     if (!W) return;
     await pick(W.agentId, sid);
-    if (msg && W) { const el = W.el.querySelector(`.cw-msg[data-id="${msg}"]`); if (el) { W.stick = false; el.scrollIntoView({ block: 'center' }); el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 1600); } }
+    if (!msg || W?.session?.id !== sid) return;
+    const pages = W.pages;
+    const find = () => W.el.querySelector(`.cw-msg[data-id="${msg}"]`);
+    // Search results reference local ids. Look only in a local/merged chat;
+    // a remote transcript uses different ids. Stop if the reader switched.
+    if (pages && ['mirror', 'merged'].includes(pages.source)) {
+      for (let n = 0; n < 64 && W?.pages === pages && pages.before && !find(); n++) {
+        if (!(await loadOlder())) break;
+      }
+    }
+    if (!W || W.session?.id !== sid || W.pages !== pages) return;
+    const el = find();
+    if (el) { W.stick = false; el.scrollIntoView({ block: 'center' }); el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 1600); }
   }
   async function refreshList() {
     if (!W) return;
@@ -959,6 +1021,7 @@ export function create(a, mgr, o = {}) {
   /** A new chat with this agent (in `project`, when started from it). */
   function newChat({ project = null } = {}) {
     if (!W || !W.agentId) return;
+    W.pages = null; W.stick = true; W.providerId = 0;
     W.session = null; W.want = null; W.messages = []; W.newIn = project; W.pending.mode = null; abandonRun();
     W.obs = null; W.plan = null; W.usage = null; W.prov = null; stopWatching();
     head(); paintSide(); paintThread(); paintComposer();
@@ -1151,14 +1214,30 @@ export function create(a, mgr, o = {}) {
     if (!confirm(`Delete “${s.label}”? Its messages are gone for good.`)) return;
     try {
       await post('/api/chat-sessions/delete', { agent: s.agentId, session: s.id });
-      if (W.session?.id === s.id) { W.session = null; W.messages = []; paintThread(); }
+      if (W.session?.id === s.id) { W.pages = null; W.session = null; W.messages = []; paintThread(); }
       await refreshList(); head();
     } catch (e) { app.toast?.(e.message, 'bad'); }
   }
   /** The chat as Markdown: who said what, when, and the files sent — downloaded to this device. */
   async function exportChat(s) {
-    let msgs = W.session?.id === s.id ? W.messages : null;
-    if (!msgs) { try { msgs = (await getJSON(`/api/providers/history?agent=${s.agentId}&session=${s.id}`)).messages || []; } catch (e) { return app.toast?.(e.message, 'bad'); } }
+    // An explicit export includes the complete available chat, not just
+    // the part that has been scrolled into view.
+    const active = W.session?.id === s.id;
+    let msgs = active ? W.messages.slice() : [], cursor = active ? W.pages?.before : null;
+    try {
+      if (!active) {
+        const newest = await historyOf(s.agentId, s.id);
+        msgs = visibleRows(newest); cursor = newest.before;
+      }
+      const chunks = [msgs];
+      while (cursor) {
+        if (chunks.length >= 512) throw new Error('Too many pages for one export. No file was saved.');
+        const j = await historyOf(s.agentId, s.id, cursor);
+        if (cursor === j.before) throw new Error('History did not advance');
+        chunks.push(visibleRows(j)); cursor = j.before;
+      }
+      msgs = chunks.reverse().flat();
+    } catch (e) { return app.toast?.(e.message, 'bad'); }
     const rec = agentRec(s.agentId), me = auth.account?.displayName || 'You', when = t => (t ? new Date(t).toLocaleString() : '');
     const out = [`# ${s.label}`, '', `A chat with ${rec?.name || 'an agent'} · exported ${new Date().toLocaleString()}`, ''];
     for (const m of msgs) {
@@ -1296,9 +1375,64 @@ export function create(a, mgr, o = {}) {
   }
 
   // ------------------------------------------------------------------------------------------------ the thread
+  function olderButton() {
+    const b = $w('.cw-older'), p = W.pages;
+    b.hidden = !p?.before || p.sid !== W.session?.id || !W.can?.ok;
+    if (b.hidden) return;
+    b.disabled = !!p.busy;
+    b.textContent = p.busy ? 'Loading earlier messages…' : p.reset ? 'History changed · Refresh'
+      : p.failed ? 'Couldn’t load earlier messages · Retry' : 'Load earlier messages';
+  }
+  // Measure at insertion time, not when the request left: the reader and
+  // the streaming tail can both have moved. Never rebuild the live node.
+  async function loadOlder(manual = false) {
+    const p = W?.pages;
+    if (!p?.before || p.sid !== W.session?.id || p.busy || (!manual && (p.failed || p.reset))) return false;
+    const token = W.token, current = () => W?.pages === p && W.token === token && W.session?.id === p.sid;
+    p.busy = true; p.failed = false; olderButton();
+    try {
+      if (p.reset) {
+        await loadHistory();
+        if (W?.token === token && W.session?.id === p.sid) paintThread();
+        return false;
+      }
+      const j = await historyOf(W.agentId, p.sid, p.before);
+      if (!current()) return false;
+      if (j.historySource !== p.source || j.before === p.before) { p.reset = true; return false; }
+      let rows = prepareRows(visibleRows(j));
+      if (view()?.withNotes && p.start) rows = view().withNotes(p.sid, rows, j.start || 0, p.start);
+      await apprStatus(false, rows);
+      if (!current()) return false;
+      const t = $w('.cw-thread'), s = $w('.cw-scroll'), first = t.querySelector('.cw-msg');
+      const top = first?.getBoundingClientRect().top;
+      const html = rows.map(m => msgHtml(m, agentRec(W.agentId), false)).join('');
+      if (!first) t.replaceChildren();
+      t.insertAdjacentHTML('afterbegin', html);
+      W.messages = rows.concat(W.messages);
+      p.before = j.before; p.start = j.start || 0;
+      olderButton(); updateRail(t);
+      if (first) s.scrollTop += first.getBoundingClientRect().top - top;
+      return true;
+    } catch (e) {
+      if (current()) {
+        if (e.status === 403 || (e.status === 404 && e.code === 'not_found')) {
+          W.pages = null; W.messages = []; paintThread(); app.toast?.(e.message, 'bad');
+        } else { p.failed = true; p.reset = e.code === 'history_changed'; }
+      }
+      return false;
+    } finally {
+      p.busy = false;
+      if (current()) olderButton();
+    }
+  }
+
   function paintThread() {
     if (!W) return;
     const T = $w('.cw-thread'), rec = agentRec(W.agentId);
+    const scroll = $w('.cw-scroll');
+    const anchor = !W.stick && [...T.querySelectorAll('.cw-msg[data-id]')].find(el => el.getBoundingClientRect().bottom > scroll.getBoundingClientRect().top);
+    const top = anchor ? anchor.getBoundingClientRect().top : 0;
+    olderButton();
     paintCard();
     if (!W.can?.ok || (!W.messages.length && !W.run)) W.rail.set([]);
     if (!W.can?.ok) { T.innerHTML = ''; return; }
@@ -1315,7 +1449,14 @@ export function create(a, mgr, o = {}) {
     const live = T.querySelector('.cw-msg.live');
     if (live) updateLive(live, W.run || W.obs);
     tabShot();
+    updateRail(T);
+    if (anchor) {
+      const match = T.querySelector('.cw-msg[data-id="' + anchor.dataset.id + '"]');
+      if (match) scroll.scrollTop += match.getBoundingClientRect().top - top;
+    }
     toBottom();
+  }
+  function updateRail(T) {
     const mine = W.messages.filter(m => m.role === 'user');
     W.rail.set([...T.querySelectorAll('.cw-msg.user')].map((el, k) => ({ el, text: mine[k]?.text || (mine[k]?.meta?.attachments || []).map(f => f.name).join(', ') })));
   }
@@ -2188,6 +2329,7 @@ export function create(a, mgr, o = {}) {
       /** The page's message by its id; all of them, in order. */
       message: id => W.messages.find(x => x.id === id) || null,
       messages: () => W.messages,
+      historyStart: () => W.pages?.start || 0,
       /** A message being edited (its id, or null). */
       edit: id => { W.editing = id; paintThread(); setTimeout(() => { const t = W.el.querySelector('.cw-msg.user.editing textarea'); if (t) { t.focus(); t.setSelectionRange(t.value.length, t.value.length); } }, 0); },
       /** The provider's record rewound to before the person's message `m` (its row there), and `text` sent from that point
@@ -2200,7 +2342,7 @@ export function create(a, mgr, o = {}) {
         try {
           const r = await postRun({ agent: W.agentId, session: W.session.id, input: text, rewind: row, ...zoneArg() });
           if (!W) return;
-          view()?.dropNotesAfter?.(W.session.id, keep.filter(x => !x.meta?.note).length);
+          view()?.dropNotesAfter?.(W.session.id, (W.pages?.start || 0) + keep.filter(x => !x.meta?.note).length);
           const mine = r.message || { role: 'user', text };
           W.messages = [...keep, display ? { ...mine, text: display } : mine];
           W.editing = null;

@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const MAX_ENTRIES = 5000;      // messages kept per session (the oldest go first)
+const MAX_ENTRIES = 10000;      // messages kept per session (the oldest go first)
 export const TEXT_MAX = 100000;
 const META_MAX = 8000;         // bytes of a message's meta
 const id = n => { if (!Number.isInteger(n) || n < 1) throw new Error('bad transcript id'); return n; };
@@ -17,9 +17,16 @@ const role = r => (r === 'user' || r === 'assistant' ? r : 'system');
 export class Transcripts {
   /** dbs: the accounts database; root: the old per-session JSON folder, imported once when it is there. */
   constructor(dbs, { root = null, now = () => Date.now(), log = null } = {}) {
-    this.db = dbs.db; this.w = dbs.worldId; this.now = now; this.log = log; this.appends = 0;
+    this.db = dbs.db; this.w = dbs.worldId; this.now = now; this.log = log; this.appends = 0; this.dirtySessions = new Set();
     this.q = {
       read: this.db.prepare('SELECT * FROM (SELECT * FROM chat_messages WHERE world_id = ? AND account_id = ? AND agent_id = ? AND session_id = ? ORDER BY id DESC LIMIT ?) ORDER BY id'),
+      older: this.db.prepare(`SELECT * FROM chat_messages WHERE world_id = ? AND account_id = ? AND agent_id = ?
+        AND session_id = ? AND id < ? ORDER BY id DESC LIMIT ?`),
+      // Provider-owned transcripts only need the city's annotations, not a
+      // second copy of every answer, tool result and attachment.
+      marks: this.db.prepare(`SELECT * FROM chat_messages WHERE world_id = ? AND account_id = ? AND agent_id = ?
+        AND session_id = ? AND ((role = 'system' AND status IN ('outing','failed','uncertain')) OR
+        (role = 'user' AND (meta_json LIKE '%"attachments"%' OR meta_json LIKE '%"to"%'))) ORDER BY id`),
       outings: this.db.prepare("SELECT agent_id, ts, meta_json FROM chat_messages WHERE world_id = ? AND account_id = ? AND agent_id IN (?, ?) AND status = 'outing' ORDER BY ts, id LIMIT 4000"),
       ins: this.db.prepare('INSERT INTO chat_messages (world_id, account_id, agent_id, session_id, role, text, run_id, status, meta_json, ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
       one: this.db.prepare('SELECT * FROM chat_messages WHERE world_id = ? AND account_id = ? AND session_id = ? AND id = ?'),
@@ -55,6 +62,18 @@ export class Transcripts {
   read(accountId, agentId, sessionId, limit = MAX_ENTRIES) {
     return this.q.read.all(this.w, id(accountId), id(agentId), id(sessionId), Math.max(1, Math.min(MAX_ENTRIES, limit))).map(r => this.view(r));
   }
+  page(accountId, agentId, sessionId, { limit, position }) {
+    const boundary = position?.id ?? Number.MAX_SAFE_INTEGER;
+    if (position && this.get(accountId, sessionId, boundary) === null) return { changed: true };
+    const rows = this.q.older.all(this.w, id(accountId), id(agentId), id(sessionId), boundary, limit + 1);
+    const more = rows.length > limit;
+    if (more) rows.pop();
+    const messages = rows.reverse().map(row => ({ ...this.view(row), source: 'mirror' }));
+    return { messages, earlier: more ? { id: messages[0].id } : null };
+  }
+  marks(accountId, agentId, sessionId) {
+    return this.q.marks.all(this.w, id(accountId), id(agentId), id(sessionId)).map(r => this.view(r));
+  }
   get(accountId, sessionId, messageId) {
     const r = this.q.one.get(this.w, id(accountId), id(sessionId), Number(messageId) || 0);
     return r ? this.view(r) : null;
@@ -64,9 +83,14 @@ export class Transcripts {
     const m = meta ? JSON.stringify(meta) : null;
     const res = this.q.ins.run(this.w, id(accountId), id(agentId), id(sessionId), role(r), String(text ?? '').slice(0, TEXT_MAX), runId || null, status || null,
       m && m.length <= META_MAX ? m : null, this.now());
-    if (++this.appends % 50 === 0) {   // (the cap is looked after now and then, not on every message)
-      const n = this.q.count.get(this.w, sessionId).n;
-      if (n > MAX_ENTRIES) this.q.trim.run(this.w, sessionId, n - MAX_ENTRIES);
+    // Interleaved chats must not leave all but the 50th writer untrimmed.
+    this.dirtySessions.add(sessionId);
+    if (++this.appends % 50 === 0) {
+      for (const sid of this.dirtySessions) {
+        const n = this.q.count.get(this.w, sid).n;
+        if (n > MAX_ENTRIES) this.q.trim.run(this.w, sid, n - MAX_ENTRIES);
+      }
+      this.dirtySessions.clear();
     }
     return this.get(accountId, sessionId, Number(res.lastInsertRowid));
   }

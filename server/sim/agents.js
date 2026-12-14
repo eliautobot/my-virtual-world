@@ -167,18 +167,25 @@ export class Brain {
     return l.some(r => r[0] !== who && r[2] > t0 && r[1] < t1);
   }
   taken(b, f, id, k, who, win = null) { return this.assignedTo(b, f, id, k, who) || this.heldBy(this.key(b, f, id, k), who, win) || this.playerOn(b, f, id, k, win, who); }
+  /** Only the permanent assignments are shared in a synchronous planning pass.
+   *  Reservations, game holds and player positions still change between choices.
+   *  Never key the index by now(): even two seats at one table read different times. */
+  withAssignments(run) {
+    if (this._assigning) return run();
+    this._assigning = true;
+    try { return run(); }
+    finally { this._assigning = false; this.forgetAssigned(); }
+  }
   /**
    * The places someone has to themselves, whether they are there or not (2026-12-02, the product owner: "when agents are
    * idle they sometimes just sit at random desks ... if a desk has an assigned agent it shouldnt be made avaible for another
    * agent to choose to sit on it"): a desk of an office job (a resident's or an AI agent's, its owner's choice of desk
    * too) and every post — slot key → the holder's index. Nobody else is offered them: a rest in a chair, a visit to a
    * floor, a seat chosen near them (taken, freeSlots). Not a staff place: those are shared by the shifts (and an agent
-   * working a shift there, server/play/work-play.js). Rebuilt when the world's time has moved on (or a second later), or
-   * at once when a job or a post changes (Sim.setJob / setPost: forgetAssigned).
+   * working a shift there, server/play/work-play.js). Lazy per pass; job and post changes invalidate even within a pass.
    */
   assigned() {
-    const t = this.sim.now(), ms = Date.now();
-    if (this._asg && this._asgT === t && ms - this._asgMs < 1000) return this._asg;
+    if (this._asg) return this._asg;
     const m = new Map();
     (this.sim.people || []).forEach((p, i) => {
       if (!p || p.retired) return;
@@ -186,7 +193,7 @@ export class Brain {
       if (j && j.b !== undefined && j.id !== undefined && j.kind !== 'staff') m.set(this.key(j.b, j.f, j.id, j.k), i);
       if (p.post) m.set(this.key(p.post.b, p.post.f, p.post.id, p.post.k), i);
     });
-    this._asg = m; this._asgT = t; this._asgMs = ms;
+    if (this._assigning) this._asg = m;
     return m;
   }
   forgetAssigned() { this._asg = null; }
@@ -471,8 +478,11 @@ export class Brain {
     const B = this.W.buildings[b]; if (!validFloor(B, f)) return [];
     const list = f === ROOF ? this.index.findUses(levelKey(B, f), typeof uses === 'string' ? uses : new Set(uses))
       : this.index.findUsesCached(B.lv[f], uses), out = [];
-    for (const e of list) if (!this.taken(b, f, e[0], e[1], who, win)) out.push(e);
-    return out;
+    // Also batch independent queries, e.g. a companion looking for a table between ticks.
+    return this.withAssignments(() => {
+      for (const e of list) if (!this.taken(b, f, e[0], e[1], who, win)) out.push(e);
+      return out;
+    });
   }
   pickNear(a, list, x, z, B) {
     // mildly prefer closer slots

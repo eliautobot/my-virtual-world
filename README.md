@@ -10,7 +10,7 @@ make new ones on any AI model, with your own keys. Everything runs in the browse
 
 ![The starting city from above](docs/images/city.jpg)
 
-> **Version 4.2.0** brings parking that never double-books at world modules, junctions that stay clear and left turns from the inside lane.
+> **Version 4.3.0** brings smoother city updates with fewer server pauses, and chat windows that scroll back through earlier messages.
 > Upgrading from 3.x? [Back up first and switch to the version 4 image](docs/INSTALL.md#updating).
 > See the [full release notes](CHANGELOG.md).
 

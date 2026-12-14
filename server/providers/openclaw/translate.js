@@ -285,23 +285,24 @@ export class RunTranslator {
  * assistant's turn between two of the person's, its text, the reasoning it showed and every step it took (a tool call
  * with its result) — with what it took.
  */
-export function historyOf(messages) {
+export function historyOf(messages, identify = null) {
   const out = [];
   let turn = null;
   const close = () => { if (turn) { if (turn.text || turn.meta.steps.length || turn.meta.thinking || turn.meta.media.length) out.push(tidy(turn)); turn = null; } };
   for (const m of Array.isArray(messages) ? messages : []) {
     if (!m || typeof m !== 'object') continue;
     const meta = m.__openclaw || {};
-    if (meta.kind === 'compaction') { close(); out.push({ role: 'system', text: 'The conversation was compacted here.', ts: m.timestamp || null, status: 'compaction' }); continue; }
-    if (meta.kind === 'reset') { close(); out.push({ role: 'system', text: 'The session was reset here.', ts: m.timestamp || null, status: 'reset' }); continue; }
+    const identity = () => identify ? { historyId: identify(m) } : {};
+    if (meta.kind === 'compaction') { close(); out.push({ ...identity(), role: 'system', text: 'The conversation was compacted here.', ts: m.timestamp || null, status: 'compaction' }); continue; }
+    if (meta.kind === 'reset') { close(); out.push({ ...identity(), role: 'system', text: 'The session was reset here.', ts: m.timestamp || null, status: 'reset' }); continue; }
     if (m.role === 'user') {
       close();
       const files = Array.isArray(m.content) ? m.content.filter(p => p && (p.type === 'image' || p.type === 'file')).map(p => ({ name: p.fileName || p.alt || (p.type === 'image' ? 'image' : 'file'), mime: p.mimeType || '' })) : [];
-      out.push({ role: 'user', text: textOf(m.content), ts: m.timestamp || null, ...(files.length ? { meta: { files } } : {}) });
+      out.push({ ...identity(), role: 'user', text: textOf(m.content), ts: m.timestamp || null, ...(files.length ? { meta: { files } } : {}) });
       continue;
     }
     if (m.role === 'assistant') {
-      if (!turn) turn = { role: 'assistant', text: '', ts: m.timestamp || null, meta: { steps: [], thinking: '', media: [] } };
+      if (!turn) turn = { ...identity(), role: 'assistant', text: '', ts: m.timestamp || null, meta: { steps: [], thinking: '', media: [] } };
       for (const p of Array.isArray(m.content) ? m.content : [{ type: 'text', text: String(m.content || '') }]) {
         if (!p) continue;
         if (MEDIA_KINDS.has(p.type)) turn.meta.media = mergeMedia(turn.meta.media, mediaBlocks([p]));
@@ -360,7 +361,7 @@ function tidy(turn) {
   if (!meta.steps.length) delete meta.steps;
   if (!meta.thinking) delete meta.thinking;
   if (!meta.media || !meta.media.length) delete meta.media;
-  return { role: 'assistant', text: turn.text, ts: turn.ts, meta };
+  return { ...(turn.historyId ? { historyId: turn.historyId } : {}), role: 'assistant', text: turn.text, ts: turn.ts, meta };
 }
 
 /** A model list (models.list) as the model picker's: ids as OpenClaw names them in a session (provider/model). The models

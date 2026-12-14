@@ -77,9 +77,17 @@ export class Sim {
     for (const fn of this.events) { try { fn(ev); } catch (e) { this.noteError(e); } }
   }
 
+  // Batch only synchronous reads of the same roster and landscape. Do not
+  // freeze the clock, cache decisions, or keep a snapshot between ticks.
+  planningPass(run) {
+    return this.brain.withAssignments(() => this.nav.withGround(run));
+  }
+  warmAll(now) {
+    this.planningPass(() => { for (const a of this.agents) this.brain.warm(a, now); });
+  }
   start() {
     const now = this.now(), t0 = performance.now();
-    for (const a of this.agents) this.brain.warm(a, now);
+    this.warmAll(now);
     this.stats.warmMs = Math.round(performance.now() - t0);
   }
   commit(a, P) {
@@ -105,6 +113,13 @@ export class Sim {
   }
   tick() {
     const t0 = performance.now(), now = this.now();
+    if (this.heap.size && this.heap.peekKey() <= now) this.planningPass(() => this.decideDue(now, t0));
+    this.stats.lag = this.heap.size ? Math.max(0, now - this.heap.peekKey()) : 0;
+    const ms = performance.now() - t0;
+    this.stats.lastTickMs = Math.round(ms * 10) / 10;
+    this.stats.maxTickMs = Math.max(this.stats.maxTickMs * 0.999, ms);
+  }
+  decideDue(now, t0) {
     let n = 0;
     while (this.heap.size && this.heap.peekKey() <= now) {
       if (performance.now() - t0 > this.budgetMs) break;
@@ -121,10 +136,6 @@ export class Sim {
       n++;
     }
     this.stats.decisions += n;
-    this.stats.lag = this.heap.size ? Math.max(0, now - this.heap.peekKey()) : 0;
-    const ms = performance.now() - t0;
-    this.stats.lastTickMs = Math.round(ms * 10) / 10;
-    this.stats.maxTickMs = Math.max(this.stats.maxTickMs * 0.999, ms);
   }
   flush() {
     if (!this.dirty.size) return null;
@@ -208,7 +219,7 @@ export class Sim {
     this.heap = new MinHeap();
     this.brain.res.clear(); this.brain.at.clear(); this.brain.joinable.clear();
     for (const a of this.agents) { a.res = null; a.resv = null; a.act = null; a.actCtx = null; a.joinKey = null; a.queue.length = 0; a.busyUntil = 0; }
-    for (const a of this.agents) this.brain.warm(a, now);
+    this.warmAll(now);
   }
 
   // ------------------------------------------------------------------ people
@@ -229,7 +240,7 @@ export class Sim {
   /** The drives still under way or to come (for a browser that connects now). */
   activeDrives() { return this.driveTraffic.active(this.now()); }
   residentCarsNow(traffic, obstacles = [], now = this.now()) {
-    return this.driveTraffic.positions(traffic, obstacles, now);
+    return this.nav.withGround(() => this.driveTraffic.positions(traffic, obstacles, now));
   }
   peopleList() { return this.people.map((p, i) => this.publicPerson(p, i)); }
   agentInfo(i) {
@@ -329,6 +340,7 @@ export class Sim {
     const p = this.people[i]; if (!p || !p.job) return [];
     p.job = { kind: 'free', title: 'Between jobs', lost: 1, prev: p.job.kind };
     const changed = new Set([i, ...reassign(this.world, this.index, this.people, new RNG(`post:${i}:${Date.now()}`)).changed]);
+    this.brain.forgetAssigned();
     for (const k of changed) {
       const a = this.agents[k];
       if (a?.plan) this.brain.interruptSoon(a);
@@ -385,8 +397,13 @@ export class Sim {
     }
     return n;
   }
-  revalidateOne(a) { return validatePerson(this.world, this.index, a.p); }
+  revalidateOne(a) {
+    const changed = validatePerson(this.world, this.index, a.p);
+    if (changed) this.brain.forgetAssigned();
+    return changed;
+  }
   addPeople(list) {
+    this.brain.forgetAssigned();
     const out = [];
     for (const p of list) {
       this.people.push(p);
@@ -398,7 +415,7 @@ export class Sim {
   }
   revalidatePeople() {
     let n = 0;
-    for (const a of this.agents) if (validatePerson(this.world, this.index, a.p)) { n++; this.emit({ t: 'person', i: a.i, person: this.publicPerson(a.p, a.i) }); }
+    for (const a of this.agents) if (this.revalidateOne(a)) { n++; this.emit({ t: 'person', i: a.i, person: this.publicPerson(a.p, a.i) }); }
     return n;
   }
   buildingOccupancy(b) {

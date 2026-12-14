@@ -2,6 +2,27 @@
 
 My Virtual World, the self-hosted release (release 2). Release 1 was My Virtual World 1.0.
 
+## v4.3.0 (2026-12-14)
+
+**My Virtual World 4.3.0 · Smoother city updates and complete chat history**
+
+This self-hosted release cuts the server pauses that could make vehicles hesitate, stop or jump back, and lets every chat window scroll back through its earlier messages.
+
+### What changed
+
+- **Fewer server pauses.** When a resident chooses a desk or a post, the server no longer rebuilds the whole workplace index for every seat it considers, and route ground heights are checked once per route instead of at every waypoint. Vehicle updates arrive more steadily, and long simulation pauses should be much rarer.
+- **Less memory.** Indoor routes are stored more compactly, which lowers the server's memory use over long runs without changing any route.
+- **Chat history.** A chat opens with its latest 500 messages. Scroll toward the top, or press **Load earlier messages**, to read further back 160 at a time. Your reading position, your unsent draft and any reply still being written stay put. If a page can't be loaded, a **Retry** button appears.
+- **Every chat provider.** Agents running on this server keep their history here, and chats with OpenClaw and Hermes agents page back through the provider's own history as far as it allows. Each page is checked against the account asking for it.
+- **Search and export.** A search result that points to an older message loads the pages needed to reach it, and **Export** saves the whole available chat. Each chat now keeps about 10,000 messages, up from 5,000. This doesn't change how much of a conversation an agent reads, and messages removed before this update can't be restored.
+- Everything in 4.2.0 is kept, including module parking, the junction rules and left turns from the inside lane. Worlds built without a city keep their own road junctions and ground.
+
+### Updating from 4.2.0
+
+1. Back up your world and installation key. Keep both private. This release requires no new settings or database migration.
+2. Docker users following the default version 4 image can run `docker compose pull` and then `docker compose up -d` from the installation directory. If you pin a version, select `ghcr.io/eliautobot/my-virtual-world:4.3.0`.
+3. For a native installation, follow the [update guide](https://github.com/eliautobot/my-virtual-world/blob/v4.3.0/docs/INSTALL.md#updating). Restart the application, check the saved world, and reload open browser tabs. Chats are now trimmed at 10,000 messages instead of 5,000, so allow for a larger database if your chats are very long.
+
 ## v4.2.0 (2026-12-13)
 
 **My Virtual World 4.2.0 · Traffic that keeps moving**
