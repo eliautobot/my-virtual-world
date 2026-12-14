@@ -113,6 +113,10 @@ function dock(kind) {
     gate,
     drive: [gate, [farS, gate[1]], [farS, crossF], [aisleS, crossF]],
     aisle: [[aisleS, -crossF], [aisleS, crossF]],
+    // a one-way loop (2026-12-13): in by the far aisle's one end and down the aisle by the plaza to the bays, out at the
+    // aisle's other end and back up the far aisle — the end aisles are a lane wide between their lamps; only the stub
+    // from the gate is driven both ways (its lanes: LOT_LANE)
+    out: [[aisleS, -crossF], [farS, -crossF], [farS, gate[1]], gate],
     bays: rowsHere.flatMap(([a, b, f0, f1, w]) => rowBays(f0, f1, w).map(B => [(a + b) / 2, mid([B.f0, B.f1])])),
     // out of the store's door on its water side, along it, round its end on the plaza and up to the car park
     walk: [[K.door.s, K.door.f], [K.door.s, walkF], [2 * aisleS - s0, walkF], [aisleS, walkF]],   // (2·aisle − s0: the car park's near edge)
@@ -167,11 +171,56 @@ export function rounded(pts, r = 3) {
   out.push({ x: pts.at(-1).x, z: pts.at(-1).z });
   return out;
 }
-/** A car's way from the gate in to bay k (its corners rounded): [{ x, z }] — reversed, its way out. */
+/**
+ * How far either lane of a module's drive and aisle runs from its middle (m). 2026-12-13 (the product owner, of a
+ * jam at the Art Center: "we need corrections for modules so jams dont happen"): cars coming in and cars going out
+ * shared one line down the middle, so two meeting nose to nose each took the other for the car ahead and waited for
+ * ever. Each way now keeps its own side (the right, as on the roads): 3.5 m between them (a lane's width), wider than a
+ * car's own lane (shared/vehicle-traffic.js queueRoom: 2.25 m) even round the corner from the drive into the aisle, so
+ * an oncoming car is passed, never queued behind. The drives are 8 m wide and the aisles 6–7 m, so both lanes fit.
+ */
+export const LOT_LANE = 1.75;
+/** A path [{ x, z }] moved `off` m to the right of the way it goes (corners mitred, the mitre held to twice). */
+export function offsetRight(pts, off) {
+  const n = pts.length, out = [];
+  if (n < 2 || !off) return pts.map(p => ({ x: p.x, z: p.z }));
+  const unit = (x, z) => { const l = Math.hypot(x, z) || 1; return { x: x / l, z: z / l }; };
+  for (let k = 0; k < n; k++) {
+    const b = pts[k], d1 = k > 0 ? unit(b.x - pts[k - 1].x, b.z - pts[k - 1].z) : null, d2 = k < n - 1 ? unit(pts[k + 1].x - b.x, pts[k + 1].z - b.z) : null;
+    const d = d1 && d2 ? unit(d1.x + d2.x, d1.z + d2.z) : (d1 || d2);
+    // the right of the way it goes: (−dz, dx) (shared/car-route.js: the kerb, as right-hand traffic pulls over)
+    let scale = 1;
+    if (d1 && d2) scale = 1 / Math.max(0.5, -d.z * -d1.z + d.x * d1.x);
+    out.push({ x: b.x - d.z * off * scale, z: b.z + d.x * off * scale });
+  }
+  return out;
+}
+/** The middle line from the gate along the drive and the aisle to the point of the aisle in front of bay k, in the frame. */
+function toBayLine(A, k) {
+  const B = A.bays[k], S = A.S, D = S.drive[S.drive.length - 1];
+  return [...S.drive, ...along(D, onAisle(S.aisle, B.s, B.f)).slice(1)];
+}
+/** The middle line from the point of the aisle in front of bay k out to the gate, in the frame: back the way in, or (a
+ *  one-way loop: S.out) on down the aisle and round. */
+function fromBayLine(A, k) {
+  const B = A.bays[k], S = A.S;
+  if (!S.out) return toBayLine(A, k).reverse();
+  return [...along(onAisle(S.aisle, B.s, B.f), S.out[0]), ...S.out.slice(1)];
+}
+/** Points [{ x, z }] with the stretch from point i to point j moved LOT_LANE to the right of the way it goes. */
+function lane(pts, i, j) {
+  const part = offsetRight(pts.slice(i, j + 1), LOT_LANE);
+  return [...pts.slice(0, i), ...part, ...pts.slice(j + 1)];
+}
+/** A car's way from the gate in to bay k, on the incoming lane (its corners rounded): [{ x, z }]. */
 export function bayDrive(A, k) {
-  const B = A.bays[k], S = A.S, D = S.drive[S.drive.length - 1], W = ([s, f]) => toWorldAt(A.m, s, f);
-  const a = onAisle(S.aisle, B.s, B.f);
-  return rounded([...S.drive.map(W), ...along(D, a).slice(1).map(W), { x: B.x, z: B.z }], 3);
+  const B = A.bays[k], W = ([s, f]) => toWorldAt(A.m, s, f), P = toBayLine(A, k).map(W);
+  return rounded([...(A.S.out ? lane(P, 0, 1) : offsetRight(P, LOT_LANE)), { x: B.x, z: B.z }], 3);
+}
+/** A car's way out of bay k to the gate, on the outgoing lane (its corners rounded): [{ x, z }]. */
+export function bayLeave(A, k) {
+  const B = A.bays[k], W = ([s, f]) => toWorldAt(A.m, s, f), P = fromBayLine(A, k).map(W);
+  return rounded([{ x: B.x, z: B.z }, ...(A.S.out ? lane(P, P.length - 2, P.length - 1) : offsetRight(P, LOT_LANE))], 3);
 }
 /** A resident's walk from bay k to the door (out of the car, along the aisle to the walk, up it): [{ x, z }]. */
 export function bayWalk(A, k) {

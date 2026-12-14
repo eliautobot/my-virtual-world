@@ -54,8 +54,28 @@ and `wmod.del` ops.
   - Its building's access (`server/sim/nav.js accessFor`) goes out of the door, along that walk, and on to the footpath
     beside its access road at the gate. It never runs straight over its grounds to whatever road is nearest, which
     could be the one behind it, through its walls.
-  - A resident driving there comes in by the gate and along the drive. It parks in a free bay (`nav.pickBay`: no two
-    cars in one bay at a time), gets out there and walks up to the door. Leaving, its car waits in a bay.
+  - A resident driving there comes in by the gate and along the drive. It parks in a free bay, gets out there and walks
+    up to the door. Leaving, its car waits in a bay.
+  - **Parking without jams** (`server/sim/lots.js`, 2026-12-13): a space is booked before anyone moves and is never
+    handed out twice. A booking lasts as long as its drive: a car held up on the way keeps its space until it is in it,
+    and a drive called off gives it back. With no space free the answer is "none", never someone else's space.
+  - **Pick-up and drop-off stands**: the few spaces nearest the door (2–4, by the car park's size) are for stopping, not
+    parking. A taxi drops its passenger there and leaves at once; a taxi called to the building appears at a free
+    stand. A car of one's own with no bay free is left at a stand for the valet and taken away.
+  - **Waits are on foot**: when the spaces or the gate are taken for the time of a trip, the resident waits where it is
+    before setting out (up to 10 minutes, then it walks instead). Cars through a module's gate are spaced
+    (`GATE_GAP`: 5 s in, 9 s out — about what its entrance lights let through). A car about to leave isn't brought
+    round while the way out ahead of it stands still.
+  - **Two lanes**: in and out each keep their own side of the drive and the aisle, 3.5 m apart (`LOT_LANE`), so cars
+    pass each other instead of stopping nose to nose. The marina and the lake dock run a one-way loop instead (their end
+    aisles are a lane wide between the lamps): in at one end, out at the other.
+  - **Self-correction**: a car coming in that hasn't moved for a minute on the grounds (or at the gate) is left where it
+    is — its resident walks on, the car is taken away and its space freed. A car leaving that hasn't moved for 90 s on
+    the grounds passes the cars in its way there for a few seconds.
+  - **Entrance lights**: the T where a module's access road meets a road keeps its signals, on a car park's timing
+    (`shared/road-kit.js CARPARK_TIMING`, 44 s): the road through 18 s green and a 3 s left arrow, the module's road 8 s,
+    a 9 s walk. Any dead-end side road gets the same timing. Beyond the city a car doesn't pull up to a junction's stop
+    line on green unless there is room for it on the far side. Tests: `tests/module-parking.test.mjs`.
   - Anyone on its grounds (its benches, its fountain, beside their car) goes along its paths too, to the door or out
     by the gate, never out to the gate and back.
   - Renderers draw the walkways (`arrivalSpec(kind).walkways`). Tests: `tests/module-arrival.test.mjs`.

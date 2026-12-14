@@ -3,7 +3,7 @@
 // (WP4.5) also along the roads beyond the city (shared/lane-graph.js): city lanes that reach a road's start at the
 // city edge carry on onto it, and cars come back in the same way; junctions are taken one conflicting move at a time.
 import {makeGrid} from './city.js';
-import {sigLight} from './constants.js';
+import {sigLight,HELD_PAST,THROUGH} from './constants.js';
 import {signalFor,sectionOf} from './road-kit.js';
 import {cityRoadSet} from './city-roads.js';
 import {RNG} from './rng.js';
@@ -130,6 +130,23 @@ export class VehicleTraffic {
  /** Don't block the box: a junction is entered only when the lane beyond it has room for the whole car (the product owner
   *  2026-10-21: traffic on the drawn roads stood still at junctions — a car went in, stopped on its connector behind a
   *  queue reaching back to the junction, and held up every crossing move, until queues locked round whole blocks). */
+ /** Don't block the box in the city: the room beyond the junction at a lane's stop for car n of the lane — the cars
+  *  ahead of it in its lane (the city's own and, in this.laneCars, the residents' and players'), nearest first, up to
+  *  the first standing or crawling: the lane beyond the crossing lanes must hold it and every moving car between. */
+ exitRoom(l,n,c,st){const exit=st.s+this.city.stop+this.city.offsets.at(-1)+2,C=l.cars,O=this.laneCars?.get(l),nx=l.stops[l.stops.indexOf(st)+1],line=nx?nx.s:Infinity,far=nx?line:exit+110;let need=c.len+GAP+.3,k=n-1,m=0,queued=false;
+  if(O)while(m<O.length&&O[m].s<=c.s)m++;
+  for(;;){const a=k>=0?C[k]:null,o=O&&m<O.length?O[m]:null,x=a&&(!o||a.s<=o.s)?a:o;if(!x||x.s>far)break;
+   if(x===a)k--;else m++;
+   if(!queued&&x.v<2){if(x.s-x.len/2-exit<need)return false;queued=true;}
+   need+=x.len+GAP+.3;}
+  return !nx||line-exit>=need;}
+ /** The cars people drive and ride in, by the city lane they are in (for exitRoom): { s, len, v } nearest the lane's start first. */
+ binLanes(obstacles){const M=new Map();if(!this.cityBlocks)return M;
+  for(const o of obstacles){if(!(o.len>1)||o.fx===undefined)continue;const ax=Math.abs(o.fx)>.75?1:Math.abs(o.fz)>.75?0:-1;if(ax<0)continue;
+   const dir=(ax===1?o.fx:o.fz)>0?1:-1,side=ax===1?o.z:o.x,along=ax===1?o.x:o.z;
+   for(const l of this.lanes){if(l.axis!==ax||l.dir!==dir||Math.abs(l.fixed-side)>1.6)continue;const s=dir*(along-l.start);if(s<0||s>l.len)break;
+    (M.get(l)||M.set(l,[]).get(l)).push({s,len:o.len,v:o.v||0});break;}}
+  for(const a of M.values())a.sort((p,q)=>p.s-q.s);return M;}
  room(N,c){const X=N.to;if(!X)return true;const r=X.cars.at(-1);return !r||r.s-r.len/2>=Math.min(c.len+GAP+1,X.len*.5);}
  // Parallel lanes on a drawn road can merge into the same exit. Always taking the
  // first lane in graph order can strand the second through successive green lights.
@@ -147,9 +164,9 @@ export class VehicleTraffic {
  speed(c,l){return l.graph?Math.min(l.limit*(c.vmax/K[c.k].v)*(c.k===5?.8:1),l.limit*1.05):c.vmax;}
  /** One step. `obstacles`: what traffic must not drive into ({ x, z, len }: cars people drive, people on foot); a car
   *  slows and stops for one ahead of it in its own lane. */
- step(dt,t,hour,obstacles=[]){const stamp=++this.stamp,islandWant=this.graphLanes.length?this.islandTarget(hour):0;
-  for(const l of this.allLanes){const C=l.cars;for(let n=0;n<C.length;n++){const c=C[n];if(c.stepped===stamp)continue;c.stepped=stamp;const front=c.s+c.len/2;let gap=1e9,cap=Infinity,leaderSpeed=0;
-   if(n>0){const a=C[n-1];gap=a.s-a.len/2-front-GAP;leaderSpeed=a.v;}
+ step(dt,t,hour,obstacles=[]){this.laneCars=obstacles.length?this.binLanes(obstacles):null;const stamp=++this.stamp,islandWant=this.graphLanes.length?this.islandTarget(hour):0;
+  for(const l of this.allLanes){const C=l.cars;for(let n=0;n<C.length;n++){const c=C[n];if(c.stepped===stamp)continue;c.stepped=stamp;const front=c.s+c.len/2;let gap=1e9,cap=Infinity,leaderSpeed=0,w=null;   // (w: the car it is held by, for a standoff — server/sim/drive-traffic.js)
+   if(n>0){const a=C[n-1];gap=a.s-a.len/2-front-GAP;leaderSpeed=a.v;w=a;}
    // the end of the lane: look into the next one; a junction is entered only when committed to (free when reached)
    if(n===0&&l.next.length){if(c.nextLane===undefined)c.nextLane=this.choose(l,c,islandWant);const N=c.nextLane;
     if(N){const toEnd=l.len-c.s;
@@ -159,28 +176,34 @@ export class VehicleTraffic {
      if(l.stopSign&&N.kind==='path'&&!N.reserved.has(c.id)&&c.stopped!==l.id){go=false;if(c.v<.35&&l.len-front<4)c.stopped=l.id;}
      if(go&&N.kind==='path'&&!N.reserved.has(c.id)&&toEnd<=c.v*c.v/(2*DECEL)+c.len/2+4&&N.free(c)&&this.room(N,c)&&
         !(green&&N.to?.feeders?.length>1&&this.olderQueue(N,c,t)))N.reserved.add(c.id);
-     if(N.kind==='path'&&!N.reserved.has(c.id))gap=Math.min(gap,l.len-front-.5);
-     else{const r=N.cars.at(-1);if(r)gap=Math.min(gap,l.len-front+r.s-r.len/2-GAP);}
+     if(N.kind==='path'&&!N.reserved.has(c.id)){if(l.len-front-.5<gap){gap=l.len-front-.5;w=null;}}
+     else{const r=N.cars.at(-1);if(r){const g2=l.len-front+r.s-r.len/2-GAP;if(g2<gap){gap=g2;w=r;}}}
      cap=Math.sqrt(N.limit*N.limit+2*DECEL*Math.max(0,toEnd));}}
-   if(obstacles.length){
+   // (held up too long by a car people ride in, or by a junction that stays full: it goes on through for a moment — lights and its own lane still rule it)
+   const thru=c.thru>t;let by=0;
+   if(obstacles.length&&!thru){
     if(c.x===undefined)this.pose(c);
     const fx=Math.cos(c.yaw),fz=-Math.sin(c.yaw);
     for(const o of obstacles){
      const room=obstacleRoom(c,fx,fz,c.len,o);
-     if(room<gap){gap=room;leaderSpeed=o.fx===undefined?0:(o.v||0)*(fx*o.fx+fz*o.fz);}
+     if(room<gap){gap=room;leaderSpeed=o.fx===undefined?0:(o.v||0)*(fx*o.fx+fz*o.fz);w=o.r||o;by=o.r&&o.fx!==undefined&&fx*o.fx+fz*o.fz>.55?0:2;}
     }
    }
    // Check after following distance and obstacles, so green never
    // queues the tail of a bus across the junction. The final city
    // exit has its own portal reservation (or leaves the network).
    if(l.stops)for(const st of l.stops){
-    const d=st.s-front;if(d<-.4)continue;if(d>60)break;
+    const d=st.s-front;if(d<-.4&&!(c.v<1&&d>-HELD_PAST))continue;if(d>60)break;   // (standing just over the bar: still held by it)
     const lt=sigLight(st.ix,t,l.axis);
     const blocked=this.cityBlocks?.get(st.ix)&(1<<l.axis);
-    const spill=leaderSpeed<2&&this.cityBlocks&&st.s+2*this.city.stop<l.len&&gap<d+this.city.stop+this.city.offsets.at(-1)+2+c.len;
-    if((d>=0&&(blocked||spill))||!(lt===2||lt===1&&d<c.v*c.v/6+.5))gap=Math.min(gap,d-.1);
+    const spill=this.cityBlocks&&st.s+2*this.city.stop<l.len&&((leaderSpeed<2&&gap<d+this.city.stop+this.city.offsets.at(-1)+2+c.len)||((d>=c.v*c.v/6||c.v<1)&&!this.exitRoom(l,n,c,st)));
+    const red=!(lt===2||lt===1&&c.v>1&&d<c.v*c.v/6+.5),jam=!thru&&(d>=0||c.v<1)&&(blocked||spill);
+    if(jam||red){if(d-.1<gap){gap=d-.1;w=null;by=red?0:3;}}   // (an amber is run only by a car already moving)
     break;
    }
+   c.waits=w&&gap<1.5&&c.v<.3?w:null;
+   if(c.v>.3||c.mv===undefined)c.mv=t;if(c.thru&&(t>=c.thru||c.lane!==c.thruL||c.s-c.thruS>THROUGH.m)){c.thru=0;c.mv=t;}
+   if(!thru&&by&&gap<1.5&&t-c.mv>=THROUGH.after){c.thru=t+THROUGH.s;c.thruL=l;c.thruS=c.s;this.throughs=(this.throughs||0)+1;}
    const des=Math.min(this.speed(c,l),cap,Math.sqrt(Math.max(0,6.4*gap))),dv=des-c.v;c.v=Math.max(0,c.v+(dv>0?Math.min(dv,2.4*dt):Math.max(dv,-9*dt)));
    // A late merge, a newly visible car or a long tick can leave less room
    // than the normal braking ramp needs. Never integrate through a leader.

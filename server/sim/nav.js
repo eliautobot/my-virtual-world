@@ -16,9 +16,10 @@ import { buildingPads } from '../../shared/island-build.js';
 import { addressOf } from '../../shared/city.js';
 import { docksOf } from '../../shared/ferries.js';
 import { worldRoads, cityRoadSet } from '../../shared/city-roads.js';
-import { tangentAt } from '../../shared/roads.js';
+import { tangentAt, pointAt } from '../../shared/roads.js';
 import { roadRoute, routePath, withLegs } from '../../shared/car-route.js';
-import { arrivalOf, bayDrive, bayWalk, onGrounds, groundsToGate, withinGrounds } from '../../shared/module-arrival.js';
+import { arrivalOf, bayDrive, bayLeave, bayWalk, onGrounds, groundsToGate, withinGrounds } from '../../shared/module-arrival.js';
+import { Lots, standCount } from './lots.js';
 import { moduleOfBuilding, modulesOf } from '../../shared/world-modules.js';
 import { stationY } from '../../shared/stations.js';
 
@@ -26,6 +27,9 @@ export const SUBWAY_SPEED = 18;
 /** Driving beyond the city (WP4.5 until residents' own cars arrive with WP4.9): average speed (m/s) and the time to get
  *  the car out and park it (s). */
 export const RIDE_SPEED = 14, RIDE_EXTRA = 45;
+/** s a car standing on a stretch of road adds to a route along it; the cell a standing car is counted in. */
+export const JAM_S = 12;
+export const jamKey = (x, z, hx, hz) => Math.round(x / 30) + ',' + Math.round(z / 30) + (Math.abs(hx) > Math.abs(hz) ? (hx > 0 ? 'E' : 'W') : (hz > 0 ? 'S' : 'N'));
 const WAIT_EST = 14;
 const hyp = (ax, az, bx, bz) => Math.hypot(ax - bx, az - bz);
 export { MinHeap };
@@ -40,7 +44,7 @@ export class Nav {
     this.approachCache = new Map();
     this.stats = { searches: 0, failed: 0, detours: 0, straight: 0 };   // indoor path searches (read by tools/simhealth.mjs)
     this.arrivals = new Map();   // module id → its arrival plan in the world (shared/module-arrival.js), kept while it stands still
-    this.lotUse = new Map();     // module id → [{ k (bay), t0, t1 }]: who has which bay of its car park when
+    this.lots = new Lots();      // who has which space of each module's car park when (./lots.js)
     this.buildGraph();
     this.refreshAccess();
   }
@@ -197,6 +201,9 @@ export class Nav {
     if (A) {   // each bay's walk to the door, measured (the nearest bays first when parking)
       A.bayLen = A.bays.map((_, k) => { const w = bayWalk(A, k); let L = 0; for (let i = 1; i < w.length; i++) L += hyp(w[i].x, w[i].z, w[i - 1].x, w[i - 1].z); return L; });
       A.walkAvg = A.bayLen.reduce((a, b) => a + b, 0) / Math.max(1, A.bayLen.length);
+      // the few nearest the door are its pick-up and drop-off stands; the rest, nearest first, its parking (./lots.js)
+      const order = A.bays.map((_, k) => k).sort((a, b) => A.bayLen[a] - A.bayLen[b]), n = standCount(A.bays.length);
+      A.stands = order.slice(0, n); A.parking = order.slice(n);
     }
     this.arrivals.set(m.id, { key, A });
     return A;
@@ -209,24 +216,9 @@ export class Nav {
     const spur = L + (n >= 0 ? hyp(g.x, g.z, W.X[n], W.Z[n]) : 0);
     return { x: via[0].x, z: via[0].z, walk: true, node: n, spur, via, mod: A, ...extra };
   }
-  /**
-   * A free bay in module plan A's car park from time t0 to t1 (s), for resident `seed`: the free ones nearest the door
-   * first (a few of them, by the seed, so cars spread along the row), kept for it; else the one free soonest. −1 with
-   * no bays.
-   */
-  pickBay(A, t0, t1, seed = 0) {
-    if (!A.bays.length) return -1;
-    const id = A.m.id, list = (this.lotUse.get(id) || []).filter(u => u.t1 > t0 - 3600);
-    const busy = k => list.some(u => u.k === k && u.t0 < t1 && t0 < u.t1);
-    const order = A.bays.map((_, k) => k).sort((a, b) => A.bayLen[a] - A.bayLen[b]);
-    const free = order.filter(k => !busy(k));
-    let k;
-    if (free.length) k = free[Math.abs(seed | 0) % Math.min(4, free.length)];
-    else { let soon = Infinity; for (const u of list) if (u.t1 < soon) { soon = u.t1; k = u.k; } }
-    list.push({ k, t0, t1 });
-    this.lotUse.set(id, list);
-    return k;
-  }
+  /** A free parking bay in module plan A's car park from t0 to t1 (s), booked (./lots.js: never one already taken); −1
+   *  with none free. */
+  pickBay(A, t0, t1, seed = 0) { const u = this.lots.pick(A, t0, t1, { seed }); return u ? u.k : -1; }
   /** Cost (s) and, with pts, the points from city access A to city street-corner node n. */
   cityToNode(A, n, pts = false) {
     const N = this.N, P = this.P, ba = blockIndex(this.g, A.i, A.j);
@@ -324,6 +316,20 @@ export class Nav {
     }
     return this._carNet;
   }
+  /** s more a stretch of road costs a route just now: JAM_S for each car standing on it (this.jam: ./drive-traffic.js —
+   *  by 30 m cell and the way the car faces), so a new drive, like a driver with a map, goes round a jam. */
+  roadSlow(e) {
+    const J = this.jam; if (!J || !J.size || e.link) return 0;
+    const G = this._carNet.net.geometry(e.id), L = Math.abs(e.len), n = Math.max(1, Math.ceil(L / 30)), seen = new Set();
+    let cars = 0;
+    for (let i = 0; i <= n; i++) {
+      let s = e.s0 + e.dir * L * i / n; if (G.closed) s = ((s % G.length) + G.length) % G.length; else s = Math.max(0, Math.min(G.length, s));
+      const p = pointAt(G, s, {}), t = tangentAt(G, s, e.dir < 0), hx = t.dx * e.dir, hz = t.dz * e.dir;
+      const key = jamKey(p.x - hz * 5, p.z + hx * 5, hx, hz);
+      if (!seen.has(key)) { seen.add(key); cars += J.get(key) || 0; }
+    }
+    return cars * JAM_S;
+  }
   carRoute(A, B, { bayA = -1, bayB = -1, fixedPickup = false } = {}) {
     const C = this.carNetwork(), Wk = this.walk();
     // (a world module's building, its bay given: the road from its gate, and the way between the gate and the bay)
@@ -332,9 +338,9 @@ export class Nav {
     const a = end(A, lotA), b = end(B, lotB);
     if (!a || !b) return null;
     try {
-      const legs = roadRoute(C.net, a.x, a.z, b.x, b.z, { grid: this.g, fixedPickup });
+      const legs = roadRoute(C.net, a.x, a.z, b.x, b.z, { grid: this.g, fixedPickup, slow: this.jam?.size ? e => this.roadSlow(e) : null });
       let path = legs && routePath(C.net, legs, { plans: C.plans, grid: this.g, kerbA: !lotA, kerbB: !lotB });
-      if (path && (lotA || lotB)) path = withLegs(path, lotA ? bayDrive(A.lot, bayA).reverse() : null, lotB ? bayDrive(B.lot, bayB) : null);
+      if (path && (lotA || lotB)) path = withLegs(path, lotA ? bayLeave(A.lot, bayA) : null, lotB ? bayDrive(B.lot, bayB) : null);   // (each way on its own lane: shared/module-arrival.js LOT_LANE)
       return path ? { ...path, plans: C.plans } : null;
     } catch (e) { this.lastCarError = e.message; return null; }
   }

@@ -16,7 +16,7 @@
 import { pointAt, tangentAt, project } from './roads.js';
 import { connectorPoints, curveSpeed } from './lane-graph.js';
 import { signalFor } from './road-kit.js';
-import { sigLight } from './constants.js';
+import { sigLight, HELD_PAST } from './constants.js';
 import { isCityRoad } from './city-roads.js';
 import { ixIndex } from './city.js';
 
@@ -78,6 +78,17 @@ function graphOf(net, grid = null) {
   }
   return (net._carGraph = { J: new Map(J.map(j => [j.key, j])), adj, at });
 }
+/** The way a car is heading along route edge e where it ends (end) or begins: { dx, dz }. */
+function headingOf(net, e, end) {
+  if (e.link) { const L = Math.hypot(e.x1 - e.x0, e.z1 - e.z0) || 1; return { dx: (e.x1 - e.x0) / L, dz: (e.z1 - e.z0) / L }; }
+  const t = tangentAt(net.geometry(e.id), end ? e.s1 : e.s0, e.dir < 0);
+  return { dx: t.dx * e.dir, dz: t.dz * e.dir };
+}
+/** The turn from edge a on to edge b where they meet (as routePath names it): 'straight' | 'right' | 'left'. */
+function turnOf(net, a, b) {
+  const p = headingOf(net, a, true), q = headingOf(net, b, false);
+  return p.dx * q.dx + p.dz * q.dz > 0.7 ? 'straight' : (-p.dz * q.dx + p.dx * q.dz) > 0 ? 'right' : 'left';
+}
 /** s on road G after going d from s0 in direction dir (round a ring). */
 function sOn(G, s0, dir, d) { const s = s0 + dir * d; return G.closed ? ((s % G.length) + G.length) % G.length : Math.max(0, Math.min(G.length, s)); }
 /** How far from s0 to s1 going dir along road G. */
@@ -87,7 +98,9 @@ function span(G, s0, s1, dir) { const d = (s1 - s0) * dir; return G.closed ? ((d
  * The quickest way along the roads from (ax, az) to (bx, bz): the road nearest each (within `reach` m), then by the
  * roads' speed limits. [{ id, s0, s1, dir, len, from, to }] (from/to: junction keys, 'A'/'B' at the ends), or null.
  */
-export function roadRoute(net, ax, az, bx, bz, { reach = 60, grid = null, fixedPickup = false } = {}) {
+// slow(edge): s more a stretch costs just now (cars standing on it: the way round a jam wins); avoid: { key, turn } —
+// not that turn at that junction (a car held there taking another way).
+export function roadRoute(net, ax, az, bx, bz, { reach = 60, grid = null, fixedPickup = false, slow = null, avoid = null } = {}) {
   const A = net.nearest(ax, az, reach), B = net.nearest(bx, bz, reach);
   if (!A || !B) return null;
   const g = graphOf(net, grid), lim = id => net.profiles[net.get(id).profile].speedLimit;
@@ -124,8 +137,9 @@ export function roadRoute(net, ax, az, bx, bz, { reach = 60, grid = null, fixedP
     const out = [...(k === 'A' ? extra.get('A') || [] : adj(k)), ...(intoB.get(k) || [])];
     for (const e of out) {
       if (done.has(e.to) || (fixedPickup && k === 'A' && sA && e.dir !== sA)) continue;
+      if (avoid && k === avoid.key && via.has(k) && turnOf(net, via.get(k), e) === avoid.turn) continue;
       const turn = k === 'A' ? 0 : 2;   // (s: a junction costs a little: the straighter way wins a near tie)
-      const d = best + e.cost + turn;
+      const d = best + e.cost + turn + (slow ? slow(e) : 0);
       if (d < (dist.get(e.to) ?? Infinity)) { dist.set(e.to, d); via.set(e.to, e); open.add(e.to); }
     }
   }
@@ -137,9 +151,14 @@ export function roadRoute(net, ax, az, bx, bz, { reach = 60, grid = null, fixedP
 /** The arm of junction plan P a car on road id arrives by, heading `dir` along it to the junction at s: its index or −1. */
 function armIn(P, id, s, dir) { return P ? P.arms.findIndex(A => A.id === id && Math.abs(A.s - s) < 1 && A.along === -dir) : -1; }
 
+/** Lane changes on a road with more than one lane each way (2026-12-13, the product owner: "cars turn left from the far
+ *  outside lane, that's incorrect they should turn left from the inside lane"): m before the stop bar a car is in the
+ *  inside lane for a left turn, m it takes to move over, m after a junction it starts back to the kerbside lane. */
+export const LANE_CHANGE = Object.freeze({ before: 12, over: 30, after: 8 });
 /**
- * A drive's path and its stops: the route's lanes (the kerbside lane of each road for the way it goes), cut back at each
- * junction (at its stop bar) and joined round it by a turning curve. `plans`: junction key → shared/road-kit.js plan
+ * A drive's path and its stops: the route's lanes (the kerbside lane of each road for the way it goes — the inside lane
+ * up to and out of a left turn, on a road with two lanes each way), cut back at each junction (at its stop bar) and joined
+ * round it by a turning curve. `plans`: junction key → shared/road-kit.js plan
  * (signals, stop signs, stop bars); `grid` (shared/city.js makeGrid): an older grid's lights at its corners.
  * { pts: [x, z, …] (m, 0.1), S: [arc length per point], vmax: [m/s per point], stops: [{ s, kind: 'signal'|'sign',
  * key, arm, turn, city? }], len } or null.
@@ -148,6 +167,7 @@ export function routePath(net, legs, { plans = new Map(), grid = null, kerbA = t
   if (!legs?.length) return null;
   const g = graphOf(net, grid), P = [], vmax = [], stops = [];
   const laneOff = id => { const L = net.profiles[net.get(id).profile].lanes; return (L.at(-1)?.offset ?? 0) * UM; };
+  const innerOff = id => { const L = net.profiles[net.get(id).profile].lanes; return (L[0]?.offset ?? 0) * UM; };
   // how far from a junction its lanes end on an arm: its stop bar, else its roadway's half width and a little
   const trim = (key, id, s, dir) => {
     if (key === 'A' || key === 'B' || key.startsWith('link:')) return 0;
@@ -156,9 +176,38 @@ export function routePath(net, legs, { plans = new Map(), grid = null, kerbA = t
     if (grid && J && J.arms.every(a => isCityRoad(a.id))) return CITY_STOP;
     return J ? J.carriageHalf * UM + JUNCTION_PAD : 0;
   };
-  const pose = (id, s, dir) => {
-    const G = net.geometry(id), p = pointAt(G, s, {}), t = tangentAt(G, s, dir < 0), tx = t.dx * dir, tz = t.dz * dir, off = laneOff(id);
+  const pose = (id, s, dir, off = laneOff(id)) => {
+    const G = net.geometry(id), p = pointAt(G, s, {}), t = tangentAt(G, s, dir < 0), tx = t.dx * dir, tz = t.dz * dir;
     return { x: p.x - tz * off, z: p.z + tx * off, dx: tx, dz: tz };
+  };
+  // Where each leg begins and ends (cut back at its junctions), and so how the route turns at each junction (as the turn
+  // curve below names it): a left turn is made from the inside lane, into the inside lane, on a road with two lanes each
+  // way; a car moves over before it and back to the kerbside lane after it (LANE_CHANGE).
+  const ends = legs.map((e, n) => {
+    if (e.link) return null;
+    const G = net.geometry(e.id), t0 = n === 0 ? 0 : trim(e.from, e.id, e.s0, -e.dir), t1 = n === legs.length - 1 ? 0 : trim(e.to, e.id, e.s1, e.dir);
+    const a = sOn(G, e.s0, e.dir, Math.min(t0, e.len / 2)), b = sOn(G, e.s1, -e.dir, Math.min(t1, e.len / 2));
+    return { a, b, ta: pose(e.id, a, e.dir), tb: pose(e.id, b, e.dir) };
+  });
+  const turns = legs.map((e, n) => {
+    const A = ends[n], B = ends[n + 1];
+    if (!A || !B) return 'straight';
+    const ix = A.tb, out = B.ta, dot = ix.dx * out.dx + ix.dz * out.dz;
+    // (a U-turn keeps the kerbside lanes: the widest arc a car can make, as before)
+    return dot > 0.7 ? 'straight' : dot < -0.7 ? 'uturn' : (-ix.dz * out.dx + ix.dx * out.dz) > 0 ? 'right' : 'left';
+  });
+  const twoWay = id => net.profiles[net.get(id).profile].lanes.length > 1;
+  let lastInner = false;   // (it went on through the last junction in the inside lane)
+  const lanePlan = (e, n, L) => {
+    const inner = innerOff(e.id), outer = laneOff(e.id);
+    if (!twoWay(e.id)) { lastInner = false; return () => outer; }
+    const fromInner = n > 0 && (turns[n - 1] === 'left' || (turns[n - 1] === 'straight' && lastInner)), toInner = n < legs.length - 1 && turns[n] === 'left';
+    lastInner = toInner;
+    const o0 = fromInner ? inner : outer, o1 = toInner ? inner : outer;
+    if (o0 === o1) return () => o0;
+    const C = LANE_CHANGE, short = L < C.before + C.over + C.after + 4;
+    const [w0, w1] = short ? [L * 0.15, L * 0.75] : toInner ? [L - C.before - C.over, L - C.before] : [C.after, C.after + C.over];
+    return d => { const u = Math.max(0, Math.min(1, (d - w0) / Math.max(0.1, w1 - w0))); return o0 + (o1 - o0) * u * u * (3 - 2 * u); };
   };
   const push = (x, z, v) => { const l = P.at(-1); if (l && Math.hypot(x - l[0], z - l[1]) < 0.3) { vmax[vmax.length - 1] = Math.min(vmax.at(-1), v); return; } P.push([x, z]); vmax.push(v); };
   let prevEnd = null;
@@ -175,7 +224,7 @@ export function routePath(net, legs, { plans = new Map(), grid = null, kerbA = t
     const G = net.geometry(e.id), lim = net.profiles[net.get(e.id).profile].speedLimit;
     const t0 = n === 0 ? 0 : trim(e.from, e.id, e.s0, -e.dir), t1 = n === legs.length - 1 ? 0 : trim(e.to, e.id, e.s1, e.dir);
     const usable = e.len - t0 - t1, a = sOn(G, e.s0, e.dir, Math.min(t0, e.len / 2)), b = sOn(G, e.s1, -e.dir, Math.min(t1, e.len / 2));
-    const startPose = pose(e.id, a, e.dir);
+    const offAt = lanePlan(e, n, span(G, a, b, e.dir)), startPose = pose(e.id, a, e.dir, offAt(0));
     // round the junction from the last lane into this one
     if (prevEnd) {
       const c = connectorPoints({ ...prevEnd.p, y: 0 }, { ...startPose, y: 0 }, { n: 10 }), v = curveSpeed(c, Math.min(prevEnd.lim, lim));
@@ -195,15 +244,15 @@ export function routePath(net, legs, { plans = new Map(), grid = null, kerbA = t
     // along this road's lane: short steps round its curves, long ones on its straights
     if (usable > 0.3 || n === 0 || n === legs.length - 1) {
       const L = span(G, a, b, e.dir);
-      let d = 0, lastYaw = null;
+      let d = 0, lastYaw = null, lastOff = null;
       for (;;) {
-        const s = sOn(G, a, e.dir, d), q = pose(e.id, s, e.dir), yaw = Math.atan2(q.dz, q.dx);
-        if (d === 0 || d >= L || lastYaw === null || Math.abs(((yaw - lastYaw + 3 * Math.PI) % (2 * Math.PI)) - Math.PI) > 0.03 || d % 40 < 4.01) { push(q.x, q.z, lim); lastYaw = yaw; }
+        const s = sOn(G, a, e.dir, d), off = offAt(d), q = pose(e.id, s, e.dir, off), yaw = Math.atan2(q.dz, q.dx);
+        if (d === 0 || d >= L || lastYaw === null || Math.abs(((yaw - lastYaw + 3 * Math.PI) % (2 * Math.PI)) - Math.PI) > 0.03 || d % 40 < 4.01 || Math.abs(off - lastOff) > 0.2) { push(q.x, q.z, lim); lastYaw = yaw; lastOff = off; }
         if (d >= L) break;
         d = Math.min(L, d + 4);
       }
     }
-    prevEnd = { p: pose(e.id, b, e.dir), key: e.to, id: e.id, s: e.s1, dir: e.dir, lim };
+    prevEnd = { p: pose(e.id, b, e.dir, offAt(span(G, a, b, e.dir))), key: e.to, id: e.id, s: e.s1, dir: e.dir, lim };
   });
   if (P.length < 2) return null;
   // at the kerb where it sets off and arrives (a city street's parking lane, a country road's shoulder): pulled over
@@ -268,7 +317,7 @@ export function driveTimetable(path, t0, { plans = new Map(), carLen = DRIVE.car
   const { S, vmax, stops, len } = path, D = DRIVE, dt = D.dt;
   let s = resume?.s ?? 0, v = resume?.v ?? 0, t = t0, next = 0, waited = 0, lastV = v, lastT = t0, here = 0;
   const ks = [s], ts = [t0];
-  if (resume) while (next < stops.length && stops[next].s < s + carLen / 2) next++;
+  if (resume) while (next < stops.length && stops[next].s + (v < 1 ? HELD_PAST : 0) < s + carLen / 2) next++;   // (standing just over a bar: still held by it)
   const limitAt = x => { let lo = 0, hi = S.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (S[m] <= x) lo = m; else hi = m - 1; } return Math.min(vmax[lo], vmax[Math.min(lo + 1, vmax.length - 1)]); };
   for (let guard = 0; guard < 40000; guard++) {
     // as fast as the road here and the slower stretches ahead allow (slowing in time for them), and the end
@@ -288,7 +337,7 @@ export function driveTimetable(path, t0, { plans = new Map(), carLen = DRIVE.car
       const d = st.s - D.stopShort - carLen / 2 - s;   // (s: the car's middle; its front stops short of the bar)
       let go = false;
       if (st.kind === 'sign') go = waited >= D.signPause;
-      else { const lt = lightAt(st, plans, t); go = lt === 2 || (lt === 3 && st.turn === 'left') || (lt === 1 && d < v * v / 6 + 0.5); }
+      else { const lt = lightAt(st, plans, t); go = lt === 2 || (lt === 3 && st.turn === 'left') || (lt === 1 && v > 1 && d < v * v / 6 + 0.5); }   // (an amber is run only by a car already moving)
       if (!go) {
         ceiling = Math.min(ceiling, s + Math.max(0, d));
         want = Math.min(want, Math.sqrt(2 * D.decel * Math.max(0, d)));

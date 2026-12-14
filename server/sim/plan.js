@@ -19,7 +19,8 @@ import { bayWalk } from '../../shared/module-arrival.js';
 export const U_WALK = USE_ID.walk, U_WAIT = USE_ID.wait, U_COMMUTE = USE_ID.commute;
 import { rideChoice, SERVICES } from '../../shared/robotaxi.js';
 const DRIVE_AFTER = 300;   // s: beyond the city, residents drive rather than walk further than this
-const BOARD = 5, LINGER = 12, WAITING = 25, DOOR = 1.4, LOT_LINGER = 90;   // (LOT_LINGER: s a car stays in a car park's bay after its resident got out)   // s getting in / out at the kerb; s its car stays after; s at least it waits at the kerb before (already there as its resident comes out); m from the car's middle to where it gets in
+const BOARD = 5, LINGER = 12, WAITING = 25, DOOR = 1.4, LOT_LINGER = 90, SPACE_WAIT = 600;   // (SPACE_WAIT: s at most a resident waits on foot for a module's space or gate before walking there instead)
+const BOARD_S = BOARD;   // (LOT_LINGER: s a car stays in a car park's bay after its resident got out)   // s getting in / out at the kerb; s its car stays after; s at least it waits at the kerb before (already there as its resident comes out); m from the car's middle to where it gets in
 const hyp = (ax, az, bx, bz) => Math.hypot(ax - bx, az - bz);
 
 // Keep the bumper length in step with residentModelIndex, including the
@@ -323,16 +324,29 @@ export class Router {
    * Fall back to the older network's lane polyline when no road route exists.
    */
   drive(P, A0, B0, r, o) {
-    const nav = this.nav, tShow = P.t, cars = this.onDrive && o.i !== undefined;
+    const nav = this.nav, cars = this.onDrive && o.i !== undefined;
     const walk = pts => { for (const q of pts) P.move(q.x, q.y ?? nav.groundY(q.x, q.z), q.z, o.speed, o.anim, o.use, { ctx: CTX_OUT, prop: o.prop }); };
-    // From a world module's building its car is in its car park (shared/module-arrival.js): a free bay, the walk out to
-    // it along the module's paths; at one, it drives in to a free bay and its resident walks up from there.
-    const bayA = cars && A0.lot ? nav.pickBay(A0.lot, P.t, P.t + A0.lot.walkAvg / Math.max(0.5, o.speed) + WAITING + 40, o.i) : -1;
+    // The ride first (2026-12-13, the product owner: "taxis never actually park, and then when someone needs to leave a
+    // new taxi appears in the pickup spot"): a taxi or a car of one's own decides where it stops at a world module.
+    const service = cars ? (o.taxi ?? rideChoice(o.i, B0, P.t)) : null;
+    // A world module's car park at either end (shared/module-arrival.js, ./lots.js): its spaces and its gate are booked
+    // before anyone moves — a bay for a car of one's own, a pick-up/drop-off stand for a taxi or (no bay free) for the
+    // valet — and any wait for them is spent on foot, here, never in a queue on the road. Nothing free for a long while:
+    // they walk instead.
+    let bookA = null, bookB = null;
+    if (cars && (A0.lot || B0.lot)) {
+      const got = this.moduleSpaces(P, A0, B0, r, o, service);
+      if (!got) { this.walkStreet(P, A0, B0, o); return; }
+      ({ bookA, bookB } = got);
+      if (got.delay > 0.05) P.hold(got.delay, A.wait, U_WAIT, o.prop || 0, P.yaw);
+    }
+    const tShow = P.t, bayA = bookA ? bookA.k : -1, bayB = bookB ? bookB.k : -1;
+    // From a world module's building its car is in its car park: the walk out to its space along the module's paths; at
+    // one, it drives in to its space and its resident walks up from there.
     const atDoor = (E, pts, end) => { const w = [...pts]; w[end ? w.length - 1 : 0] = { x: E.x, z: E.z }; return w; };   // (its walk from the access's own point)
     if (bayA >= 0) walk(atDoor(A0, bayWalk(A0.lot, bayA).reverse(), false).slice(1));
     else if (A0.walk) walk(nav.accessPts(A0).slice(1));
     else P.move(A0.bx, GROUND_Y, A0.bz, o.speed, o.anim, o.use, { ctx: CTX_OUT, prop: o.prop });
-    const there = P.t + r.time, bayB = cars && B0.lot ? nav.pickBay(B0.lot, there - 90, there + 90 + LOT_LINGER, o.i) : -1;
     let R = cars ? (r.taxiPath && bayA<0 && bayB<0 ? r.taxiPath : nav.carRoute(A0, B0, { bayA, bayB })) : null;
     // Older/disconnected networks can still provide a lane polyline.
     // Give it a real timetable too, instead of a traffic-blind visual ride.
@@ -352,7 +366,6 @@ export class Router {
       const entry = P.seg(BOARD, c0.x, y(c0.x, c0.z), c0.z, P.yaw, A.idle, U_COMMUTE, 0, F_HIDDEN, CTX_OUT, { veh: VEH_CAR });   // getting in
       // The activity picked its destination before boarding. A hired ride
       // follows that same legal road route, with a passenger, not a driver.
-      const service = o.taxi ?? rideChoice(o.i, B0, tShow);
       if (service) R.vmax = R.vmax.map(v => Math.min(v, service.speed));
       const T = driveTimetable(R, P.t, { plans: R.plans, carLen: residentLength(o.i, service) });
       const D = service ? timedDrive({ pts: R.pts, ks: T.ks, ts: T.ts, taxi: service.n }) : { pts: R.pts, S: R.S, ks: T.ks, ts: T.ts };
@@ -361,17 +374,50 @@ export class Router {
       const exit = P.seg(BOARD, cE.x, y(cE.x, cE.z), cE.z, P.yaw, A.idle, U_COMMUTE, 0, F_HIDDEN, CTX_OUT, { veh: VEH_CAR });   // parking, getting out
       const tOut = P.t;
       P.move(dE.x, y(dE.x, dE.z), dE.z, o.speed, o.anim, o.use, { ctx: CTX_OUT, prop: o.prop });
-      this.onDrive({ i: o.i, ...(service && { taxi: service.n }), t0: Math.min(tShow, tIn - WAITING), tIn, tOut, t1: tOut + (bayB >= 0 ? LOT_LINGER : LINGER), pts: R.pts, ks: T.ks, ts: T.ts }, { route: R, entry, exit, y });
-      if (bayB >= 0) walk(atDoor(B0, bayWalk(B0.lot, bayB), true).slice(1));   // (from its bay, along the aisle and up the walk to the door)
+      // (a car left in a bay stays a while; at a stand — a taxi, the valet's — it goes as soon as its passenger is out)
+      const rec = { i: o.i, ...(service && { taxi: service.n }), t0: Math.min(tShow, tIn - WAITING), tIn, tOut, t1: tOut + (bayB >= 0 && !bookB.stand ? LOT_LINGER : LINGER), pts: R.pts, ks: T.ks, ts: T.ts };
+      this.onDrive(rec, { route: R, entry, exit, y, speed: o.speed, lotIn: bookB ? { A: B0.lot, u: bookB } : null, lotOut: bookA ? { A: A0.lot, u: bookA } : null });
+      nav.lots.attach(bookA, rec); nav.lots.attach(bookB, rec);
+      if (bayB >= 0) walk(atDoor(B0, bayWalk(B0.lot, bayB), true).slice(1));   // (from its space, along the aisle and up the walk to the door)
       else if (B0.walk) walk(nav.accessPts(B0, true).slice(1));
       else P.move(B0.x, GROUND_Y, B0.z, o.speed, o.anim, o.use, { ctx: CTX_OUT, prop: o.prop });
       return;
     }
-    // No drivable geometry: preserve the old unrendered transfer.
+    // No drivable geometry: preserve the old unrendered transfer (and give back any space booked for it).
+    nav.lots.release(bookA); nav.lots.release(bookB);
     P.seg(r.time, r.to.x, r.to.y, r.to.z, P.yaw, A.idle, U_COMMUTE, 0, F_HIDDEN, CTX_OUT, { veh: VEH_CAR });
     if (B0.lot) walk([...B0.via].reverse().slice(1));   // (from its gate up its paths to the door)
     else if (B0.walk) walk(nav.accessPts(B0, true).slice(1));
     else P.move(B0.x, GROUND_Y, B0.z, o.speed, o.anim, o.use, { ctx: CTX_OUT, prop: o.prop });
+  }
+  /**
+   * The spaces a drive needs at world modules' car parks, and its turns through their gates (./lots.js), from the
+   * soonest moment they can all be had: { delay (s to wait first, on foot), bookA, bookB } — or null when nothing frees
+   * within SPACE_WAIT. Leaving one: a car of one's own waits in a bay (none free: the valet brings it to a stand); a taxi
+   * comes to a stand. Coming to one: a car of one's own takes a bay (none free: it is left at a stand for the valet); a
+   * taxi stops at a stand. Each car's turn through a gate is kept apart from the others' (GATE_GAP).
+   */
+  moduleSpaces(P, A0, B0, r, o, service) {
+    const lots = this.nav.lots, speed = Math.max(0.5, o.speed || 1.4), seed = o.i | 0;
+    const toCar = A0.lot ? A0.lot.walkAvg / speed : 0;
+    for (let d = 0; d <= SPACE_WAIT; d += 5) {
+      const t = P.t + d, tIn = t + toCar + 2, eta = tIn + BOARD_S + (r.time || 0);
+      let standA = false, standB = false;
+      if (A0.lot) {
+        standA = !!service || !lots.can(A0.lot, t, tIn + WAITING + 40);
+        if (!lots.can(A0.lot, t, tIn + WAITING + 40, { stand: standA }) || !lots.gateFree(A0.lot.m, 'out', tIn + 15)) continue;
+      }
+      if (B0.lot) {
+        standB = !!service || !lots.can(B0.lot, eta - 90, eta + 90 + LOT_LINGER);
+        if ((standB && !lots.can(B0.lot, eta - 60, eta + 60, { stand: true })) || !lots.gateFree(B0.lot.m, 'in', eta - 12)) continue;
+      }
+      const bookA = A0.lot ? lots.pick(A0.lot, t, tIn + WAITING + 40, { stand: standA, seed }) : null;
+      const bookB = B0.lot ? (standB ? lots.pick(B0.lot, eta - 60, eta + 60, { stand: true }) : lots.pick(B0.lot, eta - 90, eta + 90 + LOT_LINGER, { seed })) : null;
+      if (bookA) { bookA.leave = true; lots.gateBook(A0.lot.m, 'out', tIn + 15); }
+      if (bookB) lots.gateBook(B0.lot.m, 'in', eta - 12);
+      return { delay: d, bookA, bookB };
+    }
+    return null;
   }
   /** Street trip between two access records; takes the subway for long walks when it is clearly faster, and beyond
    *  the city drives when walking would take long. */

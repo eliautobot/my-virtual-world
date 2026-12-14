@@ -179,7 +179,9 @@ test('a crossing that has not cleared holds the other axis even after the signal
   assert.ok(c.s > f.bar + f.traffic.city.stop);
 });
 
-test('road-kit left turn uses the arrow, not the adjacent through green', () => {
+// (2026-12-13: a left turn also goes on a plain green when the junction is empty and nothing is coming the other way —
+// server/sim/city-boxes.js leftClear; tests/city-traffic-rules.test.mjs holds the waiting cases)
+test('road-kit left turn goes on its arrow or a clear green, never held by its own reservation', () => {
   const f = street(), r = f.drive(0, f.bar - 27, SERVICES[1]);
   const { route } = f.sim.driveTraffic.state.get(r), stop = route.stops[0];
   const g = f.traffic.g;
@@ -192,7 +194,7 @@ test('road-kit left turn uses the arrow, not the adjacent through green', () => 
   for (let i = 0; i < 1200; i++) {
     const t = f.now, [c] = f.step(.05);
     if (c && c.s + c.len / 2 > stop.s) {
-      assert.equal(sigLight(f.ix, t, 0), 3); passed = true; break;
+      assert.ok([2, 3].includes(sigLight(f.ix, t, 0)), 'on its arrow, or a green with nothing coming'); passed = true; break;
     }
   }
   assert.ok(passed, 'not held by its own reservation');
@@ -200,13 +202,23 @@ test('road-kit left turn uses the arrow, not the adjacent through green', () => 
 
 test('a long queue keeps the driver plan bounded without losing its exit', () => {
   const f = street(), r = f.drive(0, f.bar - 45, SERVICES[0], false);
-  const o = { x: f.lane.fixed, z: f.lane.start + f.bar - 20, len: 5, v: 0 };
+  // (the car ahead of it in its own lane, standing: a queue — waited behind, never driven through)
+  const o = { x: f.lane.fixed, z: f.lane.start + f.bar - 20, len: 5, v: 0, lane: f.lane, fx: 0, fz: f.lane.dir };
   for (let i = 0; i < 6000; i++) f.step(.1, [o]);
   const p = f.sim.agents[0].plan;
   assert.ok(p.base > f.now - 30 && p.segs.length < 100);
   assert.equal(evalPlan(p, f.now).s.veh, VEH_CAR);
   for (let i = 0; i < 400; i++) f.step(.1);
   assert.ok(f.now > r.tOut && f.sim.drives.size === 0);
+});
+
+test('held up by something that is not its queue (a car standing across its lane) for two minutes, it goes through', () => {
+  const f = street(), r = f.drive(0, f.bar - 45, SERVICES[0], false);
+  const o = { x: f.lane.fixed, z: f.lane.start + f.bar - 20, len: 5, v: 0 };   // (no lane, no heading: not its queue)
+  for (let i = 0; i < 1000; i++) f.step(.1, [o]);
+  assert.equal(evalPlan(f.sim.agents[0].plan, f.now).s.veh, VEH_CAR, 'still waiting behind it after 100 s');
+  for (let i = 0; i < 3000 && f.sim.drives.size; i++) f.step(.1, [o]);
+  assert.ok(f.now > r.tOut && f.sim.drives.size === 0, 'went through after THROUGH.after and finished its drive');
 });
 
 test('two merging cars that both see a nose ahead agree on who moves first', () => {

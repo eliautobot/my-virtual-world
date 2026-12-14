@@ -69,7 +69,7 @@ docker compose up -d
 
 The world, the accounts, the licence and the key stay in their Docker volumes: updating replaces only the program.
 
-To stay on one version, pin it in `.env` (for example `MVW_IMAGE=ghcr.io/eliautobot/my-virtual-world:4.1.0`).
+To stay on one version, pin it in `.env` (for example `MVW_IMAGE=ghcr.io/eliautobot/my-virtual-world:4.2.0`).
 
 #### From 3.x or 2.x to 4.x
 
@@ -77,7 +77,7 @@ Update your checkout as well as your image. Older Compose files keep their previ
 until you update them. A custom `MVW_IMAGE` in `.env` overrides the Compose default: select the new
 image explicitly or remove that override to follow 4.x. Keep your existing data and key volumes.
 
-There are no new database migrations from 3.3.1 through 4.1.0. Upgrades from earlier versions also apply
+There are no new database migrations from 3.3.1 through 4.2.0. Upgrades from earlier versions also apply
 any intervening migrations. Check that the server is ready and the expected world is present before
 inviting players back. Reload existing browser tabs to pick up the matching client modules.
 

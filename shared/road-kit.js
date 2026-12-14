@@ -200,7 +200,7 @@ function planJunction(net, profiles, j, rules = {}) {
     diagonals.push([{ x: p.x + dx * k - nx, z: p.z + dz * k - nz }, { x: q.x - dx * k - nx, z: q.z - dz * k - nz }, { x: q.x - dx * k + nx, z: q.z - dz * k + nz }, { x: p.x + dx * k + nx, z: p.z + dz * k + nz }]);
   }
   const phases = signalized ? (rules.phaseOf ? arms.map(rules.phaseOf) : phasesOf(arms)) : null;
-  return { key: j.key, x: j.x, z: j.z, kind: j.kind, arms, corners, surface, crosswalks, diagonals, stops, signals, signs, signalized, allWay, phases, sigOffset: rules.sigOffset ?? hashOffset(j.key) };
+  return { key: j.key, x: j.x, z: j.z, kind: j.kind, arms, corners, surface, crosswalks, diagonals, stops, signals, signs, signalized, allWay, phases, sigOffset: rules.sigOffset ?? hashOffset(j.key), timing: signalized ? rules.timing ?? null : null };
 }
 /** The outer edge of a corner's sidewalk: the two roads' property lines meeting square (the lot's corner stays a corner;
  *  the sidewalk widens round the curb return). */
@@ -225,9 +225,29 @@ function phasesOf(arms) {
 }
 const hashOffset = key => { let h = 2166136261; for (const ch of String(key)) h = Math.imul(h ^ ch.charCodeAt(0), 16777619); return ((h >>> 0) % 1000) / 1000 * SIG_CYCLE; };
 
-/** A junction's light for arm `arm` at time t (the city's timetable): 2 green, 1 yellow, 3 protected left, 0 red. */
+/**
+ * A world module's entrance (2026-12-13, the product owner: "theres a signal that controls vehicles coming in and out ...
+ * what can be done about that signals going into modules?"): the T where its access road meets a road keeps its lights
+ * (2026-10-04: signals wherever roads meet) on a car park's timing (shared/island-roads.js picks the junctions). The road
+ * through: 18 s green, 2 s yellow, a 3 s left arrow into the module; the module's own road: 8 s green, 2 s yellow (no
+ * one comes the other way); the walk: 9 s, flashing from 40 s. 44 s round — against the city's 54 s with 10 s green per
+ * road and a 20 s walk, which let a module's road out about five cars a minute and backed its queue onto the road.
+ */
+export const CARPARK_TIMING = Object.freeze({
+  cycle: 44,
+  axes: Object.freeze([Object.freeze({ g: [0, 18], y: [18, 20], l: [20, 23] }), Object.freeze({ g: [24, 32], y: [32, 34], l: null })]),
+  ped: Object.freeze([35, 44]), flash: 40,
+});
+const cyc = (plan, t, n) => (((t + plan.sigOffset) % n) + n) % n;
+/** A junction's light for arm `arm` at time t (the city's timetable, or its own: plan.timing): 2 green, 1 yellow, 3
+ *  protected left, 0 red. */
 export function signalFor(plan, arm, t) {
   if (!plan.signalized) return 2;
+  const T = plan.timing;
+  if (T) {
+    const c = cyc(plan, t, T.cycle), w = T.axes[plan.phases[arm]] || T.axes[1];
+    return c >= w.g[0] && c < w.g[1] ? 2 : c >= w.y[0] && c < w.y[1] ? 1 : w.l && c >= w.l[0] && c < w.l[1] ? 3 : 0;
+  }
   const c = (((t + plan.sigOffset) % SIG_CYCLE) + SIG_CYCLE) % SIG_CYCLE, axis = plan.phases[arm];
   if (axis === 0) return c < 10 ? 2 : c < 12 ? 1 : c < 16 ? 3 : 0;
   return c >= 17 && c < 27 ? 2 : c >= 27 && c < 29 ? 1 : c >= 29 && c < 33 ? 3 : 0;
@@ -235,12 +255,21 @@ export function signalFor(plan, arm, t) {
 /** Pedestrians' light at a signalized junction: 2 walk, 1 flashing, 0 don't walk (the all-way scramble). */
 export function walkFor(plan, t) {
   if (!plan.signalized) return 2;
+  const T = plan.timing;
+  if (T) { const c = cyc(plan, t, T.cycle); return c >= T.ped[0] ? (c < T.flash ? 2 : 1) : 0; }
   const c = (((t + plan.sigOffset) % SIG_CYCLE) + SIG_CYCLE) % SIG_CYCLE;
   return c >= PED_WIN[0] ? (c < 46 ? 2 : 1) : 0;
 }
 /** Earliest time ≥ t a pedestrian can start crossing (dur s) and be across before the walk window closes. */
 export function walkStart(plan, t, dur) {
   if (!plan.signalized) return t;
+  const T = plan.timing;
+  if (T) {
+    const c = cyc(plan, t, T.cycle), W = T.ped, latest = W[1] - Math.min(dur, W[1] - W[0] - 1) - 0.3;
+    if (c >= W[0] && c <= latest) return t;
+    let dt = W[0] - c; if (dt < 0) dt += T.cycle;
+    return t + dt + 0.15;
+  }
   const c = (((t + plan.sigOffset) % SIG_CYCLE) + SIG_CYCLE) % SIG_CYCLE, latest = PED_WIN[1] - Math.min(dur, PED_WIN[1] - PED_WIN[0] - 1) - 0.3;
   if (c >= PED_WIN[0] && c <= latest) return t;
   let dt = PED_WIN[0] - c; if (dt < 0) dt += SIG_CYCLE;

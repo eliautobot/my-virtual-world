@@ -7,7 +7,7 @@
 import { RoadNetwork, alignmentGeometry, pointAt, project, DEFAULT_ROAD_PROFILES } from './roads.js';
 import { mToUm, UM_PER_M } from './units.js';
 import { makeGrid, AVENUES, STREETS } from './city.js';
-import { junctionPlans, sectionOf, CURB_RISE } from './road-kit.js';
+import { junctionPlans, sectionOf, CURB_RISE, CARPARK_TIMING } from './road-kit.js';
 import { cityProfileFor, CITY_RETURN } from './city-roads.js';
 
 const STEP = 2.4384;          // profile sample spacing (m): the 8 ft terrain cell
@@ -264,7 +264,19 @@ export class IslandRoads {
     this.pads = [];
     for (const r of this.net.all()) for (const E of cityEnds(r.id)) this.pads.push({ key: `city:${r.id}:${E.s ? 'b' : 'a'}`, kind: 'city', x: E.x, z: E.z, y: cityY - DRAW_LIFT, r: E.exit + CITY_RETURN + 9, road: r.id });
     this.plans = new Map();
-    for (const P of junctionPlans(this.net, profiles, { skip: j => inCity(j.x, j.z) })) this.plans.set(P.key, P);
+    // A world module's entrance (shared/road-kit.js CARPARK_TIMING): the T where a spur — a road that ends at a module's
+    // gate, a dead end — meets a road through. Known from the roads alone, so the server and every browser time it alike.
+    const deadEnds = new Set();
+    for (const j of this.net.junctions()) if (j.kind === 'end') deadEnds.add(j.arms[0].id);
+    const entrance = j => {
+      if (j.arms.length !== 3) return null;
+      const n = new Map(); for (const a of j.arms) n.set(a.id, (n.get(a.id) || 0) + 1);
+      const spur = j.arms.filter(a => n.get(a.id) === 1 && deadEnds.has(a.id));
+      if (spur.length !== 1) return null;
+      const id = spur[0].id;
+      return { timing: CARPARK_TIMING, phaseOf: A => (A.id === id ? 1 : 0) };
+    };
+    for (const P of junctionPlans(this.net, profiles, { skip: j => inCity(j.x, j.z), rules: entrance })) this.plans.set(P.key, P);
     const JS = [];
     for (const j of this.net.junctions()) {
       // A dead end simply stops (2026-10-13, the product owner: "lets remove that round end, vehicles can still turn

@@ -50,6 +50,13 @@ export const SIG_CYCLE = 54;
 export const SIG_GREEN = [[0, 10], [17, 27]];
 export const SIG_LEFT = [[12, 16], [29, 33]];
 export const PED_WIN = [34, 54];
+/** m a car may stand with its nose over a stop bar and still be held by it: it had begun to go and was stopped again
+ *  (the box filled, its arrow ended) — it has not gone, and goes by its light like any car at the bar. */
+export const HELD_PAST = 2.5;
+/** A car held up by other cars (not by its light, and not simply by the queue ahead of it) this long goes on through
+ *  them: s of standing before it does; then m it goes before it is an ordinary car again, or s at most (a light's
+ *  whole round: its light still rules it meanwhile). */
+export const THROUGH = Object.freeze({ after: 120, s: 90, m: 45 });
 export function sigOffset(ix) { return mod(ix * 17.37, SIG_CYCLE); }
 export function sigCycle(ix, t) { return mod(t + sigOffset(ix), SIG_CYCLE); }
 /** Car light: 0 red, 1 yellow, 2 green, 3 protected-left arrow (through traffic red). */

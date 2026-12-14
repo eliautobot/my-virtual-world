@@ -2,6 +2,26 @@
 
 My Virtual World, the self-hosted release (release 2). Release 1 was My Virtual World 1.0.
 
+## v4.2.0 (2026-12-13)
+
+**My Virtual World 4.2.0 · Traffic that keeps moving**
+
+This self-hosted release ends the jams that could build up at world modules such as the Art Center, and the gridlock that could lock city streets. Roads have no capacity limits: busy places still get real queues, but they keep moving.
+
+### What changed
+
+- **Parking at every world module.** A parking space is booked before a car sets out and is never handed to two cars; a car held up on the way keeps its space. The spaces nearest the door are pick-up and drop-off spots: taxis drop off and leave at once, a taxi called to the building appears there, and a resident's own car is left there for the valet when the car park is full. When no space or entrance slot is free, the resident waits on foot instead of queueing on the road.
+- **Two lanes in car parks.** Drives and aisles have separate lanes in and out, so cars no longer meet nose to nose. The marina and lake dock use a one-way loop. The lights where a module's road meets the main road use car-park timing, and a car stuck on its way in or out is put right after a minute or so.
+- **Junctions.** A car enters a junction only with room on the far side, and a car standing just over the stop line still obeys the light. New trips steer around standing traffic, a car held at a junction for a minute takes another way, and as a last resort a car held by other cars (not by its light) for two minutes drives through them for a moment.
+- **Left turns from the inside lane.** On roads with two lanes each way, cars move to the inside lane before a left turn and turn into the inside lane; right turns, straight-through traffic and U-turns stay in the outside lane. Left turns go on their arrow, or on a plain green when nothing is coming the other way.
+- Worlds built without a city keep their own road junctions, and the older waiting queue still goes first at shared exits.
+
+### Updating from 4.1.0
+
+1. Back up your world and installation key. Keep both private. This release requires no new settings or database migration.
+2. Docker users following the default version 4 image can run `docker compose pull` and then `docker compose up -d` from the installation directory. If you pin a version, select `ghcr.io/eliautobot/my-virtual-world:4.2.0`.
+3. For a native installation, follow the [update guide](https://github.com/eliautobot/my-virtual-world/blob/v4.2.0/docs/INSTALL.md#updating). Restart the application, check the saved world, and reload open browser tabs.
+
 ## v4.1.0 (2026-12-13)
 
 **My Virtual World 4.1.0 · Keeping traffic moving**
