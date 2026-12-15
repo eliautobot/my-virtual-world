@@ -39,8 +39,16 @@ export function init(a) {
   E = { kinds: q('.wm-kinds'), place: q('.wm-place'), stat: q('.wm-stat'), list: q('.wm-list'), head: q('.wm-h'), radio: q('.wm-radio') };
   // (MVW Radio's one home, 2026-11-25: its stations — studios in a Radio Station — their songs and the library: ui/radio-stations.js)
   q('.wm-rs').onclick = () => app.radioStations?.open();
-  E.kinds.innerHTML = Object.values(WORLD_KINDS).map(K => `<div class="wm-card"><div><b>${K.icon} ${esc(K.label)}</b> <span class="dim">${esc(K.size)}</span></div>
+  // Old standalone mechanics remain readable; new workshops are one Body Shop.
+  E.kinds.innerHTML = Object.values(WORLD_KINDS).filter(k=>k.kind!=='mechanic').map(K => `<div class="wm-card"><div><b>${K.icon} ${esc(K.label)}</b> <span class="dim">${esc(K.size)}</span></div>
     <p class="hint">${esc(K.blurb)}</p><button type="button" class="btn primary sm" data-kind="${K.kind}">Place ${esc(K.label.toLowerCase())}</button></div>`).join('');
+  // The static client can load before a rolling server update.
+  const motorCards=()=>E.kinds.querySelectorAll('[data-kind="dealership"],[data-kind="bodyshop"]').forEach(b=>{
+    b.closest('.wm-card').hidden=!app.driving?.garageReady;
+  });
+  motorCards();
+  bus.on('msg:garage_fleet',()=>queueMicrotask(motorCards));
+  bus.on('net',()=>queueMicrotask(motorCards));
   E.kinds.onclick = e => { const b = e.target.closest('[data-kind]'); if (b) start(b.dataset.kind); };
   q('.wm-l').onclick = () => turn(-1); q('.wm-r').onclick = () => turn(1); q('.wm-x').onclick = () => stop('');
   E.list.onclick = onList;

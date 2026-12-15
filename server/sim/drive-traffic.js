@@ -165,7 +165,7 @@ export class DriveTraffic {
   }
   add(r, details) {
     this.records.set(key(r), r);
-    if (details) this.state.set(r, { ...details, len: residentLength(r.i, SERVICES.find(x => x.n === r.taxi)) });
+    if (details) this.state.set(r, { ...details, len: details.ownedLength ?? residentLength(r.i, SERVICES.find(x => x.n === r.taxi)) });
     this.sim.emit({ t: 'rcar', ...r });
   }
   remove(r) {

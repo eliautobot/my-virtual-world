@@ -185,6 +185,7 @@ export class Agents {
     if (this.carSeats) { try { this.carSeats.draw(this, { t: S.simT ?? t, frame, cp, PL, L0, L1, L2, now }); } catch (e) { if (!this.seatErr) { this.seatErr = 1; console.error('[mvw] car occupants', e); } } }
     let out = 0, inside = 0, moving = 0, under = 0, nd = 0;
     for (let i = 0; i < N; i++) {
+      if(this.diveTeam?.buddies.has(i) && this.diveTeam.renderAgent(this,i,frame,dt,cp))continue;
       const p = plans[i];
       if (!p || !p.n) { this.vis[i] = 0; continue; }
       // Most residents are indoors or off screen. One not drawn last frame is re-evaluated every 4th/8th frame (staggered),
@@ -247,6 +248,10 @@ export class Agents {
       if (!vis) continue;
       if (c >= 0 && !mv && !F && !onRoof(c) && p.anim[k] !== CLIP.idle) this.operators.push(i);
       if (c === -1 && this.surfaceAt) { y = this.feet(i, x, y, z); this.ry[i] = y; }
+      const contact = c === -1 && this.swimmers?.agent(i, x, y, z, F ? F.yaw : p.yaw[k], mv || F?.clip === CLIP.swim);
+      if (contact) {
+        this.rx[i] = x = contact.x; this.ry[i] = y = contact.y; this.rz[i] = z = contact.z;
+      }
       const cy = y + 0.9;
       let inF = true;
       for (let pl = 0; pl < 6; pl++) { const P = PL[pl], nn = P.normal; if (nn.x * x + nn.y * cy + nn.z * z + P.constant < -1.3) { inF = false; break; } }
@@ -284,6 +289,7 @@ export class Agents {
       if (a === CLIP.sit && S.radioTalk?.size && S.radioTalk.has(i)) a = CLIP.sit_talk;   // a radio host at the studio desk, their line on air (audio/radio.js)
       else if (a === CLIP.dj && S.radioTalk?.size && S.radioTalk.has(i)) a = CLIP.talk;   // the studio's DJ at the decks, their line on air (2026-10-28)
       let ph;
+      if (contact?.swim) a = !contact.bracing && (mv || F?.clip === CLIP.swim) ? CLIP.swim : CLIP.swim_idle;
       const stride = CLIP_STRIDE[a];
       if (stride > 0) ph = (segLen > 0.02 && u < 1 ? (p.d0[k] + segLen * u) / stride : t * GAIT_V[a] / stride) + (i * 0.618034) % 1;
       else ph = phAt >= 0 ? phAt : t / Math.max(0.3, CLIP_DUR[a]) + (i * 0.381966) % 1;
@@ -333,7 +339,7 @@ export class Agents {
       if (reach) e = { ...e, x: e.x + reach.dx * reach.w, z: e.z + reach.dz * reach.w, yaw: e.yaw - reach.turn * reach.w };
       const dx = e.x - cp.x, dy = e.y + 0.9 - cp.y, dz = e.z - cp.z, d2 = dx * dx + dy * dy + dz * dz;
       const lod = d2 < L0own ? 0 : d2 < L1 ? 1 : 2;   // (a player: a model of their own)
-      const stationTools = chars.push(lod, e.x, e.y, e.z, e.yaw, e.clip, e.ph, e.pclip ?? e.clip, e.pph ?? 0, e.w ?? 0, e.app, e.prop || 0, e.flags || 0, e.item || 0);
+      const stationTools = chars.push(lod, e.x, e.y, e.z, e.yaw, e.clip, e.ph, e.pclip ?? e.clip, e.pph ?? 0, e.w ?? 0, e.app, e.prop || 0, e.flags || 0, e.item || 0, false, 0, e.swimTilt, e.diveKit);
       if (lod < 2 && ((e.flags & 4) ? blobIn : blobOut)) this.blobs.add(e.x, e.y, e.z, !!(e.flags & 4));
       // (a player's meal at their seat — player/meals.js: the plate in front of them, as a resident's)
       if (!stationTools && e.food && lod < 2) this.food.place(e.x, e.y, e.z, e.yaw, e.raw ?? e.clip, e.clip, e.food, e.food2 || 0);

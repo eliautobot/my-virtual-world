@@ -26,5 +26,5 @@ export function sculptHair(style, female, color, scalp, material, add, bareCrani
     g.setAttribute('color', new T.BufferAttribute(rgb, 3));
     cache.set(key, g);
   }
-  add('Hair / ' + (reference?.name ?? key), cache.get(key).clone(), strandMaterial(material(color, true, { roughness: .81, metalness: 0 }), skin));
+  add('Hair / ' + (reference?.name ?? key), cache.get(key).clone(), strandMaterial(material(color, true, { roughness: .81, metalness: 0 }), skin, cache.get(key).userData.fibres, female));
 }

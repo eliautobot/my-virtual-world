@@ -1,5 +1,6 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
 // Character builder (client/js/builder/): part of the character model library imported from the builder studio (2026-11-18).
+import { portraitCuts } from "./portrait-cuts.js";
 // Source numbers follow the original Tripo turntables. Lengths are in
 // millimetres on the normalized foundation, and part positions are angles.
 export const tripoHairStart = 13;
@@ -12,7 +13,7 @@ const female = [
     { hem: 842, bend: 0.06, breadth: 2, part: 0.38, fringe: 7, ends: 1.2 },
   ],
   [
-    "Round halo afro",
+    portraitCuts.female[14].name,
     "#322328",
     "halo",
     { volume: 23, radius: 6.1, bottom: 890, breadth: 13, side: -3, coil: 1.35 },
@@ -79,7 +80,7 @@ const female = [
     },
   ],
   [
-    "Sleek low chignon",
+    portraitCuts.female[21].name,
     "#322b2b",
     "lowBun",
     { part: -0.31, volume: 2.6, bunY: 879, bunSize: 15.5, fringe: 1.6 },
@@ -175,7 +176,7 @@ const female = [
     { part: 0.43, volume: 4.5, fringe: 9, jag: 6.0, seed: 3 },
   ],
   [
-    "Long brushed S-waves",
+    portraitCuts.female[31].name,
     "#613b2b",
     "waves",
     { hem: 802, bend: 5.2, breadth: 7.2, part: 0.38, fringe: 8.1, ends: 6.8 },
@@ -258,7 +259,7 @@ const male = [
     },
   ],
   [
-    "Fine silver side part",
+    portraitCuts.male[17].name,
     "#b3adac",
     "sweep",
     {
@@ -384,7 +385,7 @@ const male = [
     },
   ],
   [
-    "Warm layered curtain",
+    portraitCuts.male[33].name,
     "#72503a",
     "curtain",
     {

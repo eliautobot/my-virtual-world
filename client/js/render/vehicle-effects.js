@@ -1,6 +1,6 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
-// Bounded vehicle effects: night lenses and service signs, instanced road-light pools,
-// lens haloes, distance/radius wheel rotation and one shared close projector.
+// Bounded vehicle effects: night lenses and service signs, lens haloes,
+// distance/radius wheel rotation and one shared close projector.
 import * as THREE from 'three';
 
 const HEX = {
@@ -59,23 +59,18 @@ export function composeVehicleWheelMatrix(carPose, centre, angle, out, steering 
   return out.multiplyMatrices(carPose, localWheel);
 }
 
-export function createVehicleBeamGeometry(frontLamps, length, rearLamps = null) {
+// Only lens-mounted glows belong in this batch. The shared projector below
+// lights the road itself, without a second pair of flat strips on the asphalt.
+export function createVehicleBeamGeometry({ front, rear }) {
   const positions = [], uv = [], indices = [];
-  for (const [x, , z] of frontLamps) {
-    const i = positions.length / 3, near = 0.10, far = 1.35, start = z + 0.015, end = start + length;
-    positions.push(x - near, 0.018, start, x + near, 0.018, start, x + far, 0.018, end, x - far, 0.018, end);
-    uv.push(0, 0, 1, 0, 1, 1, 0, 1); indices.push(i, i + 2, i + 1, i, i + 3, i + 2);
-  }
-  // The bus uses two ground quads. For cars, a second
-  // pair of UV bands carries the four lens glows in the same draw as the spill.
-  if (rearLamps) for (const [lampSet,dir] of [[frontLamps,1],[rearLamps,-1]]) {
-    for (const [x,y,z] of lampSet) {
+  for (const [lamps, dir] of [[front, 1], [rear, -1]]) {
+    for (const [x, y, z] of lamps) {
       const i = positions.length / 3, v = dir > 0 ? 2 : 4;
-      for (const [a,b] of [[0,0],[1,0],[1,1],[0,1]]) {
-        positions.push(x+(a-.5)*1.17, y+(b-.5)*.76, z+dir*.063);
-        uv.push(a,b+v);
+      for (const [a, b] of [[0, 0], [1, 0], [1, 1], [0, 1]]) {
+        positions.push(x + (a - .5) * 1.17, y + (b - .5) * .76, z + dir * .063);
+        uv.push(a, b + v);
       }
-      indices.push(i,i+1,i+2,i,i+2,i+3);
+      indices.push(i, i + 1, i + 2, i, i + 2, i + 3);
     }
   }
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
@@ -97,19 +92,12 @@ facing = 1.0;
 gl_Position = projectionMatrix * modelViewMatrix * p; }`,
     fragmentShader: `uniform float uVehicleNight; varying vec2 vBeamUv; varying float facing;
 void main() {
-  if (vBeamUv.y > 1.5) {
-    bool red = vBeamUv.y > 3.5;
-    vec2 p = vBeamUv - vec2(.5,red?4.5:2.5);
-    float r = dot(p,p);
-    float halo = exp(-23.*r)*.27+exp(-145.*r)*.75+.18*exp(-960.*p.y*p.y-15.*p.x*p.x);
-    float aim = smoothstep(.1,.96,red?-facing:facing);
-    gl_FragColor=vec4(red?vec3(1.,.018,.002):vec3(.94,.97,1.),halo*aim*uVehicleNight*(red?.53:.94));
-  } else {
-    float x = vBeamUv.x - 0.5;
-    float edge = exp(-16.*x*x)*(1.-smoothstep(.32,.5,abs(x)));
-    float reach = pow(max(0.0, 1.0 - clamp(vBeamUv.y, 0.0, 1.0)), 1.35) * smoothstep(0.0, 0.28, vBeamUv.y);
-    gl_FragColor = vec4(.96,.94,.86,edge * reach * uVehicleNight * .135);
-  }
+  bool red = vBeamUv.y > 3.5;
+  vec2 p = vBeamUv - vec2(.5,red?4.5:2.5);
+  float r = dot(p,p);
+  float halo = exp(-23.*r)*.27+exp(-145.*r)*.75+.18*exp(-960.*p.y*p.y-15.*p.x*p.x);
+  float aim = smoothstep(.1,.96,red?-facing:facing);
+  gl_FragColor=vec4(red?vec3(1.,.018,.002):vec3(.94,.97,1.),halo*aim*uVehicleNight*(red?.53:.94));
 #include <tonemapping_fragment>
 #include <colorspace_fragment>
 }`,

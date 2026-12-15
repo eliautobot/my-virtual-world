@@ -773,6 +773,22 @@ export class Mind {
       places.push({ kind: k, name, b: v.b, f: v.f, minutes: Math.max(1, Math.round(d / 80)), price: Number.isFinite(price) ? price : null });
     }
     places.sort((a, b) => a.minutes - b.minutes).splice(12);
+    // A showroom is a special terminal, not one of the small retail
+    // outlets indexed above. A chat must be able to name its menu even
+    // if all the nearest shops are grocers.
+    if (kind === 'chat' && money && here) {
+      for(const venue of ['dealership','bodyshop']){
+        const dealer = (sim.world.worldModules || []).filter(m => m.kind === venue)
+          .map(m => Bs[m.terminal]).filter(b => (b?.salon||b?.partsHall) && !b.gone)
+          .map(b => ({ kind: venue, b: b.idx, f: 0, name: b.name,
+            minutes: Math.max(1, Math.round(Math.hypot(b.x - here.x, b.z - here.z) / 80)) }))
+          .sort((a, b) => a.minutes - b.minutes)[0];
+        if (dealer && !places.some(v => v.b === dealer.b && v.f === 0)) {
+          if (places.length === 12) places.pop();
+          places.unshift(dealer);
+        }
+      }
+    }
     const traits = prof.traits;
     const awake = mod(h - (p.sched?.wake ?? 7), 24);
     // (its morning plan: the friends it may reach and what it may still start by itself today — server/agent-social/)

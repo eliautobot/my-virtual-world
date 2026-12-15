@@ -511,31 +511,49 @@ function footDist(foot, x, z) {
   }
   return best;
 }
-/** The piers under the bridges, where render/island-roads.js draws them — at the road's 2.44 m stations, one each 30 m
- *  of a span over water deeper than 2 m (hw across the road, hd along it), and an abutment where a span meets a bank —
- *  so swimmers meet them as walls (2026-10-05: swimming under a bridge). [{ x, z, nx, nz, hw, hd, top, bottom }];
- *  seabed(x, z): the ground under the water (Island.baseHeight); inCity(x, z): stations the city draws instead. */
-export function bridgePiers(roads, seabed, inCity = () => false) {
-  const out = [], STEP = 2.4384;
+/** One layout for the bridge mesh, swimmer collisions and water. A bent is
+ *  a crosshead on separate round columns, each on its own wider footing.
+ *  Space bents from the banks, not from station zero of the whole road. */
+export function bridgePiers(roads, seabed, inCity = () => false, { lift = DRAW_LIFT, only, cuts } = {}) {
+  const out = [];
   for (const [id, spans] of roads.spans) {
-    const G = roads.net.geometry(id), prof = roads.prof.get(id), sec = sectionOf(roads.profiles[roads.net.get(id).profile]);
-    const n = Math.max(2, Math.ceil(G.length / STEP) + 1), d = G.length / (n - 1), st = [];
-    for (let i = 0; i < n; i++) st.push(i * d);
-    for (const [a, b] of spans) st.push(a, b);
-    st.sort((a, b) => a - b);
-    let prev = null, was = false;
-    const at = s => { const p = pointAt(G, s, {}); return { s, x: p.x, z: p.z, y: profileAt(prof, s) + DRAW_LIFT, nx: -p.dz, nz: p.dx }; };
-    for (const s of st) {
-      if (prev && s - prev.s < 1e-3) continue;
-      const cur = at(s);
-      if (inCity(cur.x, cur.z)) { prev = null; continue; }
-      if (prev) {
-        const on = roads.onBridge(id, (prev.s + s) / 2);
-        if (on !== was) { const A = on ? prev : cur, g = seabed(A.x, A.z); if (A.y - g > 0.6) out.push({ ...A, hw: sec.outer + 0.3, hd: 0.9, top: A.y - 0.05, bottom: g - 1.5 }); }
-        was = on;
-        if (on && Math.floor(prev.s / 30) !== Math.floor(s / 30)) { const g = seabed(cur.x, cur.z); if (g < cur.y - 2 && cur.y - g < 90) out.push({ ...cur, hw: sec.outer * 0.7, hd: 0.7, top: cur.y - 0.95, bottom: g - 1 }); }
+    if (only && !only(id)) continue;
+    const G = roads.net.geometry(id), prof = roads.prof.get(id), half = roads.half.get(id);
+    const at = s => {
+      const p = pointAt(G, s, {});
+      if (inCity(p.x, p.z) || cuts?.get(id)?.some(([a,b]) => s > a && s < b)) return null;
+      return { s, x: p.x, z: p.z, y: profileAt(prof, s) + lift, nx: -p.dz, nz: p.dx };
+    };
+    for (const [a, b] of spans) {
+      // No transverse wall at an open end in the water or a ring's seam.
+      for (const s of [a, b]) {
+        if (s === 0 || s === G.length) continue;
+        const p = at(s);
+        if (!p) continue;
+        const g = seabed(p.x, p.z);
+        if (p.y - g > .6) out.push({ ...p, kind: 'abutment', hw: half + .3, hd: .9, top: p.y - .05, bottom: g - 1.5 });
       }
-      prev = cur;
+      const bays = Math.max(2, Math.ceil((b - a) / 30));
+      for (let j = 1; j < bays; j++) {
+        const p = at(a + (b - a) * j / bays);
+        if (!p) continue;
+        const soffit = p.y - .95, cap = Math.min(.48, Math.max(.18, (soffit - seabed(p.x,p.z)) * .09));
+        const spread = half * .69, count = Math.max(2, 1 + Math.ceil(2 * spread / 7.5));
+        const radius = Math.min(.84, half * .18, (b - a) / bays * .19);
+        let supported = false;
+        for (let i = 0; i < count; i++) {
+          const u = spread * (2 * i / (count - 1) - 1);
+          const x = p.x + p.nx * u, z = p.z + p.nz * u, g = seabed(x, z);
+          const top = soffit - cap;
+          if (top <= g + .05) continue;
+          const base = g + Math.min(.62, (top - g) * .25);
+          const axis = { ...p, x, z, bed: g, round: true };
+          out.push({ ...axis, kind: 'footing', hw: radius * 1.46, hd: radius * 1.46, bottom: g - 1.2, top: base });
+          out.push({ ...axis, kind: 'column', hw: radius, hd: radius, bottom: base, top });
+          supported = true;
+        }
+        if (supported) out.push({ ...p, kind: 'cap', hw: half * .94, hd: radius + .19, bottom: soffit - cap, top: soffit + .14 });
+      }
     }
   }
   return out;

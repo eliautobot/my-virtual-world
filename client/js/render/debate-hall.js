@@ -28,6 +28,7 @@
 //   board by the walk in; the car park and drive; a gateway of stone piers with the hall's name on slate, iron gates
 //   folded back, a low wall with railings along the road. All of it the hall's (aB: its building): the cutaway cuts it
 //   like any building's walls.
+import { modulePaving } from './island-roads.js';
 import * as THREE from 'three';
 import { Plantings } from './urban-plants.js';
 import { S, bus } from '../core/state.js';
@@ -46,7 +47,7 @@ import { DEB_HALL, DEB_WALL, DEB_RIDGE, DEB_PORCH, DEB_TOWER, DEB_BAY, DEB_BAYS,
 const C = {
   brick: '#8e4231', stone: '#d3c3a0', stoneD: '#b4a07c', slate: '#4c5058', slateL: '#656a73', lead: '#7d8590', copper: '#6f9c89',
   iron: '#1d1f22', oak: '#6e4829', oakD: '#432819', oakL: '#8d5f37', plaster: '#cdbb94', glassOut: '#2a3245', glow: '#ffcf8a', dial: '#f3ecd8', gold: '#caa13b',
-  paving: '#cbc0aa', gravel: '#cdbf9e', asphalt: '#4a4f55', grass: '#5e8f43', hedge: '#2f5c2c', yew: '#22462a', soil: '#4b3726', water: '#4f8497', bronze: '#7a5a2e',
+  gravel: '#cdbf9e', grass: '#5e8f43', hedge: '#2f5c2c', yew: '#22462a', soil: '#4b3726', water: '#4f8497', bronze: '#7a5a2e',
   slateBoard: '#2c3036', green: '#1f3a2c',
 };
 const FLOWERS = ['#c23b4a', '#8a3fa0', '#f2efe6', '#e8b93a', '#d4648a', '#5d6fc4'];
@@ -63,6 +64,7 @@ export function init(a) {
   hallGlass = makeFurnMat({ glass: true, withB: true, lit: true }); groundGlass = makeFurnMat({ glass: true, lit: true });
   handMat = new THREE.MeshStandardMaterial({ color: 0x15161a, roughness: 0.6 });
   for (const k of ['wmods', 'terrain', 'roads', 'world']) bus.on(k, () => { dirty = true; });
+  bus.on('render:prepare', prepare);
   bus.on('frame', update);
 }
 
@@ -901,10 +903,8 @@ function gateway(g) {
 function grounds(g, plants) {
   const hedge = (a, b, c, d) => plants.hedge(a, b, c, d, G, DEB_HEDGE.h, C.hedge);
   const P0 = G - 0.02, P1 = G + 0.015, M1 = G + 0.03;
-  for (const [s0, f0, s1, f1, kind] of DEB_SURFACES) {
-    if (kind === 'paving') g.col(C.paving, 0, SURFACE.flags); else if (kind === 'gravel') g.col(C.gravel, 0, SURFACE.gravel); else g.col(C.asphalt);
-    g.box(s0, P0, f0, s1, P1, f1, 'b');
-  }
+  for (const [s0, f0, s1, f1, kind] of DEB_SURFACES) if (kind === 'gravel')
+    g.col(C.gravel, 0, SURFACE.gravel).box(s0, P0, f0, s1, P1, f1, 'b');
   // the quad's lawns: each a garden (shared/debate-layout.js lawnPlan)
   for (const [k, L] of DEB_LAWNS.entries()) {
     const plan = lawnPlan(L);
@@ -983,6 +983,7 @@ function build() {
     const lamps = lampSpots.map(([s, fz]) => { const p = toWorldAt(m, s, fz); return { x: p.x, z: p.z, r: 8, k: 0.75 }; });
     const F = f.build(), Gd = g.build();
     const mesh = new THREE.Mesh(F.geo, hallMat); mesh.castShadow = true; mesh.receiveShadow = true; mesh.name = `debate-${m.id}`;
+    mesh.add(modulePaving(DEB_SURFACES, m));
     if (F.glass) mesh.add(new THREE.Mesh(F.glass, hallGlass));
     if (Gd.geo) { const gm = new THREE.Mesh(Gd.geo, gmat); gm.receiveShadow = true; gm.castShadow = true; mesh.add(gm); }
     if (Gd.glass) mesh.add(new THREE.Mesh(Gd.glass, groundGlass));
@@ -1013,9 +1014,12 @@ function build() {
   }
   setLampHeads('debate-hall', [...built.values()].flatMap(h => h.lamps || []));   // (their lamps' light on the ground after dark)
 }
+function prepare() {
+  if (dirty && (app.terrain?.ground || !modulesOf(S.world).some(m => m.kind === 'debate'))) build();
+}
 function update() {
-  if (dirty) { if (!app.terrain?.ground && modulesOf(S.world).some(m => m.kind === 'debate')) return; build(); }
-  if (!built.size) return;
+  prepare();
+  if (dirty || !built.size) return;
   const c = app.stage.camera.position, hour = GU.uHour?.value ?? 12, minute = Math.floor((hour % 1) * 60);
   for (const h of built.values()) {
     h.mesh.visible = Math.hypot(h.at.x - c.x, h.at.z - c.z) < FAR;

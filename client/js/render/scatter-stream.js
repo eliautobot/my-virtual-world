@@ -77,6 +77,7 @@ export function finishPool(P) {
   }
   add.length = 0;
   sources.length = im.count = used;
+  im.visible = used > 0;  // also on shrink-only frames with no buffer writes
   if (end <= first) return 0;
   const attrs = im.geometry.attributes;
   mark(im.instanceMatrix, first, end);

@@ -83,7 +83,7 @@ export class Vehicles {
   ws.vehicleCommands??=new Map();if(ws.vehicleCommands.has(m.req)){this.players.send(ws,ws.vehicleCommands.get(m.req));return;}
   const now=this.now();ws.vehicleCommandTimes=(ws.vehicleCommandTimes||[]).filter(t=>now-t<1000);if(ws.vehicleCommandTimes.length>=6)return this.reply(ws,m,false,'Too many vehicle actions; wait a moment');ws.vehicleCommandTimes.push(now);
   const before=this.owners.get(ws),capture=this.players.send;let response;this.players.send=(conn,obj)=>{if(conn===ws&&obj.t==='drive_result')response=obj;capture.call(this.players,conn,obj);};
-  try{if(m.op==='hail')this.taxis.hail(ws,m);else if(m.op==='destination')this.taxis.destination(ws,m);else if(m.op==='enter'||m.op==='ride')this.enter(ws,m);else if(m.op==='exit')this.exit(ws,m);else this.reply(ws,m,false,'Unknown vehicle action');}
+  try{if(m.op==='deliver'&&this.garage)this.garage.spawn(ws,m);else if(m.op==='hail')this.taxis.hail(ws,m);else if(m.op==='destination')this.taxis.destination(ws,m);else if(m.op==='enter'||m.op==='ride')this.enter(ws,m);else if(m.op==='exit')this.exit(ws,m);else this.reply(ws,m,false,'Unknown vehicle action');}
   catch(e){this.log?.warn('[vehicles] command',m.op,e.message);const owned=this.owners.get(ws),p=this.players.byId.get(ws.pid);
     if(m.op==='enter'&&owned?.id===m.id){this.reply(ws,m,true,'Driving',{id:owned.id});this.sendDrive(ws,owned,'entered');}
     else if(m.op==='exit'&&before&&!owned&&!before.driver&&p&&!p.vehicleId)this.reply(ws,m,true,'Exited',{point:{x:p.x,y:p.y,z:p.z}});
@@ -95,6 +95,8 @@ export class Vehicles {
   if(!p||!this.players.canPlay(ws)||p.ctx!==-1||(p.flags&(PF_OBSERVING|PF_USING)))return this.reply(ws,m,false,'Enter Play mode outside before driving');
   if(p.vehicleId||p.boatId||p.aircraftId)return this.reply(ws,m,false,'Leave your current vehicle first');
   if(!c)return this.reply(ws,m,false,'That vehicle is no longer here');
+  if(c.stockKey)return this.reply(ws,m,false,'Buy this car on the dealer lot before driving it');
+  if(c.personal && c.personal!==p.id && m.op!=='ride')return this.reply(ws,m,false,'Only the owner can drive this car');
   const taxi=serviceOf(c);
   if(taxi && (c.trip || m.op!=='ride'))return this.reply(ws,m,false,c.trip?'That taxi is on a trip':'This taxi has passenger seats only');
   if(m.op==='ride'&&!c.driver&&!taxi)return this.reply(ws,m,false,'The driver has left');
@@ -111,7 +113,7 @@ export class Vehicles {
   if(!existing&&this.dynamics.vehicles.size>=32)return this.reply(ws,m,false,'The driving simulation is full; try another time');
   this.traffic.detach(c);this.removeKinematic(c);
   const v=existing||addRoadVehicle(this.dynamics,c.id,r,{x:c.x,y:(c.y||0)+r.rootLift,z:c.z},c.yaw,
-    {x:Math.cos(c.yaw)*(c.v||0),y:0,z:-Math.sin(c.yaw)*(c.v||0)});
+    {x:Math.cos(c.yaw)*(c.v||0),y:0,z:-Math.sin(c.yaw)*(c.v||0)},false,c.build);
   c.mode=1;c.physics='server';c.driver=p.id;c.owner=ws;c.inputAt=0;c.seq=0;c.deadline=null;c.disconnectedAt=0;this.owners.set(ws,c);this.dynamics.setControls(v.id,BRAKE);
   p.vehicleId=c.id;p.flags=(p.flags|PF_DRIVING)&~PF_USING;p.clip=0;p.ver++;p.dirty=true;
   this.lifecycle.add(c.id);this.lifecycle.enter(c.id,p.id,this.now());
@@ -122,8 +124,16 @@ export class Vehicles {
   if(!Number.isInteger(m.seq)||m.seq<0||m.seq>65535)return;const gap=(m.seq-(c.seq||0))&65535;if(!gap||gap>=32768)return;
   const now=this.now();c.inputTimes=(c.inputTimes||[]).filter(t=>now-t<1000);if(c.inputTimes.length>=90)return;c.inputTimes.push(now);c.seq=m.seq;c.inputAt=now;this.dynamics.setControls(String(c.id),vehicleControls(m));
  }
+ // Rebuild the sprung chassis at its current pose, keeping the owner, id
+ // and passengers. The browser's next normal authority handshake picks up
+ // the new tune; ignore any late poses from the previous body meanwhile.
+ refitDriver(c){
+  if(c.physics!=='client')this.toClient(c);
+  this.toServer(c,'refit');
+  this.stream(c.owner);
+ }
  physicsMode(ws,m){const c=this.owners.get(ws);if(!c||c.owner!==ws||c.driver!==ws.pid||m.id!==c.id||!this.players.canPlay(ws))return;
-  if(m.mode==='client'){if(c.physics!=='client')this.toClient(c);this.players.send(ws,{t:'vphysics',id:c.id,mode:'client',roadSetup:1,impacts:1,state:packPose(c)});}
+  if(m.mode==='client'){if(c.physics!=='client')this.toClient(c);this.players.send(ws,{t:'vphysics',id:c.id,mode:'client',roadSetup:1,impacts:1,build:c.build,state:packPose(c)});}
   else if(m.mode==='server')this.toServer(c,'requested');
  }
  toClient(c){const v=this.body(c);if(v){this.updatePose(c,v);c.angular={...v.body.angvel()};this.dynamics.remove(String(c.id));}
@@ -132,7 +142,7 @@ export class Vehicles {
  toServer(c,why){if(c.physics!=='client')return;this.removeKinematic(c);c.physics='server';
   const r=this.rig(c),q=c.rotation||{x:0,y:Math.sin(c.yaw/2),z:0,w:Math.cos(c.yaw/2)},o=bodyOffset(q,r.rootLift),w=c.angular||{x:0,y:0,z:0};
   const v=addRoadVehicle(this.dynamics,c.id,r,{x:c.x+o.x,y:(c.y||0)+o.y,z:c.z+o.z},c.yaw,
-   {x:(c.vx||0)+w.y*o.z-w.z*o.y,y:(c.vy||0)+w.z*o.x-w.x*o.z,z:(c.vz||0)+w.x*o.y-w.y*o.x});
+   {x:(c.vx||0)+w.y*o.z-w.z*o.y,y:(c.vy||0)+w.z*o.x-w.x*o.z,z:(c.vz||0)+w.x*o.y-w.y*o.x},false,c.build);
   v.body.setRotation(q,true);v.body.setAngvel(w,true);v.steering=c.steering||0;v.speed=c.v||0;v.position=v.body.translation();v.rotation=v.body.rotation();if(c.wheels?.length===4)v.wheelState=c.wheels;
   this.dynamics.setControls(v.id,BRAKE);c.inputAt=0;
   if(c.owner)this.players.send(c.owner,{t:'vphysics',id:c.id,mode:'server',why});
@@ -150,7 +160,7 @@ export class Vehicles {
  }
  poseProblem(c,s,ts,now){
   if(!Number.isFinite(ts)||ts<=(c.accepted?c.poseAt:c.poseAt-1000)||ts>now+250)return 'time';
-  const dt=Math.max((ts-c.poseAt)/1000,1/120),top=roadHandling(this.rig(c),c.id).maxSpeed*1.25+4;
+  const dt=Math.max((ts-c.poseAt)/1000,1/120),top=roadHandling(this.rig(c),c.id,c.build).maxSpeed*1.25+4;
   if(Math.abs(s.v)>top||Math.hypot(s.vx,s.vy,s.vz)>top)return 'speed';
   if(Math.hypot(s.x-c.x,s.y-(c.y||0),s.z-c.z)>top*dt+.75)return 'distance';
   const g=this.g,T=this.world.terrain;
@@ -256,9 +266,11 @@ export class Vehicles {
    if(c.driver||c.mode===0||!life?.used||life.deadline===null||blockAt(this.g,c.x,c.z))c.roadAt=null;else{c.roadAt??=now;life.deadline=Math.min(life.deadline,c.roadAt+ROAD_CLEANUP_MS);}
   }
   for(const id of this.lifecycle.update(now,pid=>(this.players.byId.get(pid)?.ctx??-1)>=0)){const c=this.all.get(id);if(c&&!c.driver){if(this.body(c))this.dynamics.remove(String(id));this.removeKinematic(c);this.all.delete(id);this.seats.clear(id);this.dirty=true;}}
+  if(this.tickN%30===0)this.garage?.sweep(now);
   if(this.tickN%600===0&&this.dirty)this.save();this.stats.ticks++;this.stats.physicsMs=performance.now()-start;
  }
  stream(ws){if(ws.readyState!==1||!ws.P||!this.perms.allowed(ws.P,'world.view')||ws.bufferedAmount>500000)return;const p=this.players.byId.get(ws.pid),view=ws.view||p||{x:0,z:0},list=[];
+  this.garage?.stream(ws);
   const radius=ws.vehicleRadius||400,v3=ws.vehicleProtocol===3;for(const c of this.all.values())if(c.driver===ws.pid||c.riders?.has(ws.pid)||Math.hypot(c.x-view.x,c.z-view.z)<radius)list.push(c);const rate=this.clock().rate;
   // Traffic and resting parked cars need no tyre contacts: protocol 3 sends them compact (40 bytes instead of 216).
   if(v3&&this.impacts.events.length)this.impacts.stream(ws,view,this.at);
@@ -266,16 +278,16 @@ export class Vehicles {
   if(v3&&this.terrain){const packet=this.furrows.packet(ws,view,this.at);if(packet)this.players.send(ws,packet);}
   const frame=encodeVehicles(list.slice(0,512).map(c=>c.mode===0?{...c,v:c.v*rate,vx:Math.cos(c.yaw)*c.v*rate,vz:-Math.sin(c.yaw)*c.v*rate,compact:v3}:v3&&c.mode===2&&!this.body(c)&&c.physics!=='client'?{...c,compact:true}:this.present(c)),this.at,{version:v3?3:ws.vehicleProtocol===2?2:1});ws.send(frame);this.stats.frames++;this.stats.bytes+=frame.byteLength;
  }
- resync(ws,m={}){this.taxis.available(ws);this.impacts.streetSeen.delete(ws);if(m.protocol===2||m.protocol===3)ws.vehicleProtocol=m.protocol;if(Number.isFinite(m.radius))ws.vehicleRadius=Math.max(120,Math.min(400,m.radius));this.stream(ws);if(this.seats.size)this.players.send(ws,this.seats.state());if(!Number.isSafeInteger(m.req)||m.req<1)return;const known=ws.vehicleCommands?.get(m.req);if(known)this.players.send(ws,known);
+ resync(ws,m={}){ws.garageRevision=null;this.taxis.available(ws);this.impacts.streetSeen.delete(ws);if(m.protocol===2||m.protocol===3)ws.vehicleProtocol=m.protocol;if(Number.isFinite(m.radius))ws.vehicleRadius=Math.max(120,Math.min(400,m.radius));this.stream(ws);if(this.seats.size)this.players.send(ws,this.seats.state());if(!Number.isSafeInteger(m.req)||m.req<1)return;const known=ws.vehicleCommands?.get(m.req);if(known)this.players.send(ws,known);
   const ride=this.riders.get(ws.pid), riding=m.op==='ride'&&ride?.ws===ws,c=riding?ride.car:this.owners.get(ws),p=this.players.byId.get(ws.pid),entered=(m.op==='enter'||riding)&&c?.id===m.id,exited=m.op==='exit'&&!c&&p&&!p.vehicleId;
   this.players.send(ws,{t:'drive_status',req:m.req,ok:!!(entered||exited),passenger:riding,id:entered?c.id:null,point:exited?{x:p.x,y:p.y,z:p.z}:null,why:entered?'Driving':exited?'Exited':'The action was not applied; current seat is unchanged'});
  }
  broadcast(clients){for(const ws of clients)this.stream(ws);}
- save(){const cars=[...this.all.values()].filter(c=>c.mode!==0&&!serviceOf(c)).map(c=>({id:c.id,k:c.k,x:c.x,y:c.y,z:c.z,yaw:c.yaw,col:c.col,mode:2,v:0,s:0,used:!!(c.used||c.driver),lastUser:this.lifecycle.records.get(c.id)?.lastUser||null,deadline:this.lifecycle.records.get(c.id)?.deadline||c.deadline||null,region:this.lifecycle.records.get(c.id)?.region||'outside'}));this.store.save('vehicles',{version:1,worldId:this.worldId,nextId:this.traffic.nextId,cars});this.dirty=false;}
+ save(){const cars=[...this.all.values()].filter(c=>c.mode!==0&&!c.personal&&!c.stockKey&&!serviceOf(c)).map(c=>({id:c.id,k:c.k,x:c.x,y:c.y,z:c.z,yaw:c.yaw,col:c.col,mode:2,v:0,s:0,used:!!(c.used||c.driver),lastUser:this.lifecycle.records.get(c.id)?.lastUser||null,deadline:this.lifecycle.records.get(c.id)?.deadline||c.deadline||null,region:this.lifecycle.records.get(c.id)?.region||'outside'}));this.store.save('vehicles',{version:1,worldId:this.worldId,nextId:this.traffic.nextId,cars});this.dirty=false;}
  blockedMove(p,x,z){for(const c of this.all.values()){if(Math.abs(p.y-(c.y||0))>1.6)continue;const rig=this.rig(c),d=vehicleEnvelopeDistance({x,z},c,rig),before=vehicleEnvelopeDistance(p,c,rig);if(d<.26&&!(before<.26&&d>before+1e-5))return true;}return false;}
  closePlayer(p){const ride=this.riders.get(p.id);if(ride){const point=this.safeExit(ride.car,p.id);if(!point)return false;this.releaseRider(p.id,point);return true;}const c=this.all.get(p.vehicleId);if(!c||c.driver!==p.id){p.vehicleId=null;return true;}const point=this.safeExit(c);if(!point)return false;this.release(c,point);return true;}
  requestStop(id,ws=null){const c=this.all.get(id);if(c&&(!ws||c.owner===ws)){c.inputAt=0;this.dynamics.setControls(String(id),BRAKE);}}
- forgetAccount(id){const ride=this.riders.get(id);if(ride)this.releaseRider(id,this.safeExit(ride.car,id)||{x:ride.car.x,y:ride.car.y,z:ride.car.z});for(const c of this.all.values())if(c.driver===id){const point=this.safeExit(c)||{x:c.x,y:0,z:c.z};this.release(c,point);}}
+ forgetAccount(id){const ride=this.riders.get(id);if(ride)this.releaseRider(id,this.safeExit(ride.car,id)||{x:ride.car.x,y:ride.car.y,z:ride.car.z});for(const c of this.all.values())if(c.driver===id){const point=this.safeExit(c)||{x:c.x,y:0,z:c.z};this.release(c,point);}const car=this.garage?.out.get(id);if(car)this.garage.remove(car);}
  worldChanged(){this.buildStatic();if(this.trafficRoads!==this.world.roads){this.taxis.reset();this.trafficRoads=this.world.roads;this.traffic.setRoads(this.world);this.dirty=true;}for(const c of this.all.values())if(this.body(c))this.dynamics.setControls(String(c.id),BRAKE);}
  dispose(){for(const id of [...this.riders.keys()])this.forgetAccount(id);for(const c of this.all.values())if(c.driver){const point=this.safeExit(c);if(point)this.release(c,point);}this.save();this.dynamics.dispose();this.physics.free();}
 }

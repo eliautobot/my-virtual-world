@@ -391,6 +391,7 @@ export class Interiors {
     const items = [];
     for (const it of L.items) {
       const d = CATALOG[it.t];
+      if (d?.salon) continue;
       if (d && d.fixed) { this.core(fb, it, H); continue; }
       items.push(this.entry(B, f, lvIdx, it));
     }
@@ -400,6 +401,9 @@ export class Interiors {
     const G = fb.build();
     this.addMeshes(this.foc, [[fq.build(), this.floorMat, false], [G.geo, this.shellMat, true], [G.glass, this.shellGlass, false]]);
     this.dressRun(this.foc);
+    // Aurum has a double-height ground floor, not two double-height
+    // floors. Stay below the next storey for both clipping and picking.
+    if ((B.salon || B.partsHall) && mode === 'up') return (this.cutY = floorAt(B, f + 1) - 0.05);
     return (this.cutY = !custom ? y0 + H : mode === 'fp' ? 1e6 : mode === 'up' ? y0 + (B.hallH || H) + 0.05 : y0 + H);
   }
   perimeter(f, B, fl, H) {

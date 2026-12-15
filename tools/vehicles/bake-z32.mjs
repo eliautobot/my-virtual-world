@@ -1,16 +1,18 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
-// Offline: node tools/vehicles/bake-z32.mjs 1992-Z32-Twin-Turbo.glb
-// Source is the self-contained, mirror-fit revision in the studio review
-// package. Never fetch models or textures from a provider at game startup.
+// Offline: node tools/vehicles/bake-z32.mjs Z32-Cabin-Studio.glb
+// Source/asset credit and rebuilding: docs/features/z32.md. The live client
+// needs only the generated module. No remote downloads or GLB parser at boot.
 import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { MeshoptSimplifier as S } from 'meshoptimizer';
 import { deflateSync } from 'three/addons/libs/fflate.module.js';
+
 const data = fs.readFileSync(process.argv[2]);
 const sha = createHash('sha256').update(data).digest('hex');
-if (sha !== '0eb4422011c72a8294187884d8b6c9f5231ad4762abc03aa937094bea84cdb08')
-  throw Error('Expected the two-seat 1992 mirror-fit revision');
+if (sha !== '412dd552dbcf19476ae059c1d10e3a59fbef596d3e71eedd4e8e810664a6ba15')
+  throw Error('Expected the 1992 two-seat Z32 Cabin Studio edition');
 const size = data.readUInt32LE(12),
   file = JSON.parse(data.subarray(20, 20 + size));
 function values(id) {
@@ -24,201 +26,295 @@ function values(id) {
   );
 }
 await S.ready;
-// Individual image islands get their own padded rect. Keep the period
-// controls, upholstery, shift pattern, licence plate and tail lettering.
-const rects = [
-  [16, 16, 248, 120],
-  [16, 144, 120, 120],
-  [144, 144, 120, 120],
-  [272, 144, 120, 120],
-  [8, 272, 504, 194],
-  [272, 12, 76, 124],
-  [356, 12, 76, 124],
-  [526, 10, 384, 110],
-  [924, 18, 92, 92],
-  [526, 134, 416, 120],
-  [528, 266, 256, 60],
-  [400, 144, 120, 120],
-  [530, 366, 228, 54],
-];
-const jpeg = execFileSync(
-  'python3',
-  [
-    '-c',
-    `
-from PIL import Image
-import sys,io,json,struct
-b=sys.stdin.buffer.read()
-n=struct.unpack_from('<I',b,12)[0]
-j=json.loads(b[20:20+n])
-out=Image.new('RGB',(1024,512),'white')
-for im,(x,y,w,h) in zip(j['images'],json.loads(sys.argv[1])):
- v=j['bufferViews'][im['bufferView']];start=28+n+v.get('byteOffset',0)
- rect=Image.open(io.BytesIO(b[start:start+v['byteLength']])).convert('RGB')
- out.paste(rect.resize((w,h),Image.Resampling.LANCZOS),(x,y))
-out.save(sys.stdout.buffer,format='JPEG',quality=91,subsampling=0)
-`,
-    JSON.stringify(rects),
-  ],
-  { input: data }
-);
-const solid = {
-  Pearl_white: 0xffffff,
-  Mirror_paint: 0xffffff,
-  Mirror_lens: 0xffffff,
-  Glazing: 0x304957,
-  Smoked_roof: 0x202f3a,
-  Lens_cover: 0xb3bcc5,
-  Rear_cover: 0x9ca7b4,
-  Polished_metal: 0xa4abb4,
-  Projectors: 0xd8ddd6,
-  Wheel_enamel: 0xc2c6c9,
-  Silvered_parabola: 0xc0c5c8,
-  Glass_flutes: 0x777e84,
-  Headlamp_prisms: 0xaab4c0,
-  Fluted_crystal: 0x959fa8,
-  Amber_reflex: 0xe38928,
+// Atlas crop, local width and vertical range (mm), sculpted source meshes.
+const panels = {
+  radio: [16, 16, 342, 406, 194, 556, 788, ['Cabin • Bose cassette deck and clock', 'Cabin • Vent fascia']],
+  air: [374, 16, 150, 286, 85, 700, 860, ['Cabin • Automatic climate • wipers']],
+  lights: [536, 16, 150, 286, 85, 700, 860, ['Cabin • Lighting • cruise control']],
+  dials: [374, 316, 300, 96, 332, 712, 825, ['Cabin • Twin Turbo • gauge faces']],
+  gear: [700, 16, 112, 112, 40, -20, 20, ['Cabin • Five-speed • leather knob']],
+  plate: [700, 144, 310, 150, 308, 354, 502, ['Relief • Apron']],
+  badge: [700, 306, 310, 96, 284, 762, 836, ['Relief • Rear light panel']],
+  horn: [16, 432, 216, 70, 228, 714, 787, ['Relief • Steering']],
 };
-const group = {},
-  colors = [],
-  types = ['paint', 'details', 'glass', 'wheel'];
+const jpeg = execFileSync('python3', [fileURLToPath(new URL('./z32-atlas.py', import.meta.url)), process.argv[2]], {
+  input: JSON.stringify(panels),
+});
+const types = ['paint', 'details', 'glass', 'wheel'];
+const group = Object.fromEntries(types.map((k) => [k, { verts: [], idx: [] }]));
 let triangles = 0,
   count = 0;
+const colors = [],
+  fittings = [],
+  cabinSpans = [];
+const parents = new Map(file.nodes.flatMap((o) => (o.children || []).map((id) => [file.nodes[id], o])));
+const clamp = (u) => Math.min(1, Math.max(0, u));
+function vertex(b, pos, n, joint, color, rect, u = 0, v = 0) {
+  const buf = Buffer.alloc(14);
+  for (let k = 0; k < 3; k++) {
+    buf.writeInt16LE(Math.round(10000 * pos[k]), 2 * k);
+    buf.writeInt8(Math.round(n[k] * 127), 6 + k);
+  }
+  if (!colors.includes(color)) colors.push(color);
+  buf[9] = (joint === 5 ? 3 : joint) * 64 + colors.indexOf(color);
+  const [x, y, w, h] = rect || [2, 2, 6, 6];
+  buf.writeUInt16LE(Math.round((65535 * (x + 1 + clamp(u) * (w - 2))) / 1024), 10);
+  buf.writeUInt16LE(Math.round((65535 * (y + 1 + clamp(v) * (h - 2))) / 512), 12);
+  return b.verts.push(buf) - 1;
+}
+// Keep the wheelbase of the road rig and fit the two overhangs independently.
+// The cabin, glazing and painted seams all use exactly the same transform.
+function station(z) {
+  if (z > 1.234532) return 1.245 + ((z - 1.234532) * 0.91) / (2.1349 - 1.234532);
+  if (z < -1.22905) return -1.205 + ((z + 1.22905) * 0.95) / (2.1498 - 1.22905);
+  return -1.205 + ((z + 1.22905) * 2.45) / (1.234532 + 1.22905);
+}
+function body(x, y, z) {
+  return [x * 1.0108 + Math.sign(x) * Math.max(0, Math.abs(x) - 0.895) * 0.0886, (y * 1.25) / 1.251, station(z)];
+}
+// Preserve our lamp tags (night & brake shaders) and distinguish the silvered
+// mirror backs from transmissive glazing. These are MVW colours, not shaders.
+const finishes = {
+  Pearl: 0xffffff,
+  Mirror: 0xffffff,
+  'Clear cover': 0xb6c3cb,
+  Windshield: 0x434f60,
+  'Side glass': 0x394453,
+  'Quarter tint': 0x333d4c,
+  'Roof tint': 0x252d3a,
+  'Hatch tint': 0x36404f,
+  Projector: 0xd8ddd6,
+  Ruby: 0x85252b,
+  'Brake lens': 0x85252b,
+  'Red lens': 0x85252b,
+  'Amber lens': 0xed7317,
+  'Reverse lens': 0xd9d9d4,
+  'Fluted glass': 0xbdbbb5,
+  Rubber: 0x242529,
+  'Rubber trim': 0x242529,
+  Seals: 0x1a1b20,
+  'Dash grain': 0x393a40,
+  'Italian black': 0x3b3c42,
+  'Seat panels': 0x484950,
+  Alcantara: 0x484950,
+  'Charcoal insert': 0x393a40,
+  Steer: 0x323338,
+  Hamstring: 0x3b3c42,
+  Button: 0x323338,
+  Wipers: 0x242529,
+  'Grey metal': 0x8d9097,
+  'Headlamp well': 0x181a21,
+  Inset: 0x323338,
+  Metal: 0x8d9097,
+  Garnish: 0x191a1e,
+  Edge: 0x191a1e,
+  Moulding: 0x2a2b30,
+  Pewter: 0x666971,
+  Poly: 0x242529,
+  Nappa: 0x393a40,
+  'Boot leather': 0x242529,
+  'Carpet fleck': 0x242529,
+  Intake: 0x111217,
+  Undertray: 0x191a1e,
+};
+function finish(m, t) {
+  if (t in finishes) return finishes[t];
+  return m.pbrMetallicRoughness.baseColorFactor
+    .slice(0, 3)
+    .reduce((c, v) => 256 * c + Math.round(255 * v ** (1 / 2.2)), 0);
+}
+const flat = new Set(Object.values(panels).flatMap((p) => p[7]));
+function ratio(name, t, key) {
+  if (key === 'wheel') return t === 'Rubber' ? 0.19 : t === 'Bronze' ? 0.133 : t === 'Steel' ? 0.038 : 0.107;
+  if (key === 'glass') return t === 'Mirror' ? 0.7 : t === 'Clear cover' ? 0.245 : 0.275;
+  if (key === 'paint') {
+    if (name.startsWith('Mirror')) return 0.061;
+    if (name === 'Aerial') return 0.026;
+    return /Hood|Fender|Door|Nose panel|Skirt/.test(name) ? 0.148 : 0.102;
+  }
+  if (/Thread|Yarn|Piping|Screw|Emboss/.test(t)) return 0;
+  if (name.startsWith('Relief')) return /Door\.|Headlamp.*$/.test(name) && /Alloy|Chromium/.test(t) ? 0.082 : 0;
+  if (name.startsWith('Cabin')) {
+    if (/Five-speed/.test(name)) return t === 'Steer' ? 0.049 : 0;
+    if (/Head restraint|Drivers|Passenger|Backrest/.test(name)) return 0.043;
+    if (/Rails|scuff|Transmission|Pedal/.test(name)) return 0.011;
+    if (/Rim sleeve/.test(name)) return 0.064;
+    if (/boot|Arm pad|Release|leather and button/.test(name)) return 0.037;
+    return 0.021;
+  }
+  if (t === 'Carpet') return 0.044;
+  if (/Steering/.test(name)) return 0.158;
+  if (/Tail lamp/.test(name)) return /lens/.test(t) ? 0.132 : 0;
+  if (name === 'Spoiler') return t === 'Ruby' ? 0 : 0.16;
+  if (/Headlamp|lamp|Indicator/.test(name)) return 0.162;
+  if (/Windshield|Window|Door|Front bumper|Rear light panel|Nose panel/.test(name)) return 0.092;
+  if (/Hatch|Coachwork/.test(name)) return 0.061;
+  if (/Upright/.test(name)) return 0.155;
+  if (/Dashboard|Console|Instruments/.test(name)) return 0.118;
+  if (/Floorpan|Rear wiper/.test(name)) return 0.027;
+  if (/Exhaust/.test(name)) return 0.053;
+  return 0.054;
+}
 for (const node of file.nodes) {
   if (node.mesh == null) continue;
-  const parent = file.nodes.find((o) => o.children?.includes(file.nodes.indexOf(node))),
-    key = parent.name;
-  const wheel = key.startsWith('Wheel_');
-  if (wheel && !key.startsWith('Wheel_Front_')) continue;
-  const a = file.meshes[node.mesh].primitives[0],
-    material = file.materials[a.material],
-    t = material.name;
-  if (wheel && (t === 'Sidewall_relief' || (key.endsWith('_R') && t === 'Rubber'))) continue;
-  // Preserve the matched loops around the mirror. Decimating separate
-  // materials independently opens gaps between the lip, lens and paint.
-  const mirror = t.startsWith('Mirror_'),
-    glass = material.alphaMode === 'BLEND' || t === 'Mirror_lens',
-    paint = t === 'Pearl_white' || t === 'Mirror_paint';
-  const target = wheel ? 'wheel' : paint ? 'paint' : glass ? 'glass' : 'details';
-  const b = (group[target] ??= { verts: [], idx: [] }),
-    p = values(a.attributes.POSITION),
-    normal = values(a.attributes.NORMAL);
-  const pivot = wheel ? [0, 0, 0] : parent.translation || [0, 0, 0],
-    joint = { Door_R: 2, Door_L: 1, Steering: 5 }[key] || 0;
-  const m = material.pbrMetallicRoughness,
-    base = m.baseColorFactor || [1, 1, 1, 1];
-  const image = m.baseColorTexture && file.textures[m.baseColorTexture.index].source;
-  const uv = image != null ? values(a.attributes.TEXCOORD_0) : null;
-  let color =
-    solid[t] ??
-    (uv ? 0xffffff : base.slice(0, 3).reduce((c, x) => c * 256 + Math.round(255 * Math.min(1, x) ** (1 / 2.2)), 0));
-  if (t === 'Ruby_stop' && key === 'Optics') color = 0x85252b;
-  if (t === 'Glass_flutes' && key === 'Optics') color = 0xc7cbce;
-  if (!colors.includes(color)) colors.push(color);
-  const ci = colors.indexOf(color);
-  let index = Uint32Array.from(values(a.indices));
-  let ratio = 0.034;
-  if (paint) ratio = key === 'Monocoque' ? 0.102 : 0.16;
-  else if (glass) ratio = t === 'Glazing' ? 0.366 : t === 'Headlamp_prisms' || t === 'Fluted_crystal' ? 0.044 : 0.145;
-  else if (wheel) ratio = t === 'Rubber' ? 0.069 : 0.028;
-  else if (key === 'Optics') ratio = /Ruby_stop|Projectors|Amber$/.test(t) ? 0.127 : 0.044;
-  else if (key === 'Charcoal_cabin') ratio = 0.052;
-  else if (key === 'Steering') ratio = 0.079;
-  if (t === 'French_seams' || t === 'Duct_mesh') ratio = 0.012;
-  if (!mirror && index.length > 420) {
-    const flags = ['Permissive', 'ErrorAbsolute'];
-    if (!paint && !glass && !wheel) flags.push('Prune');
+  const name = node.name.replace(/^Trace • /, '');
+  const tire = name === 'Tyre.FL',
+    rim = /^Bronze10\.F/.test(name),
+    wheel = tire || rim;
+  if (!wheel && /^(Tyre|Bronze10)\./.test(name)) continue;
+  // Four wheels share one rolling hub. Front and back faces supply both
+  // outboard sides without mirroring an instance or rolling the calipers.
+  if (flat.has(name) && !name.includes('Five-speed')) continue;
+  let pivot = [0, 0, 0],
+    joint = 0,
+    slot = '';
+  for (let n = node; n; n = parents.get(n)) {
+    if (n.translation) pivot = pivot.map((v, k) => v + n.translation[k]);
+    if (n.name === 'Door.LH') joint = 1;
+    if (n.name === 'Door.RH') joint = 2;
+    if (n.name === 'Steering') joint = 5;
+    if (n.name === 'Spoiler') slot = 'wing';
+    if (n.name.startsWith('Skirt.')) slot = 'sill';
+  }
+  for (const a of file.meshes[node.mesh].primitives) {
+    const mat = file.materials[a.material],
+      t = mat.name.slice(6);
+    const glass = /^(Mirror|Clear cover|Windshield|Side glass|Quarter tint|Roof tint|Hatch tint)$/.test(t);
+    const key = wheel ? 'wheel' : t === 'Pearl' ? 'paint' : glass ? 'glass' : 'details';
+    const scale = ratio(name, t, key);
+    if (!scale) continue;
+    const b = group[key],
+      color = finish(mat, t);
+    const p = Float32Array.from(values(a.attributes.POSITION)),
+      normal = values(a.attributes.NORMAL);
     const lock = new Uint8Array(p.length / 3);
-    for (let i = 0; i < lock.length; i++) {
-      const x = p[3 * i],
-        y = p[3 * i + 1],
-        z = p[3 * i + 2];
-      // Preserve the transverse lens datum, roof peak and real contact patch.
-      if (
-        (t === 'Lens_cover' && z < 1.5952) ||
-        (paint && key === 'Monocoque' && (Math.abs(x) > 0.89499 || y > 1.24992 || z > 2.1528)) ||
-        (t === 'Rubber' && y < -0.31567)
-      )
-        lock[i] = 1;
+    let index = Uint32Array.from(values(a.indices));
+    for (let i = 0; i < p.length; i += 3) {
+      const [x, y, z] = [p[i], p[i + 1], p[i + 2]];
+      if (wheel) {
+        const f = 0.3157 / 0.3009;
+        p.set([x, y * f, z * f], i);
+      } else if (name.startsWith('Upright')) {
+        p.set(
+          [x + Math.sign(pivot[0]) * (pivot[2] < 0 ? 0.7675 : 0.7475), y + 0.3157, z + (pivot[2] < 0 ? -1.205 : 1.245)],
+          i
+        );
+      } else p.set(body(x + pivot[0], y + pivot[1], z + pivot[2]), i);
+      // Retain the low points under both feet. Without them the simplifier
+      // can stretch a triangle across the tub, above the removable mats.
+      if (t === 'Carpet' && p[i + 1] < 0.23 && p[i + 2] > -0.28) lock[i / 3] = 1;
+      if (wheel ? p[i + 1] < -0.31565 : Math.abs(p[i]) > 1.02995 || p[i + 1] > 1.24995 || Math.abs(p[i + 2]) > 2.15495)
+        lock[i / 3] = 1;
     }
-    const weight = paint || (glass && !['Headlamp_prisms', 'Fluted_crystal'].includes(t)) ? 0.021 : 0.002;
+    // The barrel is identical on L/R. Only the outward lip, hub and
+    // ten spokes are needed on the second side of the shared wheel.
+    if (name === 'Bronze10.FR' && t === 'Bronze') {
+      const front = [];
+      for (let k = 0; k < index.length; k += 3)
+        if (p[3 * index[k]] + p[3 * index[k + 1]] + p[3 * index[k + 2]] < -0.165)
+          front.push(index[k], index[k + 1], index[k + 2]);
+      index = Uint32Array.from(front);
+    }
+    const flags = ['Permissive', 'ErrorAbsolute'];
+    if (key === 'details' && !/Garnish|Seals|lamp|Indicator/.test(t + name)) flags.push('Prune');
+    const w = key === 'paint' || glass ? 0.026 : wheel ? 0.002 : 0.006;
     [index] = S.simplifyWithAttributes(
       index,
       p,
       3,
       normal,
       3,
-      [weight, weight, weight],
+      [w, w, w],
       lock,
-      3 * Math.max(12, Math.floor((index.length / 3) * ratio)),
+      3 * Math.max(8, Math.floor((scale * index.length) / 3)),
       0.15,
       flags
     );
+    const start = b.idx.length,
+      byId = new Map();
+    const optic = /Tail lamp|Indicator|Fog lamp/.test(name) || t === 'Reflector';
+    const coord = file.accessors[a.attributes.POSITION];
+    for (const id of index) {
+      if (!byId.has(id)) {
+        const i = 3 * id,
+          pos = p.subarray(i, i + 3),
+          norm = normal.subarray(i, i + 3);
+        const u = optic
+          ? (Math.abs(pos[0]) / 1.0108 -
+              Math.min(Math.abs(coord.min[0] + pivot[0]), Math.abs(coord.max[0] + pivot[0]))) /
+            (coord.max[0] - coord.min[0])
+          : 0;
+        const v = optic ? ((pos[1] * 1.251) / 1.25 - pivot[1] - coord.min[1]) / (coord.max[1] - coord.min[1]) : 0;
+        byId.set(id, vertex(b, pos, norm, joint, color, optic ? [496, 422, 512, 72] : null, u, v));
+      }
+      b.idx.push(byId.get(id));
+    }
+    // Mark only the details that have a physical counterpart in the
+    // dedicated near cockpit. The two LODs never draw coplanar surfaces.
+    if (
+      key === 'details' &&
+      ((name.startsWith('Cabin • ') && !name.includes('Mat and scuff')) ||
+        ['Steering', 'Cabin tub', 'Dashboard', 'Console', 'Instruments', 'Relief • Dashboard', 'Relief • Steering'].includes(name) ||
+        (name.startsWith('Door.') && t === 'Dash grain'))
+    ) {
+      const end = b.verts.length;
+      if (byId.size) cabinSpans.push([end - byId.size, end]);
+    }
+    if (slot) fittings.push([slot, types.indexOf(key), start, b.idx.length]);
+    if (process.env.STATS) console.log(name, t, index.length / 3, byId.size);
   }
-  // The study used double-sided sheets. Orient each disconnected window
-  // island consistently so only its outside gets the strong sky reflection.
-  if (glass && !mirror) {
-    const parent = Array.from({ length: p.length / 3 }, (_, i) => i);
-    function root(i) {
-      while (parent[i] !== i) {
-        parent[i] = parent[parent[i]];
-        i = parent[i];
-      }
-      return i;
-    }
-    for (let i = 0; i < index.length; i += 3) {
-      const a = root(index[i]);
-      parent[root(index[i + 1])] = a;
-      parent[root(index[i + 2])] = a;
-    }
-    const score = new Map();
-    for (const id of new Set(index)) {
-      const j = 3 * id,
-        r = root(id);
-      const dot =
-        (p[j] + pivot[0]) * normal[j] +
-        (p[j + 1] + pivot[1] - 0.72) * normal[j + 1] +
-        (p[j + 2] + pivot[2]) * 0.46 * normal[j + 2];
-      score.set(r, (score.get(r) || 0) + dot);
-    }
-    for (let i = 0; i < index.length; i += 3)
-      if (score.get(root(index[i])) < 0) {
-        const v = index[i];
-        index[i] = index[i + 1];
-        index[i + 1] = v;
-      }
-    for (const id of new Set(index)) if (score.get(root(id)) < 0) for (let k = 0; k < 3; k++) normal[3 * id + k] *= -1;
-  }
-  const byId = new Map(),
-    old = b.idx.length;
-  for (const id of index) {
-    if (!byId.has(id)) {
-      const o = id * 3,
-        buf = Buffer.alloc(14);
-      for (let i = 0; i < 3; i++) {
-        let u = p[o + i] + pivot[i];
-        // Close the 1.1 mm roundoff at the front bumper datum after reduction.
-        if (!wheel && i === 2 && u > 2.1) u = 2.1 + (u - 2.1) * (0.055 / 0.0539);
-        buf.writeInt16LE(Math.round(u * 10000), i * 2);
-        buf.writeInt8(Math.round(normal[o + i] * 127), 6 + i);
-      }
-      buf[9] = (joint === 5 ? 3 : joint) * 64 + ci;
-      if (uv) {
-        const [x, y, w, h] = rects[image],
-          clamp = (v) => Math.min(1, Math.max(0, v));
-        buf.writeUInt16LE(Math.round((65535 * (x + 1 + clamp(uv[id * 2]) * (w - 2))) / 1024), 10);
-        buf.writeUInt16LE(Math.round((65535 * (y + 1 + clamp(uv[id * 2 + 1]) * (h - 2))) / 512), 12);
-      } else {
-        buf.writeUInt16LE(262, 10);
-        buf.writeUInt16LE(525, 12);
-      }
-      byId.set(id, b.verts.length);
-      b.verts.push(buf);
-    }
-    b.idx.push(byId.get(id));
-  }
-  if (process.env.STATS) console.log(key, t, (b.idx.length - old) / 3, byId.size);
 }
+// Resurface the instrument binnacle, switch pods and embossed decals with
+// the orthographic bake. Keep the physical shift knob and steering joint.
+function face(name, columns, rows, point, normal, reverse = false) {
+  const b = group.details,
+    base = b.verts.length;
+  const r = panels[name],
+    length = Math.hypot(...normal);
+  for (let j = 0; j <= rows; j++)
+    for (let i = 0; i <= columns; i++) {
+      const u = i / columns,
+        v = j / rows;
+      const p = point((u - 0.5) * r[4], r[6] - v * (r[6] - r[5]));
+      vertex(
+        b,
+        body(...p.map((x) => x / 1000)),
+        normal.map((x) => x / length),
+        name === 'horn' ? 5 : 0,
+        0xffffff,
+        r,
+        u,
+        v
+      );
+      if (i && j) {
+        const f = base + j * (columns + 1) + i;
+        const pair = [f - columns - 2, f - 1, f, f - columns - 2, f, f - columns - 1];
+        b.idx.push(...(reverse ? pair.reverse() : pair));
+      }
+    }
+}
+const cabinStart = group.details.verts.length;
+face(
+  'radio',
+  6,
+  3,
+  (u, h) => [-u * (1 + 0.00042 * (h - 670)), h, 97 + 0.972 * (h - 554) - 0.00014 * u * u],
+  [0, 0.972, -1]
+);
+for (const s of [-1, 1])
+  face(
+    s === -1 ? 'air' : 'lights',
+    1,
+    1,
+    (u, h) => [357 + s * (208 - 0.084 * (h - 782)) - u, h, 132 + 0.305 * (h - 771) + 0.18 * s * u],
+    [-0.18 * s, 0.305, -1]
+  );
+face('dials', 1, 1, (u, h) => [357 - u, h, 237 + 0.666 * (h - 748)], [0, 0.666, -1]);
+face('gear', 6, 6, (u, v) => [6 - u, 689 - 0.0129 * (u * u + v * v), 48 + v], [0, 1, 0]);
+face('horn', 2, 1, (u, h) => [356 - u, h, 9 + 0.0005 * u * u], [0, 0, -1]);
+cabinSpans.push([cabinStart, group.details.verts.length]);
+face('plate', 1, 1, (u, h) => [u, h, -2102], [0, 0, -1], true);
+face('badge', 4, 1, (u, h) => [u, h, -2037 + 0.00014 * u * u + 0.18 * (h - 762)], [0, 0, -1], true);
 if (colors.length > 64) throw Error('palette overflow ' + colors.length);
 const chunks = [],
   header = [];
@@ -238,12 +334,16 @@ const notice = fs.readFileSync(new URL(import.meta.url), 'utf8').split('\n')[0];
 fs.writeFileSync(
   'client/js/render/z32-tt-mesh.js',
   notice +
-    '\n// Generated by tools/vehicles/bake-z32.mjs. Source SHA-256: ' +
+    '\n// Vehicle references: /assets/vehicles/VEHICLE-REFERENCE-RECORD.txt\n// Generated by tools/vehicles/bake-z32.mjs. Source SHA-256: ' +
     sha +
     '\nexport const batches=' +
     JSON.stringify(header) +
     ', palette=' +
     JSON.stringify(colors) +
+    ', fittings=' +
+    JSON.stringify(fittings) +
+    ', cabinSpans=' +
+    JSON.stringify(cabinSpans) +
     ";\nexport const texture='data:image/jpeg;base64," +
     jpeg.toString('base64') +
     "';\nexport const payload='" +

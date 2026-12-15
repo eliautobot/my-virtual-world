@@ -127,7 +127,31 @@ vec4 poseRow(ivec4 columns) {
 /** The material: the painted texture, recoloured per animal by the mask, posed by the bone texture. Shader programs
  *  are shared by gesture support and palette size, not compiled per species.
  *  Bones, hinges, masks and painting brightness are uniforms, not generated GLSL. */
+// On the fishing rigs the baked tail supplies the travelling stroke. Add
+// curvature about the shoulder, a trailing vertical flex and a soft jaw
+// hinge in bind space. This attribute is shared by all three fish LODs.
+const fishFlex=/* glsl */`
+  float rear=max(0.,.235-position.x);
+  float flexion=-.38*aSwim.x*rear;
+  localP.z+=flexion*rear;
+  localP.x+=2.*flexion*position.z+.48*flexion*flexion*rear;
+  localN.x+=2.*flexion*normal.z;
+  localP.y-=aSwim.w*.084*rear*rear;
+  if(uFeeder.x>0.){
+    float mouth=smoothstep(uFeeder.x-.117,uFeeder.x+.031,position.x);
+    float jaw=1.-smoothstep(-.042,.018,position.y);
+    localP.y-=aSwim.z*mouth*(jaw*.068-.013);
+    float throat=smoothstep(.054,.172,position.x)*(1.-smoothstep(.21,.36,position.x));
+    localP.z*=1.+throat*(.046*aSwim.z+.013*sin(uTime*6.3+aSwim.y));
+  }else{
+    float arms=smoothstep(.14,.46,position.x);
+    localP.yz*=1.+arms*aSwim.z*.48;
+    localP.x+=arms*aSwim.z*.084;
+    localP.yz*=1.-(1.-arms)*.098*aSwim.y;
+  }
+`;
 function material(A, expressive, coats) {
+  const fish=A.man.kind==='fish';
   // (a fish's scales shine a little: the manifest's roughness, 2026-11-13)
   const m = new THREE.MeshStandardMaterial({ map: A.color, roughness: A.man.roughness ?? 0.85, metalness: A.man.metalness ?? 0 });
   // (a see-through animal, as a jellyfish: its manifest's opacity)
@@ -142,6 +166,7 @@ function material(A, expressive, coats) {
     vec4 rx = poseRow(columns), ry = poseRow(columns + 1), rz = poseRow(columns + 2);
     vec3 localP = position, localN = normal;
     ${expressive ? 'poseLocal(localP, localN, -ry.x);' : ''}
+    ${fish ? fishFlex : ''}
     vec3 mvwN = vec3(dot(rx.xyz, localN), dot(ry.xyz, localN), dot(rz.xyz, localN));
     vec3 objectNormal = normalize(mix(normal, mvwN, step(1e-12, dot(mvwN, mvwN))));
   `;
@@ -152,6 +177,12 @@ function material(A, expressive, coats) {
     vBody = uCoats[coat]; vHair = uCoats[coat + 1]; vLegs = uCoats[coat + 2];
   `;
   m.onBeforeCompile = sh => {
+    if(fish){
+      const id=A.man.model;
+      sh.uniforms.uTime=GU.uTime;
+      sh.uniforms.uFeeder={value:new THREE.Vector2(/squid/.test(id)?0:/marlin/.test(id)?.273:.386,0)};
+      sh.vertexShader='attribute vec4 aSwim; uniform vec2 uFeeder; uniform float uTime;\n'+sh.vertexShader;
+    }
     sh.uniforms.uBones = { value: A.bones };
     if (expressive) sh.uniforms.uHinges = { value: pivots };
     sh.uniforms.uMask = { value: A.mask }; sh.uniforms.uRef = { value: uRef };
@@ -169,7 +200,7 @@ function material(A, expressive, coats) {
         diffuseColor.rgb = min(c, vec3(1.0));
       }`);
   };
-  m.customProgramCacheKey = () => `fauna-skinned-4-${expressive}-${palette.length}`;
+  m.customProgramCacheKey = () => `fauna-skinned-5-${fish}-${expressive}-${palette.length}`;
   return m;
 }
 
@@ -191,6 +222,7 @@ export function skinnedPack(A, cap, scene, name, coats) {
   const meshes = A.lods.map((g0, k) => {
     const g = g0.clone();
     const inst = { aAnim: 4, aPrev: 4 };
+    if(A.man.kind==='fish') inst.aSwim=4;
     if (expressive) {
       g.setAttribute('aParts', new THREE.BufferAttribute(expressionMask(A.man, g), 4, true));
       inst.aGesture = 4;
@@ -232,6 +264,10 @@ export function skinnedPack(A, cap, scene, name, coats) {
         clipRows(g.aPrev.array, i * 4, clips[prev[2]] || rest, now * (prev[2] ? prev[1] : restRate) + prev[0]);
         prevDirty[k] = true;
       }
+      if(g.aSwim){
+        const f=st?.fish;
+        g.aSwim.setXYZW(i,f?.bend??0,f?.effort??0,f?.bite??0,f?.pitch??0);
+      }
       if (g.aGesture) {
         if (gesture) g.aGesture.setXYZW(i, gesture[0], gesture[1], gesture[2], gesture[3]);
         else g.aGesture.setXYZW(i, 0, 0, 0, 0); // this draw slot may have belonged to a different individual
@@ -252,6 +288,7 @@ export function skinnedPack(A, cap, scene, name, coats) {
           uploadUsed(mesh.instanceMatrix, n[k]);
           uploadUsed(g.aAnim, n[k]);
           if (prevDirty[k]) uploadUsed(g.aPrev, n[k]);
+          if(g.aSwim)uploadUsed(g.aSwim,n[k]);
           if (expressive) uploadUsed(g.aGesture, n[k]);
         }
       });

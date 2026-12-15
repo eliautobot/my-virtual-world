@@ -95,7 +95,8 @@ export const SKILLS = Object.freeze([
 export const SKILL_MAX = 5;
 export const RESPEC_PRICE = 250;
 
-export const GEAR = Object.freeze(Object.fromEntries([...RODS, ...REELS, ...LINES, ...HOOKS, LEADER].map(g => [g.id, g])));
+export const TIDEGLASS = Object.freeze({ id:'tideglass', name:'Tideglass fishing spear', level:1, tier:2, price:50, blurb:'Underwater line fishing · Permanent dive gear. Small catches go in your dive log. Giants can tow you.' });
+export const GEAR = Object.freeze(Object.fromEntries([...RODS, ...REELS, ...LINES, ...HOOKS, LEADER, TIDEGLASS].map(g => [g.id, g])));
 /** What every angler starts with. */
 export const STARTER = Object.freeze({ rod: 'rod_starter', reel: 'reel_spincast', line: 'line_mono8', hook: 'hook_j', leader: false, lures: { worm: 10, shrimp: 10, spinner: 1, soft: 4 }, boat: {}, skills: {} });
 

@@ -16,12 +16,23 @@ const fs=require('node:fs'),path=require('node:path'),{launch}=require('./lib/br
   const u=c.foamMaterial.uniforms;u.uFoamPrev.value=history;u.uFoamDt.value=.5;u.uFoamReset.value=0;
   const readRT=new T.WebGLRenderTarget(n,n,{type:T.FloatType,format:T.RGBAFormat,depthBuffer:false}),readMat=new T.ShaderMaterial({uniforms:{map:{value:history},N:{value:n}},vertexShader:'void main(){gl_Position=vec4(position.xy,0,1);}',fragmentShader:'uniform sampler2D map;uniform float N;void main(){gl_FragColor=texture2D(map,gl_FragCoord.xy/N);}',depthTest:false});
   const buffer=new Float32Array(n*n*4);
-  function measure(tex){readMat.uniforms.map.value=tex;c.pass(readMat,readRT);r.readRenderTargetPixels(readRT,0,0,n,n,buffer);let mass=0,xsum=0,peak=0;for(let j=0;j<n;j++)for(let i=0;i<n;i++){const f=buffer[(j*n+i)*4];mass+=f;xsum+=f*(-16+(i+.5)*size/n);peak=Math.max(peak,f);}return {mass,x:mass?xsum/mass:0,peak};}
+  function measure(tex,channel=0){readMat.uniforms.map.value=tex;c.pass(readMat,readRT);r.readRenderTargetPixels(readRT,0,0,n,n,buffer);let mass=0,xsum=0,peak=0;for(let j=0;j<n;j++)for(let i=0;i<n;i++){const f=buffer[(j*n+i)*4+channel];mass+=f;xsum+=f*(-16+(i+.5)*size/n);peak=Math.max(peak,f);}return {mass,x:mass?xsum/mass:0,peak};}
   const before=measure(history);c.pass(c.foamMaterial,c.foamStates[1]);const after=measure(c.foamStates[1].texture);
   u.uFoamReset.value=1;c.pass(c.foamMaterial,c.foamStates[1]);const reset=measure(c.foamStates[1].texture);
   u.uFoamReset.value=0;for(let i=0;i<4;i++)depth[i*2]=T.DataUtils.toHalfFloat(-1);sea.setDepth({id:'depth',x0:-100,z0:-100,size:200,n:2,px:depth});c.pass(c.foamMaterial,c.foamStates[1]);const dry=measure(c.foamStates[1].texture);
   for(let i=0;i<4;i++)depth[i*2]=T.DataUtils.toHalfFloat(1);sea.setDepth({id:'depth',x0:-100,z0:-100,size:200,n:2,px:depth});c.uniforms.uCoast.value=texture((x,z)=>[x*.15,4,0,0]);u.uFoamReset.value=1;c.pass(c.foamMaterial,c.foamStates[1]);const breaking=measure(c.foamStates[1].texture);
-  const result={before,after,travel:after.x-before.x,retention:after.mass/before.mass,reset,dry,breaking};resources.forEach(x=>x.dispose());readMat.dispose();readRT.dispose();sea.dispose();r.dispose();return result;
+  const suspended=measure(c.foamStates[1].texture,1),roller=measure(c.foamStates[1].texture,3);
+  // An undisturbed shallow film wets the sand but is neither a breaking
+  // wave nor a source of suspended fines. After draining, only moisture stays.
+  c.uniforms.uCoast.value=texture(()=>[-.9,0,0,.1]);
+  c.pass(c.foamMaterial,c.foamStates[0]);
+  const calm=measure(c.foamStates[0].texture),settled=measure(c.foamStates[0].texture,1);
+  u.uFoamPrev.value=c.foamStates[0].texture;u.uFoamReset.value=0;
+  c.uniforms.uCoast.value=texture(()=>[-1,0,0,0]);c.pass(c.foamMaterial,c.foamStates[1]);
+  const moisture=measure(c.foamStates[1].texture,2);
+  const result={before,after,travel:after.x-before.x,retention:after.mass/before.mass,reset,dry,breaking,suspended,roller,calm,settled,moisture};resources.forEach(x=>x.dispose());readMat.dispose();readRT.dispose();sea.dispose();r.dispose();return result;
  });console.log(JSON.stringify(result,null,2));console.log('ERRORS',JSON.stringify(errors));
- if(errors.length||Math.abs(result.travel-1)>.04||Math.abs(result.retention-Math.exp(-.5/4))>.01||result.reset.peak>.001||result.dry.peak>.001||result.breaking.peak<.01)process.exitCode=1;
+ if(errors.length||Math.abs(result.travel-1)>.04||Math.abs(result.retention-Math.exp(-.5/4))>.01||result.reset.peak>.001||result.dry.peak>.001||result.breaking.peak<.01||
+    !(result.roller.peak>.2&&result.suspended.peak>.1&&result.calm.peak===0&&result.settled.peak===0)||
+    Math.abs(result.moisture.peak-Math.exp(-.5/10))>.002)process.exitCode=1;
 }finally{await browser.close();}})().catch(e=>{console.error(e);process.exitCode=1});

@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { marine, seaVolume } from './reef-light.js';
 import { atmosphereState } from '/shared/atmosphere.js';
 
 export const ATMOSPHERE_QUALITY=Object.freeze({
@@ -80,10 +81,15 @@ float fogDensity(vec3 p){
 }
 vec3 fogLight(){return mix(vec3(.035,.047,.073),horizonColor*.78+vec3(.16),lighting.x)*(1.0-lighting.y*.3)+lighting.z*vec3(.65,.75,.9);}
 `;
-function volumeShader(q){return PREC+RAYS+FIELD+`
+function volumeShader(q){return PREC+RAYS+FIELD+seaVolume(q.fogSteps)+`
 in vec2 vUv;layout(location=0)out vec4 volumeOut;layout(location=1)out vec4 distanceOut;
 void main(){
   vec3 ro,rd;rayAt(vUv,ro,rd);float end=rayEnd(vUv,ro);
+  if(oceanDepth>0.){
+    volumeOut=underwaterVolume(ro,rd,end);
+    distanceOut=vec4(packedDistance(end),0.,0.,1.);
+    return;
+  }
   vec4 fog=vec4(0),clouds=vec4(0);float fogMean=0.0,cloudMean=0.0;
   float fogStart=0.0,fogEnd=min(end,3600.0),phase=pow(max(dot(rd,sunDirection),0.0),8.0);
   vec3 fogCol=fogLight()+sunColor*phase*.12*lighting.x;
@@ -153,7 +159,7 @@ export class AtmospherePass extends Pass{
     this.noise=noiseTexture();this.environment=new THREE.DataArrayTexture(new Uint16Array(128*128*2*4),128,128,2);
     Object.assign(this.environment,{format:THREE.RGBAFormat,type:THREE.HalfFloatType,minFilter:THREE.LinearFilter,magFilter:THREE.LinearFilter,unpackAlignment:1});this.environment.needsUpdate=true;
     this.mapEpoch=-1;this.mapPending=false;this.centres=[null,null];this.requested=[false,false];this.seed=0;
-    this.u={tDepth:{value:null},invProjection:{value:new THREE.Matrix4()},cameraMatrix:{value:new THREE.Matrix4()},ortho:{value:0},noiseVolume:{value:this.noise},environment:{value:this.environment},terrainRects:{value:[new THREE.Vector4(),new THREE.Vector4()]},terrainReady:{value:new THREE.Vector2()},drift:{value:new THREE.Vector3()},seedOffset:{value:new THREE.Vector3()},sunDirection:{value:new THREE.Vector3(0,1,0)},sunColor:{value:new THREE.Color()},horizonColor:{value:new THREE.Color()},cloud:{value:new THREE.Vector4()},mist:{value:new THREE.Vector4()},climate:{value:new THREE.Vector4()},lighting:{value:new THREE.Vector4()}};
+    this.u={...marine,oceanDepth:{value:0},seaClock:{value:0},tDepth:{value:null},invProjection:{value:new THREE.Matrix4()},cameraMatrix:{value:new THREE.Matrix4()},ortho:{value:0},noiseVolume:{value:this.noise},environment:{value:this.environment},terrainRects:{value:[new THREE.Vector4(),new THREE.Vector4()]},terrainReady:{value:new THREE.Vector2()},drift:{value:new THREE.Vector3()},seedOffset:{value:new THREE.Vector3()},sunDirection:{value:new THREE.Vector3(0,1,0)},sunColor:{value:new THREE.Color()},horizonColor:{value:new THREE.Color()},cloud:{value:new THREE.Vector4()},mist:{value:new THREE.Vector4()},climate:{value:new THREE.Vector4()},lighting:{value:new THREE.Vector4()}};
     const hdr=stage.hdr??(stage.renderer.extensions.has('EXT_color_buffer_float')||stage.renderer.extensions.has('EXT_color_buffer_half_float'));
     const type=hdr?THREE.HalfFloatType:THREE.UnsignedByteType;
     this.target=new THREE.WebGLRenderTarget(2,2,{type,format:THREE.RGBAFormat,count:2,depthBuffer:false,minFilter:THREE.LinearFilter,magFilter:THREE.LinearFilter});
@@ -200,7 +206,9 @@ export class AtmospherePass extends Pass{
     const W=stage.weather,wind=W.wind||{dir:0,speed:3},speed=Math.max(0,Math.min(40,Number.isFinite(wind.speed)?wind.speed:3)),dir=Number.isFinite(wind.dir)?wind.dir:0;
     u.drift.value.x+=Math.cos(dir)*speed*dt;u.drift.value.z+=Math.sin(dir)*speed*dt;u.drift.value.y+=dt*(.4+.7*(W.storm||0));
     u.sunDirection.value.copy(stage.skyU.uSunDir.value);u.sunColor.value.copy(stage.skyU.uSunCol.value);u.horizonColor.value.copy(stage.skyU.uHorizon.value);
-    u.lighting.value.set(stage.state.day,W.storm||0,W.flash||0,0);this.enabled=!stage.under;this.updateMaps(dt);
+    u.lighting.value.set(stage.state.day,W.storm||0,W.flash||0,0);u.seaClock.value=t;
+    u.oceanDepth.value=stage.under?.kind==='sea'?stage.under.depth:0;
+    this.enabled=!stage.under||u.oceanDepth.value>0;this.updateMaps(dt);
   }
   setSize(width,height){const s=Math.min(this.q.scale,this.q.maxWidth/width,this.q.maxHeight/height),w=Math.max(2,Math.ceil(width*s)),h=Math.max(2,Math.ceil(height*s));this.target.setSize(w,h);this.compositeMaterial.uniforms.volumeSize.value.set(w,h);}
   render(renderer,writeBuffer,readBuffer){

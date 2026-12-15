@@ -190,6 +190,16 @@ test('a measured loss moves a parked car without a hint, then friction stops it'
   r.advance(0.2);
   assert.equal(b.x, x);
 });
+test('a wheel stop anchors unsold dealer stock but not its new owner', () => {
+  const { a, r, b } = relay();
+  b.stockKey = 'dealer:apex';
+  r.accept(a, { ...a, rotation, vx: 0 }, undefined, 1100);
+  assert.equal(r.moving.size, 0);
+  delete b.stockKey;
+  b.personal = 14;
+  r.accept(a, { ...a, rotation, vx: 0 }, undefined, 1150);
+  assert.equal(r.moving.size, 1);
+});
 test('moving cars respect obstructions, ownership, ground changes and the mover cap', () => {
   for (const why of ['solid', 'occupied', 'slope', 'cap']) {
     const { a, b, m, r } = relay();

@@ -9,6 +9,7 @@
 // paving with lines of light to the way in, the fountain (render/art-fountain.js), the planted beds; the car park and the
 // drive; the dark name block by the road. Built in code in the module's own frame (s across, f along: FB's x and z), one
 // mesh an Art Center.
+import { modulePaving } from './island-roads.js';
 import * as THREE from 'three';
 import { Plantings } from './urban-plants.js';
 import { S, bus } from '../core/state.js';
@@ -25,7 +26,6 @@ import { setLampHeads } from './lamp-light.js';
 import { fountainStone, fountainWater } from './art-fountain.js';
 import { lerp3, pane, solid } from './geom-kit.js';
 
-const SURF = { paving: '#d6d1c6', asphalt: '#4a4f55' };
 const BRONZE = '#6f5a3e', STONE = '#e6e1d6', SLAB = '#f3f1ec';
 const FAR = 2600;
 let app = null, group = null, gmat = null, glassMat = null, dirty = true, shows = [], showsAt = 0, showsBusy = false;
@@ -44,12 +44,8 @@ export function init(a) {
 
 // ------------------------------------------------------------------ the grounds and the built things on them
 function grounds(m, plants) {
-  const f = new FB(), G = -0.05, P0 = G - 0.02, P1 = G + 0.015, M1 = G + 0.03;
+  const f = new FB(), G = -0.05, P1 = G + 0.015, M1 = G + 0.03;
   f.push(m.x, m.y, m.z, m.rot);
-  for (const [s0, f0, s1, f1, kind] of ARTC_SURFACES) if (SURF[kind]) { f.col(SURF[kind]); f.box(s0, P0, f0, s1, P1, f1, 'b'); }
-  // the forecourt's pavers: a light grid of joints
-  f.col('#c4beb1');
-  for (let s = ARTC_HALL.s1 + 2; s < ARTC_PARKING.s0; s += 2) f.box(s - 0.02, P1, ARTC_PARKING.f0, s + 0.02, M1 - 0.008, ARTC_PARKING.f1, 'b');
   // the car park's bays and the drive's dashes
   const park = ARTC_PARKING; f.col('#eceae4');
   // (the near row: none across the walkway from the aisle to the way in — shared/module-arrival.js — its zebra instead)
@@ -234,6 +230,7 @@ function build() {
     if (built.has(key)) continue;
     const plants = new Plantings(null, m);
     const G = grounds(m, plants), mesh = new THREE.Mesh(G.geo, gmat); mesh.receiveShadow = true; mesh.castShadow = true; mesh.name = `artcenter-${m.id}`;
+    mesh.add(modulePaving(ARTC_SURFACES, m));
     if (G.glass) mesh.add(new THREE.Mesh(G.glass, glassMat));
     // the fountain's water (its show: render/art-fountain.js)
     const FW = fountainWater(), w = new THREE.Mesh(FW.geo, FW.mat), c = toWorldAt(m, ARTC_FOUNTAIN.s, ARTC_FOUNTAIN.f);

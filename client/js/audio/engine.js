@@ -34,14 +34,16 @@ const L = { x: 0, y: 0, z: 0, fx: 0, fy: 0, fz: -1, space: 'out', b: -1, f: 0, a
 export function init(a) {
   app = a;
   const start = () => { if (!ctx) begin(); else if (ctx.state === 'suspended') ctx.resume().catch(() => {}); };
-  window.addEventListener('pointerdown', start, { passive: true });
-  window.addEventListener('keydown', start);
+  // The garage, parts counter and dealer stop gameplay events bubbling.
+  // Unlock on the gesture itself, including a first click on Rev test.
+  window.addEventListener('pointerdown', start, { passive: true, capture: true });
+  window.addEventListener('keydown', start, { capture: true });
   bus.on('sound', () => setVolumes());
   bus.on('audio:duck', ({ who, on } = {}) => { if (!who) return; if (on) ducks.add(who); else ducks.delete(who); setVolumes(); });
   document.addEventListener('visibilitychange', () => { if (ctx) (document.hidden ? ctx.suspend() : ctx.resume()).catch(() => {}); });
   bus.on('frame', update);
   a.sfx = {
-    play, loop, grain, preload,
+    play, loop, grain, preload, through,
     out: kind => ctx ? kindBus(kind) : null,   // (a kind's bus, for players of their own: the radio)
     gain: kind => ctx ? (kinds.get(kind)?.gain.value ?? level(kind)) * master.gain.value : null,
     get ready() { return !!ctx && ctx.state === 'running' && !!index; },
@@ -146,8 +148,8 @@ function grainTick(h, now) {
   h.heard = h.want * tg * (h.pos ? atDistance(dist(h.pos), ref) : 1);
   if (h.heard < 0.002) { if (h.nodes) { const n = h.nodes; h.nodes = null; n.g.gain.setTargetAtTime(0, now, 0.1); setTimeout(() => { n.pan?.disconnect(); n.lp.disconnect(); }, 600); } h.next = 0; return; }
   if (!h.nodes) { h.nodes = chain({ ...h.o, pos: h.pos, space: h.space, gain: 0 }); h.next = now + 0.02; }
-  h.nodes.g.gain.setTargetAtTime(h.want * tg, now, 0.08);
-  h.nodes.lp.frequency.setTargetAtTime(Math.min(tf, h.tone ?? 22000), now, 0.08);
+  h.nodes.g.gain.setTargetAtTime(h.want * tg, now, h.o.response ?? 0.08);
+  h.nodes.lp.frequency.setTargetAtTime(Math.min(tf, h.tone ?? 22000), now, h.o.response ?? 0.08);
   if (h.pos && h.nodes.pan) setPos(h.nodes.pan, h.pos, false);
   if (h.next < now) h.next = now + 0.01;
   const L = h.grain;

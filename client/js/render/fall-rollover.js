@@ -51,7 +51,7 @@ export function inletAt(R, d, back) {
   const s = R.pts[d.i].s-back;
   let k = d.i;
   while (k>0 && R.pts[k-1].s>s) k--;
-  if (k===0) return {...R.pts[0], x:R.pts[0].x-d.dx*back, z:R.pts[0].z-d.dz*back, s, dx:d.dx, dz:d.dz, slope:0};
+  if (k===0) return {...R.pts[0], x:R.pts[0].x+d.dx*(s-R.pts[0].s), z:R.pts[0].z+d.dz*(s-R.pts[0].s), s, dx:d.dx, dz:d.dz, slope:0};
   const a=R.pts[k-1], b=R.pts[k], t=Math.max(0,Math.min(1,(s-a.s)/(b.s-a.s))), l=Math.hypot(b.x-a.x,b.z-a.z)||1;
   return {x:a.x+(b.x-a.x)*t, z:a.z+(b.z-a.z)*t, y:a.y+(b.y-a.y)*t, w:a.w+(b.w-a.w)*t, s,
     dx:(b.x-a.x)/l, dz:(b.z-a.z)/l, slope:(b.y-a.y)/l};

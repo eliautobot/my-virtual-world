@@ -2,11 +2,29 @@
 // Only an occupied boat gets a live sounder. Depth history comes from the
 // existing HUD sample, not invented fish marks or another terrain query.
 import * as T from 'three';
-import { consoles } from './marine-fittings.js';
+import { deckGlass } from './cabin-glass.js';
+import { consoles, windshield } from './marine-fittings.js';
 const facing = new T.Quaternion().setFromAxisAngle(new T.Vector3(0, 1, 0), Math.PI);
 const down = new T.Vector3(1, 0, 0),
   tilt = new T.Quaternion();
+export function helmGlass(type) {
+  const pos = [], index = [];
+  for (const [lower, upper] of windshield(type)) {
+    const i = pos.length / 3;
+    pos.push(...lower, ...upper);
+    if (i) index.push(i - 2, i, i + 1, i - 2, i + 1, i - 1);
+  }
+  const g = new T.BufferGeometry();
+  g.setAttribute('position', new T.Float32BufferAttribute(pos, 3));
+  g.setIndex(index);
+  g.computeVertexNormals();
+  const glass = deckGlass(g);
+  glass.visible = false;
+  return glass;
+}
+
 export function helmScreen(type) {
+  const glass = helmGlass(type);
   const D = consoles[type],
     big = type === 'coastal',
     canvas = document.createElement('canvas');
@@ -85,10 +103,14 @@ export function helmScreen(type) {
   }
   return {
     mesh,
+    glass,
     view,
     place,
     draw,
     dispose() {
+      glass.removeFromParent();
+      glass.geometry.dispose();
+      glass.material.dispose();
       mesh.removeFromParent();
       tex.dispose();
       mesh.geometry.dispose();

@@ -61,6 +61,9 @@ entrance. It follows the existing plan, orientation, walls and furnishings. This
 simulation: it omits residents, moving parts and custom model downloads. Use **Look inside** or enter for the full
 room. Floors containing private flats and buildings with custom shells do not use this preview.
 
+Entering a vehicle hides these previews and stops building new ones, even while stopped in traffic.
+They resume when you get out. This only affects your view, not other players walking past the building.
+
 The viewer builds these views on demand after startup, one at a time, in idle slices. Each uses one combined mesh,
 without its own lights or shadows. At most two are drawn (one on Low or under resolution pressure); four are cached.
 Distant buildings use the normal window shader. A room is not exposed until the matching geometry is ready.

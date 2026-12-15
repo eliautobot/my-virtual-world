@@ -9,6 +9,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { EXPRESSIONS, isExpression } from '/shared/expressions.js';
+import { portraitCuts } from '/js/builder/portrait-cuts.js';
 import { Characters, studioTuning } from '/js/render/characters.js';
 import { TRIPO_CLIPS, TRIPO_DUR, T } from '/js/render/charClips.js';
 import { editorKit, editorModel, setDetail, detailFor, crowdTris } from '/dev/crowd-studio-detail.js';
@@ -74,6 +75,13 @@ const state = {
 };
 const randApp = sex => sanitizeAppearance({ body: sex === 'f' ? 1 : 0, height: 1, build: 1, skin: pick(SKIN), hair: pick(HAIR_COLORS), top: pick(TOP_COLORS), bottom: pick(BOTTOM_COLORS), shoes: pick(SHOE_COLORS), eyes: pick(EYE_COLORS) });
 const parts = (sex, cat) => MAN[sex].parts[cat] || [];
+// Names in a baked library double as saved wardrobe and fit keys. Only the
+// displayed haircut changes: use the creator's title for its actual pick.
+function partLabel(s, cat, i) {
+  const name = parts(s, cat)[i].name;
+  if (cat !== 'hair') return name;
+  return portraitCuts[s === 'f' ? 'female' : 'male'][MAN[s].made?.picks?.hair?.[i]]?.name ?? name;
+}
 const isDress = (sex, top) => !!parts(sex, 'top')[top]?.dress;
 function lookFor(sex) {
   const l = { ...state.look[sex] };
@@ -206,7 +214,7 @@ function buildOutfit() {
     const sel = el('select');
     if (cat === 'beard') sel.append(el('option', { value: -1, textContent: 'none' }));
     if (cat === 'bottom' && isDress(s, state.look[s].top)) { sel.append(el('option', { value: -1, textContent: '— (a dress)' })); sel.disabled = true; }
-    else parts(s, cat).forEach((p, i) => sel.append(el('option', { value: i, textContent: p.name + (partOn(tun, s, cat, p.name) ? '' : '  (not in the crowd)') })));
+    else parts(s, cat).forEach((p, i) => sel.append(el('option', { value: i, textContent: partLabel(s, cat, i) + (partOn(tun, s, cat, p.name) ? '' : '  (not in the crowd)') })));
     sel.value = String(cat === 'bottom' && isDress(s, state.look[s].top) ? -1 : state.look[s][cat]);
     sel.onchange = () => { state.look[s][cat] = +sel.value; C.crowdLook(0, lookFor(s)); buildOutfit(); buildFits(); };
     box.append(el('span', { className: 'note', textContent: label }), sel);
@@ -222,7 +230,7 @@ function buildFits() {
     cb.onchange = () => setOn(s, cat, p.name, cb.checked);
     const key = `${cat}/${p.name}`;
     box.append(el('div', { className: 'fit' },
-      el('div', { className: 'row' }, el('span', { className: 'name', textContent: `${CATS[cat]}: ${p.name}` })),
+      el('div', { className: 'row' }, el('span', { className: 'name', textContent: `${CATS[cat]}: ${partLabel(s, cat, i)}` })),
       el('label', { className: 'row' }, cb, el('span', { textContent: 'Worn by the crowd' })),
       slider({ label: 'Push out (this one)', min: -0.005, max: Math.min(PUSH_MAX, 0.025), step: 0.0005, value: tun.push[s]?.[key] || 0, fmt: mm, ends: ['pull in', 'push out'],
         oninput: v => { const m = (tun.push[s] ??= {}); if (v) m[key] = v; else delete m[key]; changed(); } })));
@@ -243,10 +251,10 @@ function buildWardrobe() {
     if (cat === 'beard' && s === 'f') continue;
     const list = parts(s, cat), off = list.filter(p => !partOn(tun, s, cat, p.name)).length;
     const wear = el('div', { className: 'wear' });
-    for (const p of list) {
+    for (const [i, p] of list.entries()) {
       const on = partOn(tun, s, cat, p.name), cb = el('input', { type: 'checkbox', checked: on });
       cb.onchange = () => setOn(s, cat, p.name, cb.checked);
-      wear.append(el('label', { className: on ? '' : 'off' }, cb, el('span', { textContent: p.name })));
+      wear.append(el('label', { className: on ? '' : 'off' }, cb, el('span', { textContent: partLabel(s, cat, i) })));
     }
     box.append(el('details', {}, el('summary', { textContent: `${label} — ${list.length - off} of ${list.length} worn` }), wear));
   }

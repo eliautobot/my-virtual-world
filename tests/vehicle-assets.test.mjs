@@ -25,7 +25,7 @@ test('Native road fleet stays within bounded draw/triangle budgets', () => {
   for (const k of kinds) {
     const a = createVehicleAsset(k);
     assert.equal(a.sourceType, VEHICLE_MODEL_MAP[k.n]);
-    assert.equal(a.provenance, ({sedan:'MVW Meridian GT',compact:'MVW Pico',suv:'MVW Atlas',pickup:'MVW Summit',ridgeback:'MVW Ridgeback',monarch:'MVW Monarch',cybertruck:'MVW Cybertruck',van:'MVW Courier',taxi:'MVW Regent',apex:'MVW Apex GT',z32:'MVW 300ZX',veloce:'MVW Veloce',bus:'MVW City Transit'})[k.n]);
+    assert.equal(a.provenance, ({nsx:'MVW 1997 Acura NSX',gtr:'MVW 2017 Nissan GT-R NISMO',f40:'MVW 1987 Ferrari F40',gt3:'MVW 2022 Porsche 911 GT3',f8:'MVW 2020 Ferrari F8 Tributo',p930:'MVW 1982 Porsche 911 Turbo',rx7:'MVW 1993 Mazda RX-7',sedan:'MVW Meridian GT',compact:'MVW Pico',suv:'MVW Atlas',pickup:'MVW Summit',ridgeback:'MVW Ridgeback',monarch:'MVW Monarch',cybertruck:'MVW Cybertruck',van:'MVW Courier',taxi:'MVW Regent',apex:'MVW Apex GT',z32:'MVW 300ZX',veloce:'MVW Veloce',bus:'MVW City Transit'})[k.n]);
     assert.ok(a.parts.length + 1 <= VEHICLE_ASSET_BUDGET.materials);
     assert.ok(a.triangles > 0 && a.triangles <= VEHICLE_ASSET_BUDGET.triangles);
     // Indexed: count fetched vertices as well as rasterized triangles.
@@ -172,7 +172,7 @@ for (const name of ['sedan', 'compact', 'suv', 'van', 'taxi', 'apex', 'z32', 'pi
       const v = glass.geometry.attributes.position;
       nose = -Infinity;
       for (let i = 0; i < v.count; i++) if (v.getY(i) > .75) nose = Math.max(nose, v.getZ(i));
-      assert.ok(nose > .66 && nose < .68);
+      assert.ok(nose > .74 && nose < .75);
     }
     let center;
     for (const x of [0, .3, -.3, .5, -.5, .58, -.58, .64, -.64]) {
@@ -191,10 +191,11 @@ for (const name of ['sedan', 'compact', 'suv', 'van', 'taxi', 'apex', 'z32', 'pi
         const tray = new THREE.Mesh(car.parts[1].geometry,car.parts[1].material);
         for(const depth of [.003,.032,.061])
           assert.ok(Math.abs(height(tray,x,hi+depth)-foot)<.055, 'continuous wiper tray at x='+x);
-        hi += .084;
-        assert.ok(Math.abs(height(paint,x,hi) - foot) < .058, 'hood below the cowl');
+        hi += .091;
+        // The wiper trough is recessed; start the slope at the bonnet lip.
+        assert.ok(Math.abs(height(paint,x,hi) - foot) < .023, 'hood meets the cowl');
       }
-      let low = foot;
+      let low = name === 'z32' ? height(paint,x,hi) : foot;
       for (let mm = 0; mm <= 500; mm += 20) {
         const h = height(paint, x, hi + .0001 + mm / 1000);
         if (!mm && name !== 'z32') assert.ok(Math.abs(foot - h) < .001, 'glass and paint meet at x=' + x);
@@ -239,12 +240,12 @@ test('Veloce: two moving doors with glazing and trim, four places and a readable
 
 function checkDriverAndLights(car) {
   const body = assetGroup(car), eye = new THREE.Vector3(...car.cockpit.eye);
-  const { x, y, z } = car.cockpit.panels.find(p => p.type === 'cluster');
+  const { x, y, z, rake = 0 } = car.cockpit.panels.find(p => p.type === 'cluster');
   assert.equal(x, car.seats[0].wheel.x);
   // The rim, column, hood and shifter paddles must not obscure the live
   // gear, speed or compass at the default driver eye.
   for (const dx of [-.09, 0, .09]) for (const dy of [-.011, 0, .011]) {
-    const delta = new THREE.Vector3(x + dx, y + dy, z).sub(eye), distance = delta.length();
+    const delta = new THREE.Vector3(x + dx, y + dy, z + rake * dy).sub(eye), distance = delta.length();
     assert.equal(new THREE.Raycaster(eye, delta.normalize(), 0, distance).intersectObject(body).length, 0);
   }
   const {position, aVehicleLamp} = car.parts.find(p => p.lit).geometry.attributes;
@@ -268,13 +269,13 @@ test('1992 300ZX: two doors, glass T-tops, live instruments and matched short wh
   assert.equal(rig.wheels[2].z * 2, 1.535);
   const bounds = new THREE.Box3().setFromObject(body).getSize(new THREE.Vector3());
   assert.ok(Math.abs(bounds.x-2.06) < .001 && Math.abs(bounds.y-1.25) < .001 && Math.abs(bounds.z-4.31) < .002);
-  const {glass, paint, sweep} = surfaceProbes(a);
+  const {glass, sweep} = surfaceProbes(a);
   const overhead = x => new THREE.Raycaster(new THREE.Vector3(x, 1.5, -.271), new THREE.Vector3(0,-1,0));
-  assert.ok(overhead(0).intersectObject(paint)[0].point.y > 1.24);
+  assert.ok(overhead(0).intersectObject(new THREE.Mesh(a.parts[1].geometry, a.parts[1].material))[0].point.y > 1.22, 'black T-bar joins the removable glass halves');
   for(const side of [-1, 1]) {
     assert.ok(overhead(.32*side).intersectObject(glass)[0].point.y > 1.21);
     sweep(glass, side*.285,1.5,160,650,3,-1,.018);
-    sweep(glass, side*.28,1.5,-1540,-820,2,1,.012);
+    sweep(glass, side*.28,1.5,-1540,-880,2,1,.012);
   }
   checkDriverAndLights(a);
 });
@@ -285,25 +286,31 @@ test('1992 TT: projector wells are open, under real glass, and the red upper len
   const optics = new THREE.Mesh(car.parts[1].geometry, car.parts[1].material);
   const { position, aVehicleLamp } = optics.geometry.attributes;
   for (const s of [-1, 1]) {
-    const ray = new THREE.Raycaster(new THREE.Vector3(0.606 * s, 0.644, 2.6), new THREE.Vector3(0, 0, -1));
+    const ray = new THREE.Raycaster(new THREE.Vector3(0.561 * s, 0.624, 2.6), new THREE.Vector3(0, 0, -1));
     const first = (mesh) => ray.intersectObject(mesh)[0];
     const lens = first(glass),
       bulb = first(optics);
     assert.ok(lens && bulb && lens.distance < bulb.distance && bulb.distance < first(paint).distance);
-    assert.ok(bulb.point.z > 1.636 && bulb.point.z < 1.642);
+    assert.ok(bulb.point.z > 1.741 && bulb.point.z < 1.755);
     assert.equal(aVehicleLamp.getX(bulb.face.a), 1);
-    const overhead = new THREE.Raycaster(new THREE.Vector3(0.606 * s, 1.3, 1.632), new THREE.Vector3(0, -1, 0));
+    const overhead = new THREE.Raycaster(new THREE.Vector3(0.561 * s, 1.3, 1.73), new THREE.Vector3(0, -1, 0));
     const top = overhead.intersectObject(glass)[0],
       bottom = overhead.intersectObject(optics)[0];
-    assert.ok(top && bottom && top.point.y > bottom.point.y + 0.012, 'projector is recessed under the glass');
+    assert.ok(top && bottom && top.point.y > bottom.point.y + 0.006, 'projector is recessed under the glass');
+    assert.equal(aVehicleLamp.getX(bottom.face.a), 1, 'check the projector itself, not the floor of the lamp well');
+    assert.ok(bulb.distance - lens.distance > 0.085, 'projector is set back behind the sloped cover');
     let n = 0;
     for (let i = 0; i < position.count; i++)
       if (position.getX(i) * s > 0.29 && aVehicleLamp.getX(i) === 2) {
-        if(position.getZ(i)>-1.9){
-          assert.ok(Math.abs(position.getX(i))>.8 && position.getY(i)<.48, 'red side marker in the rear bumper');
+        if(position.getZ(i)>-1.92){
+          assert.ok(Math.abs(position.getX(i))>.8 && position.getY(i)>.5 && position.getY(i)<.55, 'red side marker in the rear bumper');
           continue;
         }
-        assert.ok(position.getY(i) > 0.71 && position.getY(i) < 0.78, 'only the red upper running lights glow');
+        if (position.getY(i) > 0.88) {
+          assert.ok(position.getY(i) < .94 && position.getZ(i) < -1.93, 'high-mounted stop strip in the removable wing');
+          continue;
+        }
+        assert.ok(position.getY(i) > 0.80 && position.getY(i) < 0.85, 'only the red upper running lights glow');
         n++;
       }
     assert.ok(n >= 24);
@@ -608,4 +615,27 @@ test('vendored geometry preserves deployed semantics and original licensing with
     assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'), m.vendoredSHA256);
   }
   assert.ok(fs.readFileSync(new URL('LICENSE', dir), 'utf8').includes('PolyForm Noncommercial License 1.0.0'));
+});
+
+test('300ZX cabin: both upholstered seats are physical, with backrests, head restraints and a manual shifter', () => {
+  const a = createVehicleAsset(kinds.find(k => k.n === 'z32'));
+  const trim = new THREE.Mesh(a.parts[1].geometry, a.parts[1].material);
+  const hit = (x,y,z,dy,dz) => {
+    const [h] = new THREE.Raycaster(new THREE.Vector3(x,y,z), new THREE.Vector3(0,dy,dz)).intersectObject(trim);
+    assert.ok(h, 'missing cabin surface');
+    assert.equal(trim.geometry.attributes.aJoint.getX(h.face.a), 0, 'not a moving door or steering rim');
+    return h.point;
+  };
+  for (const { x } of a.seats) {
+    const mat = hit(x,.43,.38,-1,0);
+    assert.ok(Math.abs(mat.y - a.seats[0].floor) < .01, 'carpet stays under the mat');
+    const cushion = hit(x,.76,-.18,-1,0);
+    assert.ok(cushion.y > .34 && cushion.y < .37);
+    for (const y of [.554, .768, .964]) {
+      const back = hit(x,y,-.247,0,-1);
+      assert.ok(back.z > -.61 && back.z < -.42);
+    }
+  }
+  const knob = hit(.006,.96,.061,-1,0);
+  assert.ok(knob.y > .67 && knob.y < .7);
 });

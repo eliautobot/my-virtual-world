@@ -1,8 +1,10 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
-// A ballistic sheet is not a hydrostatic column. Its measured inlet area and
-// horizontal speed prescribe an EXTERNAL volume/momentum boundary at impact.
-// Radial redirection/aeration are explicit reduced-order impact closures, not 3-D CFD.
+import {bindFalls,advanceFalls} from './fall-transport.js';
+// Rendered rollovers are finite transfers. Explicitly prescribed boundary
+// jets (no sheet geometry) are separate, never a fallback at a dry lip.
 export function buildInlandJets(fluid,impacts=[]){
+ if(impacts.some(r=>r.sheet))return bindFalls(fluid,impacts.filter(r=>r.sheet));
+ if(fluid.fallTransport?.bound.size)bindFalls(fluid,[]);
  const jets=[],{solver:s,n,cell,x,z,flow}=fluid;
  for(const jet of impacts){
   const radius=Math.max(cell*1.5,jet.width*.4);
@@ -24,6 +26,7 @@ export function buildInlandJets(fluid,impacts=[]){
  }return jets;
 }
 export function applyInlandJets(s,jets,dt){
+ if(jets[0]?.take)return advanceFalls(s,jets,dt);
  const area=s.cell*s.cell;let volume=0;
  for(const jet of jets)for(const q of jet.targets){
   const i=q.i;if(s.core.solid[i])continue;

@@ -1,5 +1,6 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
 // Character builder (client/js/builder/): part of the character model library imported from the builder studio (2026-11-18).
+import { portraitCuts } from "./portrait-cuts.js";
 import * as T from "three";
 import { groomScalp } from "./hair-roots.js";
 
@@ -17,7 +18,7 @@ export const newHairNames = {
     "Victory rolls",
   ],
   male: [
-    "Ivy taper",
+    portraitCuts.male[3].name,
     "Low pompadour",
     "Rounded high-top",
     "Caesar fringe",
@@ -26,7 +27,7 @@ export const newHairNames = {
     "Flow cut",
     "Braided rows",
     "Textured mohawk",
-    "Coiled fringe",
+    portraitCuts.male[12].name,
   ],
 };
 

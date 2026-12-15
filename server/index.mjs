@@ -12,13 +12,14 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
-import { generateWorld, markLevelModes, themeVenues, aboLooks, surfaceItems, artLobbies } from './world/generate.js';
+import { generateWorld, markLevelModes, themeVenues, aboLooks, surfaceItems, artLobbies, retrofitDealerships, retrofitPartsStores } from './world/generate.js';
 import { DebateHall } from './debate/hall.js';
 import { House } from './debate/house.js';
 import { HallVoice } from './debate/voice.js';
 import { addDebateRoutes } from './debate/routes.js';
 import { joinCityEdge } from '../shared/city-roads.js';
 import { addPropertyRoutes } from './property-routes.js';
+import { setupGarage } from './world/garage.js';
 import { createEconomy, subj as econSubj } from './economy/index.js';
 import { addLayoutRoutes } from './layout-routes.js';
 import { Weather } from './world/weather.js';
@@ -38,6 +39,7 @@ import { addPlayRoutes } from './play/routes.js';
 import { addArcadeHoldRoutes } from './play/arcade-hold.js';
 import { FishMarket } from './play/fish-market.js';
 import { Angler } from './play/angler.js';
+import { DiveCatch } from './play/dive-catch.js';
 import { FishingCrew, ALONG as FISH_ALONG } from './play/fishing-crew.js';
 import { AgentTrades } from './companions/agent-trades.js';   // (an agent deciding a trade for itself)   // (companions fishing with their owner: the interaction registry's first play module)
 import { ArcadeCrew } from './play/arcade-crew.js';     // (agents playing the arcade's games for real)
@@ -368,6 +370,10 @@ const levelModesMarked = markLevelModes(world);
 if (levelModesMarked) log(`[boot] floor layouts: ${levelModesMarked} marked generated or changed by hand`);
 const themedVenues = themeVenues(world);   // (arcades, lounges and clubs: places the city visits)
 if (themedVenues) log(`[boot] themed floors: ${themedVenues} made places of their own (arcade, lounge, club)`);
+const partsLaid=retrofitPartsStores(world);
+if(partsLaid){world.version=(world.version||1)+1;log('[boot] Updated generated parts shops: '+partsLaid);}
+const salonsLaid=retrofitDealerships(world);
+if(salonsLaid){world.version=(world.version||1)+1;log('[boot] Updated generated dealership floors: '+salonsLaid);}
 const lobbiesLaid = artLobbies(world);   // (Art Centers from before their lobby: its street floor laid out again, once)
 if (lobbiesLaid) { world.version = (world.version || 1) + 1; log(`[boot] Art Centers: ${lobbiesLaid} street floor${lobbiesLaid === 1 ? '' : 's'} laid out with the reception lobby`); }
 // Roads that stop short of a city edge junction (an older island's Beach Road at the curb) carried on to join it, once.
@@ -649,7 +655,7 @@ function saveNow() { store.flushAll(); wdb.sweep(); flushWorld(); exportWorld();
 if (worldFile || peopleFile) wdb.replace(worldFile ? world : null, peopleFile ? people : null);
 wdb.sweep();
 flushWorld();
-if (worldFile || peopleFile || worldIdAdded || levelModesMarked || aboLooked || roadsJoined || lobbiesLaid || !fs.existsSync(store.file('world'))) { exportWorld(); saveMeta(); }
+if (worldFile || peopleFile || worldIdAdded || levelModesMarked || aboLooked || roadsJoined || partsLaid || salonsLaid || lobbiesLaid || !fs.existsSync(store.file('world'))) { exportWorld(); saveMeta(); }
 else exportedRev = wdb.rev;
 setInterval(saveMeta, 30000).unref();
 // a world on real time keeps to its zone's clock (a daylight-saving change, a computer that slept: sim.syncReal)
@@ -1514,6 +1520,8 @@ let homeBase = null;   // Home Base (server/home-base/), set once the posts exis
     },
     // Home Base rent its agents couldn't pay (economy/households.js keptRent): let go, their owners told
     homeBaseShort: list => homeBase?.rentShort(list) });
+  setupGarage(router, vehicles, economy.econ);
+  sim.router.ownedCar = i => economy.econ.parts.cars.forPerson(i);
   economy.start();
 }
 // What each town needs (server/town-needs.js, 2026-10-23): for everyone, the economy window's town layer — homes, jobs,
@@ -1798,7 +1806,8 @@ const cooks = new CookRecord({ dbs, play, log, pay: (cookId, vc, what, idem, fn)
   if (w.status === 'frozen') throw new PlayError(409, 'frozen', 'Your wallet is frozen');
   return E.dbs.tx(() => { E.ledger.transfer(w.id, E.sink('fees').id, Math.round(vc * 100), { kind: 'purchase', actor: `account:${cookId}`, memo: what, idem }); return fn(); });
 } });
-addPlayRoutes(router, { play, fishMarket, angler, cooks, fishingCrew: () => fishingCrew, onFinish: (account, r) => afterPlayFinish(account, r) });
+const diveCatch = new DiveCatch({ angler, players, harbour, fishingCrew: () => fishingCrew });
+addPlayRoutes(router, { play, fishMarket, angler, diveCatch, cooks, fishingCrew: () => fishingCrew, onFinish: (account, r) => afterPlayFinish(account, r) });
 /** A player's run finished (their page's, or ended by the server with the fishing trip they were on: server/play/
  *  fishing-crew.js): the module's own after-math — the catch into the inventory, the Cookbook, the bait and the Fishdex. */
 function afterPlayFinish(account, r) {

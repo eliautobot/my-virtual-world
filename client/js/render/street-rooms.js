@@ -243,8 +243,9 @@ export function* roomGeometry(B, L) {
 }
 
 export class StreetRooms {
-  constructor(owner) {
+  constructor(owner, riding = () => false) {
     this.owner = owner;
+    this.riding = riding;
     this.cache = new Map();
     this.ids = owner.uni.uStreet.value;
     this.mat = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: true });
@@ -270,6 +271,16 @@ export class StreetRooms {
     this.job = null;
     this.wanted = [];
   }
+  // Keep the small cache for stepping back out, but close the window cutouts
+  // and invalidate the queued generator before it can build another mesh.
+  suspend() {
+    this.frame = 0;
+    if (!this.job && !this.wanted.length) return;
+    this.job = null;
+    this.wanted.length = 0;
+    this.ids.set(-1, -1);
+    for (const { mesh } of this.cache.values()) mesh.visible = false;
+  }
   queue() {
     if (this.job) return;
     const id = this.wanted.find((i) => !this.cache.has(i));
@@ -280,6 +291,8 @@ export class StreetRooms {
       gen = roomGeometry(B, L);
     const step = () => {
       if (this.job !== job) return;
+      // Boarding can be confirmed between a frame and its idle callback.
+      if (this.riding()) return this.suspend();
       const start = performance.now();
       let result;
       try {
@@ -318,6 +331,7 @@ export class StreetRooms {
     idle(step);
   }
   tick(app) {
+    if (this.riding()) return this.suspend();
     const { camera, q } = app.stage,
       p = camera.position,
       world = this.owner.world;

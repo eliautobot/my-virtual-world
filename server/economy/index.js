@@ -19,6 +19,7 @@ import { Inventory } from './inventory.js';
 import { Trades } from './trades.js';
 import { addInventoryRoutes } from './inventory-routes.js';
 import { itemOf, itemValue } from '../../shared/items.js';
+import { AgentCars } from './agent-cars.js';
 import { createMindMoney } from './mind-money.js';
 
 /**
@@ -34,6 +35,7 @@ export function createEconomy(d) {
   p.city = new City(econ);
   p.stats = new Stats(econ);
   p.agents = new AgentMoney(econ);
+  p.cars = new AgentCars(econ);
   p.views = new Views(econ);
   p.trust = new Trust(econ);
   const isAt = (where, biz) => where.b === biz.b || (Number.isFinite(where.x) && near(d.world(), biz.b, where.x, where.z, 18));
@@ -115,6 +117,8 @@ export function agentActions(econ) {
   return function runAgentAction(action, payload, agentId, approved) {
     const actor = { kind: 'agent', id: agentId };
     const int = v => (typeof v === 'number' ? v : Number.NaN);
+    if (action === 'carPart') return p.cars.buyPart(agentId,payload,approved);
+    if (action === 'buyCar') return p.cars.buy(agentId,payload,approved);
     if (action === 'pay') {
       const amount = int(payload.amount);
       try { p.agents.check(agentId, 'pay', Number.isSafeInteger(amount) ? amount : 0, { approved }); } catch (e) {

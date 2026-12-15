@@ -88,17 +88,20 @@ const palettes = new Map();
  *  when fr). */
 function palette(tag, fr) {
   const key = `${tag}:${fr ? 1 : 0}`;
-  let p = palettes.get(key);
-  if (p) return p;
-  p = [];
-  for (const [t, d] of Object.entries(CATALOG)) {
-    if (!(d.size === 'surface' || d.onOk) || d.tags?.[0] !== tag || (d.franchise && !fr)) continue;   // (by what it is first: a table lamp is a lamp, not decor)
+  // Populate all tag buckets in catalog order once, rather than walking
+  // the entire catalog again for every new tag on the first floor.
+  if (!palettes.size) for (const [t, d] of Object.entries(CATALOG)) {
+    const first = d.tags?.[0];
+    if (!(d.size === 'surface' || d.onOk) || !first) continue;   // (by what it is first: a table lamp is a lamp, not decor)
     const w = Math.max(d.rect[2] - d.rect[0], d.rect[3] - d.rect[1]), h = d.h - (d.lift || 0);
-    if (w > 0.5 || h > 0.6 || h < (tag === 'plant' ? 0.06 : 0.004)) continue;   // (a plant, not its pot's saucer)
-    p.push(t);
+    if (w > 0.5 || h > 0.6 || h < (first === 'plant' ? 0.06 : 0.004)) continue;   // (a plant, not its pot's saucer)
+    for (let i = d.franchise ? 1 : 0; i < 2; i++) {
+      const k = `${first}:${i}`;
+      if (!palettes.has(k)) palettes.set(k, []);
+      palettes.get(k).push(t);
+    }
   }
-  palettes.set(key, p);
-  return p;
+  return palettes.get(key) || [];
 }
 // ------------------------------------------------------------------ what fits where (P5: no big packs on a desk, no three mugs)
 const DRINKWARE = /\b(mugs?|cups?|glass(es)?|tumblers?|teapot|pitcher)\b/i, PACKED = /\b(box(es)?|packs?|cartridges?|tubs?|bags|cakes|snacks|kit|games?)\b/i;

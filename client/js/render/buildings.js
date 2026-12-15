@@ -742,9 +742,13 @@ if (fadeOut(vWP, vBi)) discard;`);
     if (!p || !app.ready) return;
     if (this.street) { this.street.tick(app); return; }
     if (this.streetPending || (p.y > 24 && app.cam?.dist > 70) || app.S.focus.b >= 0) return;
+    // A page can start already seated. Defer even the preview module until dismount.
+    const riding = () => !!app.driving?.id || app.player?.state === 'drive';
+    if (riding()) return;
     this.streetPending = true;
     import('./street-rooms.js').then(({ StreetRooms }) => {
-      this.street = new StreetRooms(this);
+      if (riding()) { this.streetPending = false; return; }
+      this.street = new StreetRooms(this, riding);
     }).catch(err => console.warn('Street view unavailable',err));
   }
   /** Opens a building's entrance on its facade when someone is at it (outside, or just inside on the street floor) or it
@@ -827,7 +831,10 @@ if (fadeOut(vWP, vBi)) discard;`);
     }
   }
   /** The floor of building B that height y (m, world) is on: a tap on its outside picks that floor. */
-  floorOf(B, y) { return Math.max(0, Math.min(B.floors - 1, Math.floor((y - floorAt(B, 0)) / FLOOR_H))); }
+  floorOf(B, y) {
+    if (B.salon || B.partsHall) return y < floorAt(B, 1) ? 0 : 1;
+    return Math.max(0, Math.min(B.floors - 1, Math.floor((y - floorAt(B, 0)) / FLOOR_H)));
+  }
   /** Lights floor f of building b (null or -1: none) as picked, or as the one under the pointer (hover). */
   setFloor(b, f, hover = false) {
     const v = this.uni[hover ? 'uFloorHov' : 'uFloorSel'].value, B = b >= 0 ? this.world.buildings[b] : null;

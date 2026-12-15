@@ -3,6 +3,7 @@
 // angle (degrees, zero along the side, 90 on the roof). No planar overlays:
 // a seam, a letter or a pane follows the very same vertices as the paint.
 import * as T from 'three';
+import { deckGlass } from './cabin-glass.js';
 import { makeFurnMat } from './mats.js';
 import { modelNames, profiles, paintRows, pad, sides } from './airframe.js';
 
@@ -351,10 +352,14 @@ float jetPane(vec2 p){
                      fillet(2.893-p.x,.141-p.y,.099),.16);
  return min(front,quarter);
 }
+vec2 jetStation(vec2 uv){
+ float row=abs(uv.y)*6.;
+ return vec2(${jetLo}+(uv.x-${pad})*${jetLength / (1 - 2 * pad)},(.5-fract(row))*${(Math.PI * 0.76) / (1 - 2 * pad)});
+}
 vec4 jetGlaze(vec2 uv, vec4 paint, bool inside){
  float row=abs(uv.y)*6.;
  if(row<${paintRows.jet}. || row>=${paintRows.jet + 2}.)return paint;
- vec2 p=vec2(${jetLo}+(uv.x-${pad})*${jetLength / (1 - 2 * pad)},(.5-fract(row))*${(Math.PI * 0.76) / (1 - 2 * pad)});
+ vec2 p=jetStation(uv);
  if(p.x<2.72 || p.x>4.76 || p.y<-.025)return paint;
  float d=jetPane(p);
  float aa=clamp(.64*fwidth(d),.0002,.028);
@@ -366,6 +371,28 @@ vec4 jetGlaze(vec2 uv, vec4 paint, bool inside){
  return vec4(mix(paint.rgb,frame,band),smoothstep(-aa,aa,d));
 }
 `;
+// Both the opaque lining and the transparent panes use the same atlas
+// and analytic jet fillets. The shared airfield owns the texture.
+function pilotGlass(geometry, wrap, cowl) {
+  return deckGlass(geometry, (shader) => {
+    shader.uniforms.uAirframe = { value: wrap };
+    shader.uniforms.uCowl = { value: cowl };
+    shader.vertexShader = 'varying vec2 vHull;\n' + shader.vertexShader.replace('#include <uv_vertex>', '#include <uv_vertex>\nvHull=uv;');
+    shader.fragmentShader = 'varying vec2 vHull; uniform float uCowl; uniform sampler2D uAirframe;\n' + jetGlazing +
+      shader.fragmentShader.replace('#include <clipping_planes_fragment>', `
+        #include <clipping_planes_fragment>
+        vec4 paint=jetGlaze(vHull,texture2D(uAirframe,abs(vHull)),true);
+        if(paint.a>=.52) discard;
+        // Wide alpha mip measures proximity to a gasket without tapping
+        // the rendered scene. The jet's sharp analytic panes have no mip.
+        float gSeal = smoothstep(.08,.45,textureLod(uAirframe,abs(vHull),2.8).a);
+        vec2 pt = jetStation(vHull);
+        if (abs(vHull.y)*6. >= ${paintRows.jet}. && abs(vHull.y)*6. < ${paintRows.jet + 2}. && pt.x>2.72)
+          gSeal = smoothstep(-.037,-.005,jetPane(pt));
+      `);
+  });
+}
+
 export function aircraftMaterial() {
   const canvas = document.createElement('canvas');
   canvas.width = W;
@@ -379,6 +406,7 @@ export function aircraftMaterial() {
   const mat = makeFurnMat({ lit: true }),
     base = mat.onBeforeCompile,
     key = mat.customProgramCacheKey();
+  mat.pilotGlass = (geometry, cowl) => pilotGlass(geometry, tex, cowl);
   mat.roughness = 0.46;
   mat.addEventListener('dispose', () => tex.dispose());
   mat.customProgramCacheKey = () => key + '-airfield-v2';

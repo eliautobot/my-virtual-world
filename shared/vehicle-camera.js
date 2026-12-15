@@ -4,9 +4,10 @@
 // while driving"): `view` turns the camera round the car (yaw, radians, 0 = behind it), sets how high it looks down
 // (pitch, radians; null = the source framing's) and how far back it is (zoom × the source distance). Without a view, or
 // with the default one, the framing is exactly the source's. Buildings still pull it in front of them either way.
-import {utilityModel,VEHICLE_KINDS,sedanModel,Z32_MODEL} from './vehicle-specs.js';
+import {utilityModel,VEHICLE_KINDS,coupeSize} from './vehicle-specs.js';
 import {footprint,square,toLocal,bRot} from './geom.js';
 import {floorAt,baseOf} from './constants.js';
+import {workshopView} from './workshop.js';
 export const CHASE_VIEW=Object.freeze({zoomMin:.5,zoomMax:2.6,pitchMin:.05,pitchMax:1.25});
 const clampTo=(x,lo,hi)=>Math.max(lo,Math.min(hi,x));
 // Consume actual wheel/pinch input, not a collision-shortened chase distance.
@@ -31,7 +32,7 @@ export function zoomRoadView(view, inside, factor, now) {
 /** The source framing's pitch for a vehicle of this half-length (radians). */
 export const chasePitch=halfLength=>Math.atan2(2.65,8.2+halfLength);
 export function vehicleChaseCamera(car,halfLength,world,view=null){
- if(car.k===0&&sedanModel(car.id)==='z32')halfLength=Z32_MODEL.L/2;
+ if(car.k===0)halfLength=coupeSize(car.id).L/2;
  if(car.k===2)halfLength=utilityModel(car.id).L/2;
  if(car.k===3)halfLength=VEHICLE_KINDS[3].L/2;
  const c=Math.cos(car.yaw),s=Math.sin(car.yaw),focus={x:car.x+2*c,y:car.y+.65,z:car.z-2*s};
@@ -42,7 +43,7 @@ export function vehicleChaseCamera(car,halfLength,world,view=null){
   const pitch=Number.isFinite(view.pitch)?clampTo(view.pitch,CHASE_VIEW.pitchMin,CHASE_VIEW.pitchMax):chasePitch(halfLength),a=car.yaw+turn,flat=Math.cos(pitch)*len;
   desired={x:focus.x-Math.cos(a)*flat,y:focus.y+Math.sin(pitch)*len,z:focus.z+Math.sin(a)*flat};
  }
- const d={x:desired.x-focus.x,y:desired.y-focus.y,z:desired.z-focus.z};let factor=1;
+ const d={x:desired.x-focus.x,y:desired.y-focus.y,z:desired.z-focus.z};let factor=workshopView(world,focus,desired);
  for(const B of world.buildings){if(!B||B.gone||B.type==='park')continue;let f=focus,dd=d,bounds;const y=[baseOf(B),floorAt(B,B.floors)+.5];
   if(square(B)){const r=footprint(B,.2);bounds={x:[r.x0,r.x1],y,z:[r.z0,r.z1]};}
   else{const l=toLocal(B,focus.x,focus.z),a=bRot(B),ca=Math.cos(a),sa=Math.sin(a);f={x:l.x,y:focus.y,z:l.z};dd={x:d.x*ca-d.z*sa,y:d.y,z:d.x*sa+d.z*ca};bounds={x:[-B.w/2-.2,B.w/2+.2],y,z:[-B.d/2-.2,B.d/2+.2]};}   // a turned building, in its own frame

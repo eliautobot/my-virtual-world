@@ -9,25 +9,30 @@
 //   · Skills: a point a fishing level, and a fresh start for a price (server/play/angler.js).
 // Away from a store it opens too (the trips panel's 🎣 Gear & skills): choosing your tackle and spending skill points work
 // anywhere; buying waits for a store.
-import { S } from '../core/state.js';
+import { S, bus } from '../core/state.js';
 import { auth } from '../core/auth.js';
 import { h, esc } from '../core/util.js';
 import { getJSON, post } from '../core/net.js';
 import { fmtVc } from '/shared/play.js';
 import { itemOf, pieceLabel } from '/shared/items.js';
-import { GEAR } from '/shared/fishing-gear.js';
+import { speciesOf } from '/shared/fish-species.js';
+import { diveLocker, KITS } from '../player/dive-kit.js';
+import { GEAR,TIDEGLASS } from '/shared/fishing-gear.js';
 
 let app = null, E = {}, view = null, ang = null, askedAt = 0, asking = false, storeAt = -1, tab = 'sell', busy = false;
-const TABS = [['sell', '💰 Sell'], ['tackle', '🎣 Tackle'], ['bait', '🪱 Bait'], ['boat', '🚤 Boat'], ['skills', '⭐ Skills']];
+const TABS = [['sell', '💰 Sell'], ['tackle', '🎣 Tackle'], ['bait', '🪱 Bait'], ['boat', '🚤 Boat'], ['dive','Dive'], ['skills', '⭐ Skills']];
 const vc = n => fmtVc(Math.round(n * 100));   // (the gear's prices are in whole VC)
 
 export function initStore(a) {
   app = a;
+  app.dives=diveLocker(S.world?.worldId||'world');
   E.panel = document.getElementById('ui').appendChild(h('<div id="fishmarket" class="panel hidden" role="dialog" aria-label="Dock store"><div class="rp-head"><h3>🎣 Dock store</h3><button type="button" class="btn small" data-dex="1">📖 Fishdex</button><button type="button" class="btn small rp-x">✕</button></div><div class="fm-top"></div><div class="seg fm-tabs"></div><div class="fm-body"></div></div>'));
   E.panel.querySelector('.rp-x').onclick = close;
   E.panel.addEventListener('click', onClick);
   (app.playerTargets ||= []).push(target);
-  app.fishStore = { open, close, refresh: () => ask(true), boatKit: () => ang?.boatKit || {} };
+  app.fishStore = { open, close, refresh: () => ask(true), get spear(){return !!(auth.account && ang?.dive?.have);}, boatKit: () => ang?.boatKit || {} };
+  bus.on('auth',()=>{ang=view=null;if(auth.account)loadAngler().catch(()=>{});});
+  bus.on('msg:inv',()=>{if(auth.account)ask(true);});
   // what the boat takes when you board (its engine and anchor: server/play/angler.js boatKit)
   setTimeout(() => { if (auth.account) loadAngler().catch(() => {}); }, 4000);
 }
@@ -52,7 +57,13 @@ function target(P) {
   const n = view?.items?.length || 0, total = (view?.items || []).reduce((a, it) => a + it.price * it.qty, 0);
   return { d: 1.2, html: n ? `Dock store <span class="dim">· sell your catch, ${fmtVc(total)}</span>` : 'Dock store <span class="dim">· tackle, bait, upgrades</span>', act: () => open(n ? 'sell' : 'tackle') };
 }
-function open(t) { if (t) tab = t; E.panel.classList.remove('hidden'); render(); ask(true); }
+function open(t) {
+  if(t)tab=t;
+  E.panel.classList.remove('hidden');
+  render();
+  E.panel.scrollTop=0;
+  if(auth.account)ask(true);
+}
 function close() { E.panel.classList.add('hidden'); }
 
 // ------------------------------------------------------------------ what it shows
@@ -61,9 +72,33 @@ function render() {
   E.panel.querySelector('.fm-tabs').innerHTML = TABS.map(([k, t]) => `<button type="button" class="btn small${tab === k ? ' on' : ''}" data-tab="${k}">${t}${k === 'skills' && A?.points?.free ? ` <b class="fm-dot">${A.points.free}</b>` : ''}</button>`).join('');
   E.panel.querySelector('.fm-top').innerHTML = A ? `<span>🎣 Fishing level <b>${A.level}</b></span>${A.vc != null ? `<span>🪙 <b>${fmtVc(A.vc)}</b></span>` : ''}${A.atStore ? `<span class="dim">at ${esc(A.atStore.name)}</span>` : '<span class="fm-away">Away from a store: buying waits for one</span>'}` : '';
   const body = E.panel.querySelector('.fm-body');
+  if (tab==='dive') { body.innerHTML=diveView();return; }
   if (!view && !A) { body.innerHTML = '<p class="hint">Loading…</p>'; return; }
   if (A && !A.open && tab !== 'sell') { body.innerHTML = '<p class="hint">The dock store is closed (the economy is off): everyone fishes with the starter kit.</p>'; return; }
   body.innerHTML = tab === 'tackle' ? tackle(A) : tab === 'bait' ? bait(A) : tab === 'boat' ? boat(A) : tab === 'skills' ? skills(A) : sellView();
+}
+function diveView() {
+  // Only list animals already sighted; leave the other species as discoveries.
+  const locker=app.dives;
+  const guide=app.oceanLife?.fieldGuide().map(g=>
+    `<div class="fm-row"><div class="fm-l"><b>${esc(g.title)} · ${g.seen.length}/${g.count}</b>
+      <small>${esc(g.seen.join(' · '))}</small>${g.seen.length<g.count?'<small>'+esc(g.clue)+'</small>':''}</div></div>`).join('')||'';
+  const rows=Object.entries(KITS).map(([id,k])=>`<div class="fm-row"><div class="fm-l"><b>${k.name}</b><small>${k.info}</small></div>
+    <button class="btn small" data-loan="${id}" ${app.player?.diving || id===locker.id?'disabled':''}>${id===locker.id?'Equipped':id==='free'?'Return kit':'Borrow'}</button></div>`).join('');
+  const records=Object.entries(locker.book).map(([id,c])=>speciesOf(id) && Number.isFinite(c?.best)?
+    `<div class="fm-row"><b>${esc(speciesOf(id).name)}</b><span>${Number(c.n)} released · best ${c.best} cm</span></div>`:'').join('');
+  const landed=Object.values(locker.landed).filter(r=>r&&Number.isFinite(r.best)).map(r=>
+    `<div class="fm-row"><b>${esc((r.who?r.who+' · ':'')+r.label)}</b><span>${Number(r.n)} landed · best ${r.best} cm</span></div>`).join('');
+  const owned=app.fishStore.spear;
+  return `<h4>Dive fishing</h4>
+    <div class="fm-row"><div class="fm-l"><b>${TIDEGLASS.name}</b><small>${TIDEGLASS.blurb}</small></div>
+    ${owned?'<b class="fm-on">Owned</b>':`<button class="btn small primary" data-buy="gear" data-id="tideglass" ${!ang?.atStore||!ang?.open?'disabled':''}>Buy · ${vc(TIDEGLASS.price)}</button>`}</div>
+    <p class="hint">${owned?'Tap Arm (R) in water to equip. Only active during a dive. View (B) changes camera. Tap Fire or click. X or Cut frees the line. Reload is automatic.':'Buy at the Marina counter with your own account. The free suits include a net, not a spear. Followers can buy their own at the counter.'}</p>${landed}
+    <h4>Marina · Free loaners</h4><p class="hint">Choose on land or at the surface. The suit returns you to the surface at its pressure limit.</p>${rows}
+    <h4>Dive net</h4><p class="hint">Dive near reef fish, look straight at one and tap Catch or press E within 5 m. Stay slow. Large predators cannot be netted.</p>
+    ${records||'<p class="hint">No catches yet.</p>'}<p class="hint">Signed-in catches go to the catcher’s inventory, not the Fish Market. Your personal length log stays on this device.</p>
+    <h4>Dive buddies</h4><p class="hint">Bring a follower into the water from shore, or stop a boat and jump in together. Select their portrait → Dive buddy, or try “buy a spear” at the counter, then “dive with me”, “arm”, “use your net”, “cut the line”, “surface” or “get back on the boat”. Each keeps their own catch.</p>
+    <h4>Dive log</h4><p class="hint">Keep an animal in view to log a sighting. Follow the vault arrow at the surface to find the entrance below.</p>${guide}`;
 }
 function sellView() {
   if (!view) return '<p class="hint">Loading…</p>';
@@ -121,7 +156,14 @@ function skills(A) {
 // ------------------------------------------------------------------ what the buttons do
 async function onClick(e) {
   const t = e.target.closest('button'); if (!t || busy || t.disabled) return;
-  if (t.dataset.tab) { tab = t.dataset.tab; render(); return; }
+  if(t.dataset.loan){
+    if(app.dives.select(t.dataset.loan,app.player)){
+      app.toast(app.dives.gear.name+' · '+app.dives.gear.limit+' m', 'good',2000);
+      close();
+    }
+    return;
+  }
+  if (t.dataset.tab) { tab = t.dataset.tab; render(); if(tab!=='dive')ask();return; }
   if (t.dataset.dex) { close(); app.fishdex?.open(); return; }
   if (t.dataset.sell) { sell(); return; }
   const call = async (path, body, said) => {

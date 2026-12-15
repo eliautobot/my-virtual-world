@@ -9,6 +9,7 @@
 // T-head with the fuel pump and its kiosk and bollards. The gangway down to the floating dock: composite boards on black
 // floats, white fascia, fingers with fenders, cleats, power pedestals and guide piles. The store is a building of the
 // world (its own renderer). Lights glow at night (the furniture material's emissive channel). The boats: player/boating.js.
+import { modulePaving } from './island-roads.js';
 import * as THREE from 'three';
 import { Plantings } from './urban-plants.js';
 import { S, bus } from '../core/state.js';
@@ -25,7 +26,7 @@ import { setCalm, CALM_N } from './water.js';
 import { setLampHeads } from './lamp-light.js';
 
 const FAR = 3500;   // m: docks farther than this are not drawn
-const SURF = { walk: '#b9b4aa', asphalt: '#4b4e53', pavers: '#bfae94', gravel: '#a39882' };
+const SURF = { pavers: '#bfae94', gravel: '#a39882' };
 let app = null, group = null, gmat = null, meshes = new Map(), dirty = true, slips = [], boats = {};
 const away = new Set();
 const _m = new THREE.Matrix4(), _p = new THREE.Vector3(), _q = new THREE.Quaternion(), _s = new THREE.Vector3(1, 1, 1);
@@ -36,6 +37,7 @@ export function init(a) {
   gmat = makeFurnMat({ lit: true }); gmat.polygonOffset = true; gmat.polygonOffsetFactor = -1; gmat.polygonOffsetUnits = -4;
   for (const k of ['wmods', 'terrain', 'world']) bus.on(k, () => { dirty = true; });
   bus.on('ground', () => { drop(); dirty = true; });   // (the ground under a dock reshaped: its rocks on the new ground)
+  bus.on('render:prepare', prepare);
   bus.on('frame', update);
   app.marinas = {   // (app.docks is the side panels: ui/docks.js)
     /** The slips and their boats (shared/world-modules.js boatSlips). */
@@ -111,9 +113,9 @@ function dockGeometry(m, groundAt, plants) {
 // ------------------------------------------------------------------ the land
 function land(f, K, G, P0, P1, M1, plants) {
   const L = K.plan;
-  for (const [s0, f0, s1, f1, kind] of L.surfaces) { f.col(SURF[kind]); f.box(s0, P0, f0, s1, P1, f1, 'b'); }
-  // the promenade's expansion joints; the plaza's paver courses
-  f.col('#9d988e'); for (const [s0, f0, s1, f1, kind] of L.surfaces) if (kind === 'walk') for (let z = f0 + 2.5; z < f1; z += 2.5) f.box(s0, P1, z - 0.02, s1, P1 + 0.004, z + 0.02, 'b');
+  // Keep the tile courses and gravel. The street shader supplies the promenade joints.
+  for (const [s0, f0, s1, f1, kind] of L.surfaces) if (SURF[kind])
+    f.col(SURF[kind]).box(s0, P0, f0, s1, P1, f1, 'b');
   f.col('#a8987f'); for (const [s0, f0, s1, f1, kind] of L.surfaces) if (kind === 'pavers') for (let x = s0 + 1.2; x < s1; x += 1.2) f.box(x - 0.02, P1, f0, x + 0.02, P1 + 0.004, f1, 'b');
   // parking bays: their lines and the line at their back (rows back to back share it) — no wheel stops (2026-10-15, the
   // product owner: two bars side by side read as long double bays)
@@ -411,6 +413,7 @@ function build() {
     const T = app.terrain, at = (s, fz) => { const p = toWorldAt(m, s, fz); return (T?.pointHeight(p.x, p.z) ?? m.y) - m.y; };
     const plants = new Plantings(null, m);
     const mesh = new THREE.Mesh(dockGeometry(m, at, plants), gmat); mesh.receiveShadow = true; mesh.castShadow = true; mesh.name = `dock-${m.id}`;
+    mesh.add(modulePaving(DOCKS[m.kind].plan.surfaces, m));
     const signs = dockSigns(m); signs.matrixAutoUpdate = false;   // (in world coordinates: the dock's mesh is not moved)
     mesh.add(signs);
     mesh.userData.at = { x: m.x, z: m.z }; mesh.userData.rocks = rocks;
@@ -425,9 +428,14 @@ function unbuild(key, mesh) { mesh.plants.dispose(); group.remove(mesh); mesh.ge
 /** Every dock built again on the next frame (the ground changed under them). */
 function drop() { for (const [key, mesh] of [...meshes]) unbuild(key, mesh); }
 let farCheck = 0;
+function prepare() {
+  if (dirty && S.world && (app.terrain?.ground || !modulesOf(S.world).length)) {
+    build(); slips = boatSlips(S.world);
+  }
+}
 function update(dt, now) {
-  if (!S.world) return;
-  if (dirty) { if (!app.terrain?.ground && modulesOf(S.world).length) return; build(); slips = boatSlips(S.world); }
+  prepare();
+  if (!S.world || dirty) return;
   if (slips.length) { waterMarks(app.stage); mooredBoats((now ?? performance.now()) / 1000); }   // (the water lapping at them: its marks)
   if (performance.now() - farCheck < 500 || !meshes.size) return;
   farCheck = performance.now();

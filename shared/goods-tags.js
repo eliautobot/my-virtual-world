@@ -64,7 +64,7 @@ export const NATIVE_SUB = {
   Club: { Stage: 'dj_stage go_go_podium speaker_stack light_tower', Dance: 'dance_ring dance_ring_s', Bars: 'club_bar party_table', VIP: 'vip_booth velvet_rope',
     Neon: 'laser_bar led_wall neon_palm neon_vip', Plants: 'royal_palm' },
   Studio: { Desks: 'broadcast_desk studio_dj guest_table', Gear: 'gear_rack studio_monitors record_crate', Walls: 'vinyl_wall acoustic_wall on_air_sign studio_clock' },
-  Structure: { Lifts: 'elevator elevator_s', Doors: 'door', Airport: 'security_arch baggage_belt' },
+  Structure: { Lifts: 'elevator elevator_s', Doors: 'door', Airport: 'security_arch baggage_belt', Showroom: 'motor_desk motor_stage motor_exhibit motor_truck', Parts: 'parts_counter parts_boost parts_bench parts_rack parts_wall' },
 };
 /** Goods tags of MVW's own pieces that are (or carry) such things: what a floor already has, for the dressing rules. */
 export const NATIVE_TAGS = {

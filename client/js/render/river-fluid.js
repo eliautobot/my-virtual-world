@@ -2,6 +2,8 @@
 // One camera-local window for all rivers. Incremental terrain sampling, no world
 // writes, no synchronous GPU readback, no per-river simulation/render passes.
 import * as THREE from 'three';
+import {reachDrag,contactSurface} from './river-hydraulics.js';
+import {connectEstuary} from './river-estuary.js';
 import {RiverFluidSolver} from './river-fluid-solver.js';
 import {InlandDomain,normalCurrent,windStress} from './inland-domain.js';
 import {FLOW_DETAIL_PERIOD} from './river-surface-detail.js';
@@ -31,35 +33,47 @@ export class RiverFluid {
  request(x,z,time=this.last??0){
   const snap=this.cell*8,ox=Math.round(x/snap)*snap-this.size/2,oz=Math.round(z/snap)*snap-this.size/2;
   if(this.sceneObstacles){const snapshot=this.sceneObstacles.capture(ox,oz,this.size,time);if(snapshot.signature!==this.sceneSnapshot?.signature){this.sceneSnapshot=snapshot;this.dirty=true;}}
-  if(!this.dirty&&this.pending?.x===ox&&this.pending?.z===oz||!this.dirty&&this.x===ox&&this.z===oz)return;
+  if(!this.dirty){
+   if(this.pending?.x===ox&&this.pending?.z===oz)return;
+   if(this.x===ox&&this.z===oz&&this.sceneSnapshot===this.publishedScene){this.pending=null;return;}
+   // A small camera movement must not restart a nearly complete build.
+   if(this.pending&&Math.max(Math.abs(this.pending.x-ox),Math.abs(this.pending.z-oz))<this.size*.23)return;
+  }
   this.pending={x:ox,z:oz,row:0,wet:0,rawBed:new Float64Array(this.n*this.n),scene:this.sceneSnapshot,contactCells:0,solver:new RiverFluidSolver({n:this.n,cell:this.cell}),flow:[],rocks:this.obstacles.filter(o=>Math.abs(o.x-(ox+this.size/2))<this.size/2+2&&Math.abs(o.z-(oz+this.size/2))<this.size/2+2)};this.dirty=false;
  }
  build(){
-  const p=this.pending;if(!p)return;const start=performance.now(),end=Math.min(this.n,p.row+6),n=this.n;
+  const p=this.pending;if(!p)return;const start=performance.now(),end=Math.min(this.n,p.row+10),n=this.n;
   for(let y=p.row;y<end;y++)for(let x=0;x<n;x++){
    const i=y*n+x,wx=p.x+(x+.5)*this.cell,wz=p.z+(y+.5)*this.cell,q=this.domain.sample(wx,wz,0);if(!q)continue;
    const ground=this.ground.height(wx,wz);p.rawBed[i]=ground;let depth=Math.max(0,q.level-ground);
    p.flow[i]=q;
-   const obstacle=p.scene?.sample(wx,wz,Math.max(q.level,ground+.1),ground,this.cell);if(obstacle?.contacts)p.contactCells++;
+   const obstacle=p.scene?.sample(wx,wz,Math.max(q.level,ground+.1),ground,this.cell);if(obstacle?.contacts){
+    p.contactCells++;
+    p.solver.contactTop[i]=obstacle.crown;
+    p.solver.contact[i]=Math.max(1-obstacle.open,obstacle.roughness);
+   }
    const proxySolid=obstacle?obstacle.contacts>0&&obstacle.open<.05:p.rocks.some(o=>(o.x-wx)**2+(o.z-wz)**2<(o.r+this.cell*.5)**2);
    // Dry terrain has real bathymetry and may wet; it is not an artificial wall.
    if(depth<=.001){
     p.solver.set(i,{depth:0,bed:Math.max(ground,obstacle?.bed??ground),level:q.level,solid:proxySolid,u:0,v:0,sediment:0});
-    const old=!proxySolid&&this.solver&&this.sample(wx,wz,q.level);if(old?.weight>.2)p.solver.restore(i,old);
+
     if(p.solver.h[i]>.001)p.wet++;continue;
    }
    let solid=proxySolid;
    if(obstacle){depth=Math.max(0,q.level-obstacle.bed);solid=obstacle.open<.05||depth<=.001;}
    else solid=p.rocks.some(o=>(o.x-wx)**2+(o.z-wz)**2<(o.r+this.cell*.5)**2);
-   const drag=.038+.035*(1-q.factor)+.045*(obstacle?.roughness||0),speed=Math.hypot(q.current.x,q.current.z);
-   if(q.kind==='river'&&q.slope!==undefined&&speed>0){const normal=normalCurrent(depth,q.width,q.slope,drag);q.current={x:q.current.x/speed*normal,z:q.current.z/speed*normal};}
+   const skin=.038+.035*(1-q.factor)+.045*(obstacle?.roughness||0);
+   const grade=q.grade??q.slope,drag=q.kind==='river'?reachDrag(skin,q.level-ground,q.width,grade):skin;
+   const speed=Math.hypot(q.current.x,q.current.z);
+   if(q.kind==='river'&&q.slope!==undefined&&speed>0){const normal=normalCurrent(depth,q.width,grade,drag);q.current={x:q.current.x/speed*normal,z:q.current.z/speed*normal};}
    p.solver.set(i,{depth,bed:obstacle?.bed??ground,solid,open:obstacle?.open??1,level:q.level,reservoir:q.kind==='river'&&q.join<.3,outletX:q.direction?.x??q.current.x,outletZ:q.direction?.z??q.current.z,u:q.current.x,v:q.current.z,drag,sediment:.025+(1-q.factor)*.12/(1+depth)});if(!solid)p.wet++;
-   if(this.solver&&!solid){const old=this.sample(wx,wz,q.level);if(old?.weight>.2)p.solver.restore(i,old);}
+   if(solid)p.solver.contact[i]=1;
   }
   p.row=end;
   if(end===n){
    // Do not numerically bridge vertically separated free-fall surfaces.
    const core=p.solver.core;for(let y=0;y<n;y++)for(let x=0;x<n;x++){const i=y*n+x;if(!p.flow[i])continue;
+    if(p.flow[i].seaLevel!==undefined)connectEstuary(p,this.ground,i);
     if(x+1<n&&p.flow[i+1]&&Math.abs(p.solver.level[i]-p.solver.level[i+1])>this.cell*1.2)core.barrierX[y*(n+1)+x+1]=1;
     if(y+1<n&&p.flow[i+n]&&Math.abs(p.solver.level[i]-p.solver.level[i+n])>this.cell*1.2)core.barrierY[(y+1)*n+x]=1;
    }
@@ -67,18 +81,33 @@ export class RiverFluid {
    const ageA=p.solver.time%FLOW_DETAIL_PERIOD,ageB=(p.solver.time+FLOW_DETAIL_PERIOD*.5)%FLOW_DETAIL_PERIOD;
    // Copy all material coordinates at one epoch. Incremental terrain rows must
    // not straddle a flow-map reset and leave a visible seam after reprojection.
-   for(let i=0;i<n*n;i++)if(p.solver.h[i]>.001){
-    const old=this.sample(p.x+(i%n+.5)*this.cell,p.z+(Math.floor(i/n)+.5)*this.cell,p.solver.level[i],true);
-    const map=old?.weight>.2?old.transport:null;
-    p.solver.mapAX[i]=map?.[0]??-p.solver.inU[i]*ageA;p.solver.mapAZ[i]=map?.[1]??-p.solver.inV[i]*ageA;
-    p.solver.mapBX[i]=map?.[2]??-p.solver.inU[i]*ageB;p.solver.mapBZ[i]=map?.[3]??-p.solver.inV[i]*ageB;
+   // Origins move by whole cells. Copy the *latest* overlapping state
+   // exactly once at publish (not from several different row times). Keep
+   // the water column, not the old free surface, across obstacle changes.
+   const ox=Math.round((p.x-this.x)/this.cell),oz=Math.round((p.z-this.z)/this.cell);
+   const s=p.solver,old=this.solver;
+   p.wet=0;
+   for(let i=0;i<n*n;i++){
+    if(s.core.solid[i]||!p.flow[i])continue;
+    const x=i%n+ox,z=Math.floor(i/n)+oz,j=z*n+x;
+    const keep=old&&x>=0&&x<n&&z>=0&&z<n&&!old.core.solid[j]&&old.domain[j]&&
+     Math.abs(old.level[j]-s.level[i])<.15&&Math.abs(old.core.bed[j]-s.core.bed[i])<.02;
+    if(keep){
+     s.core.set(i,{h:old.h[j],hu:old.core.hu[j],hv:old.core.hv[j]});
+     s.sediment[i]=old.sediment[j];s.foam[i]=old.foam[j];
+    }
+    if(s.h[i]<=.001)continue;
+    p.wet++;
+    s.mapAX[i]=keep?old.mapAX[j]:-s.inU[i]*ageA;s.mapAZ[i]=keep?old.mapAZ[j]:-s.inV[i]*ageA;
+    s.mapBX[i]=keep?old.mapBX[j]:-s.inU[i]*ageB;s.mapBZ[i]=keep?old.mapBZ[j]:-s.inV[i]*ageB;
    }
-   this.active=p.wet;this.contactCells=p.contactCells;this.solver=p.solver;this.rawBed=p.rawBed;this.flow=p.flow;this.x=p.x;this.z=p.z;this.pending=null;this.uniforms.uRiverFluidRect.value.set(this.x,this.z,this.size,this.cell);this.solver.jets=buildInlandJets(this,this.impacts);this.pack();this.onRebuild?.();
+   this.publishedScene=p.scene;this.active=p.wet;this.contactCells=p.contactCells;this.solver=p.solver;this.rawBed=p.rawBed;this.flow=p.flow;this.x=p.x;this.z=p.z;this.pending=null;this.uniforms.uRiverFluidRect.value.set(this.x,this.z,this.size,this.cell);this.resolveContact=contactSurface(s,p.flow,p.rawBed);
+   this.solver.jets=buildInlandJets(this,this.impacts);this.pack();this.onRebuild?.();
   }
   this.buildMs=performance.now()-start;
  }
- update(position,time,sediment=.04,wind={}){
-  const centre=this.domain.anchor(position,time,this.size);this.focusLake=centre.lake;
+ update(position,time,sediment=.04,wind={},direction=null){
+  const centre=this.domain.viewAnchor(position,direction,time,this.size);this.focusLake=centre.lake;this.focus=centre;
   this.request(centre.x,centre.z,time);this.build();const delta=this.last===undefined?0:Math.max(0,time-this.last);this.last=time;
   // Explicit realtime policy retains 250ms of debt instead of unstable steps.
   const total=(this.debt||0)+delta;this.skippedTime=(this.skippedTime||0)+Math.max(0,total-.25);const dt=Math.min(.25,total);
@@ -86,7 +115,12 @@ export class RiverFluid {
   const stress=windStress(wind),advanced=this.solver.step(dt,{rain:clamp((sediment-.04)/.3),stressX:stress.x,stressY:stress.z});this.debt=Math.max(0,dt-advanced);
   this.uniforms.uRiverFluidOn.value=clamp(this.solver.time/1.5);this.pack();this.stepMs=performance.now()-start;
  }
- pack(){const s=this.solver;if(!s)return;for(let i=0;i<s.h.length;i++){const k=i*4;this.data[k]=s.core.surface(i)-s.level[i];this.data[k+1]=s.u[i];this.data[k+2]=s.v[i];this.data[k+3]=s.sediment[i];this.meta[k]=s.foam[i];const wet=!s.core.solid[i]&&s.domain[i]>0;this.meta[k+1]=wet?s.level[i]:0;this.meta[k+2]=s.h[i];this.meta[k+3]=wet?1:0;this.transport[k]=s.mapAX[i];this.transport[k+1]=s.mapAZ[i];this.transport[k+2]=s.mapBX[i];this.transport[k+3]=s.mapBZ[i];}this.tex.needsUpdate=this.metaTex.needsUpdate=this.flowTex.needsUpdate=true;this.uniforms.uRiverFlowTime.value=s.time;}
+ pack(){const s=this.solver;if(!s)return;for(let i=0;i<s.h.length;i++){const k=i*4;// Dry cliff tops are not water surfaces. Retain negative drawdown on an
+   // emptied bed, and the full absolute stage once a bank actually floods.
+   const stage=s.core.surface(i)-s.level[i];
+   this.data[k]=s.core.solid[i]?0:s.h[i]>.001?stage:Math.min(0,stage);this.data[k+1]=s.u[i];this.data[k+2]=s.v[i];this.data[k+3]=s.sediment[i];this.meta[k]=s.foam[i];const wet=!s.core.solid[i]&&s.domain[i]>0;this.meta[k+1]=wet?s.level[i]:0;this.meta[k+2]=s.h[i];this.meta[k+3]=wet?1:0;this.transport[k]=s.mapAX[i];this.transport[k+1]=s.mapAZ[i];this.transport[k+2]=s.mapBX[i];this.transport[k+3]=s.mapBZ[i];}
+  this.resolveContact?.(this.data);
+  this.tex.needsUpdate=this.metaTex.needsUpdate=this.flowTex.needsUpdate=true;this.uniforms.uRiverFlowTime.value=s.time;}
  sample(x,z,level,includeTransport=false){
   const s=this.solver;if(!s)return null;const qx=(x-this.x)/this.cell-.5,qz=(z-this.z)/this.cell-.5,uvx=(x-this.x)/this.size,uvz=(z-this.z)/this.size,edge=Math.min(uvx,uvz,1-uvx,1-uvz);
   if(edge<=.03)return null;
@@ -109,5 +143,5 @@ export class RiverFluid {
   if(changed){this.impulseCount=(this.impulseCount||0)+1;this.pack();}return changed;
  }
  invalidate(ground){if(ground){this.ground=ground;this.domain.ground=ground;}this.dirty=true;}
- dispose(){this.tex.dispose();this.metaTex.dispose();this.flowTex.dispose();this.pending=null;this.solver=null;}
+ dispose(){this.tex.dispose();this.metaTex.dispose();this.flowTex.dispose();this.pending=null;this.solver=null;this.resolveContact=null;}
 }

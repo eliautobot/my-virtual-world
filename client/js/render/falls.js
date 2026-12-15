@@ -20,7 +20,7 @@ export function curtainGrid(first, cols, rows, out, step = 1) {
 export class FallBatch {
   constructor(mesh, ranges, key, radius, far = null) {
     const geo = mesh.geometry;
-    this.mesh = mesh;
+    this.mesh = mesh; this.key = key;
     this.radius = radius;
     // Point batches use indexed rendering too, so even sparse selections take one draw.
     if (!geo.index) {

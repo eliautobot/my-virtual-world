@@ -7,9 +7,12 @@ import { validateSpecies, activeAt } from '/shared/species.js';
 import { CHUNK_M } from '/shared/terrain.js';
 import { MODELS, faunaMaterial, builtStride } from './fauna-models.js';
 import { loadSkinned, skinnedPack, coatsOf, motion, ACT_CLIPS, ACT_SLOT0 } from './fauna-skinned.js';
-import { followPlan, footing, strideMotion } from './fauna-travel.js';
+import { eagleFlight, followPlan, footing, strideMotion } from './fauna-travel.js';
 import { MODE, sense, steer } from './fauna-encounters.js';
-import { riverSwim, fishingSites, swimFish } from './freshwater.js';
+import { riverSwim, fishingSites, swimFish, forageSite } from './freshwater.js';
+import { FishSchool } from './fish-school.js';
+import { swimWild, wildSwimmer } from './fish-wild.js';
+const inlandFish=new FishSchool();
 import { animalGesture } from './fauna-expression.js';
 import { waterImpulse } from './water-disturbances.js';
 import * as FoxPlay from './fox-play.js';
@@ -82,6 +85,7 @@ function hash(str, n = 0) {
 
 export async function init(a) {
   app = a;
+  app.inlandFish=inlandFish;
   const built = new THREE.Group();
   contacts = contactBatch(built);
   seed = S.world?.worldId || 'world';
@@ -110,7 +114,7 @@ export async function init(a) {
     get models() { return Object.fromEntries(modelState); },
   };
   bus.on('frame', update);
-  for (const ev of ['terrain', 'roads', 'world', 'ground']) bus.on(ev, () => { GQ.clear(); seaCells.clear(); for (const g of groups.values()) { g.wade = g.loopR = null; for (const m of g.members) m.route = null; } });   // (the ground changed: reshaped, roads, building pads)
+  for (const ev of ['terrain', 'roads', 'world', 'ground']) bus.on(ev, () => { GQ.clear(); seaCells.clear(); for (const g of groups.values()) { g.wade = g.loopR = null; for (const m of g.members) { m.route = null; m.ridge = null; } } });   // (the ground changed: reshaped, roads, building pads)
   const take = (m, all) => {
     const now = performance.now() / 1000;
     // Filter sub-tick network jitter; a full clock change (pause, reload) must still take effect now.
@@ -253,6 +257,8 @@ function plan(now) {
   for (const site of fishingSites(I, app.stage.camera.position, app.stage.q.name, level, seed, hash)) {
     ensureModel(site.sp, 2);
     want.set(site.key, site);
+    const food=forageSite(site,hash);
+    if(food){ensureModel(food.sp,2);want.set(food.key,food);}
   }
   // keep the groups still wanted, start new ones, let the others fade out
   for (const [k, g] of groups) if (!want.has(k)) g.leaving ??= now - 1500 * (1 - (g.fade ?? 1));
@@ -467,7 +473,8 @@ function pose(g, m, i, t, dt, now) {
       m.action = sp.id === 'owl' ? 'quarter' : sp.id === 'gull' ? 'circle' : 'soar';
       const R = sp.id === 'owl' ? 24 + r[0] * 21 : sp.id === 'gull' ? 30 + r[0] * 40 : 90 + r[0] * 70, w = sp.speed / R * (r[1] > 0.5 ? 1 : -1), ang = t * w + r[2] * 6.28;
       m.x = a.x + Math.cos(ang) * R; m.z = a.z + Math.sin(ang) * R;
-      m.y = Math.max(ground(m.x, m.z), app.terrain?.params.seaLevel ?? 0) + H[0] + (H[1] - H[0]) * (0.5 + 0.5 * Math.sin(t * 0.13 + r[3] * 6));
+      if (sp.id === 'eagle') eagleFlight(m, a, R, H, sp.speed, t, ground, app.terrain?.params.seaLevel ?? 0);
+      else m.y = Math.max(ground(m.x, m.z), app.terrain?.params.seaLevel ?? 0) + H[0] + (H[1] - H[0]) * (0.5 + 0.5 * Math.sin(t * 0.13 + r[3] * 6));
       m.yaw = Math.atan2(-(Math.cos(ang) * w), -Math.sin(ang) * w);
       m.mode = Math.sin(t * 0.4 + r[0] * 9) > (sp.behaviour === 'soar' ? 0.85 : 0.5) ? MODE.fly : MODE.glide; m.rate = sp.behaviour === 'soar' ? 1.4 : 2.2;
       m.roll = (w > 0 ? 1 : -1) * Math.min(0.45, Math.atan(sp.speed * Math.abs(w) / 9.8) + 0.12);   // (banked into the turn)
@@ -654,6 +661,8 @@ function update(dt, now) {
     lastSense = seconds;
     sense(groups, shared.herds, P, cam, seconds);
   }
+  inlandFish.sense(seconds,null,app.stage.q.name==='low');
+  const swimmer=P?.swim && P.wet?{x:P.x,y:P.y+.98,z:P.z,speed:P.speed}:null;
   let wakes = 0;
   for (const pk of packs.values()) { pk.n = 0; pk.skinned?.begin(); }
   for (const [k, g] of groups) {
@@ -670,9 +679,16 @@ function update(dt, now) {
       m.hide = false; m.pitch = 0; m.roll = 0; m.vigor = 1;
       pose(g, m, i, t, dt, seconds);
       if (m.hide || pk.n >= pk.cap) { m.seen = -Infinity; return; }
-      if (!g.sp.fish) steer(g, m, dt, seconds, ground, wet, sea);
+      const school=g.sp.fish?inlandFish:app.oceanLife?.school;
+      const nearby=school && wildSwimmer(g.sp) && (g.sp.fish ||
+        app.terrain.oceanAtlas && Math.hypot(cam.x-m.x,cam.z-m.z)<95);
+      if(nearby){
+        if(!swimWild(app,g,m,school,dt,seconds,swimmer)){
+          m.hide=true;m.seen=-Infinity;return;
+        }
+      }else if(!g.sp.fish)steer(g,m,dt,seconds,ground,wet,sea);
       const d = Math.hypot(m.x - cam.x, m.y - cam.y, m.z - cam.z); if (d > 700) return;
-      const size = m.length ?? g.sp.size * (.85 + .3 * m.r[3]), sc = size * fade;
+      const size = m.length ?? g.sp.size * (.85 + .3 * m.r[3]), sc = size * fade * (nearby?m.nav.fade:1);
       if (sc <= .0001) return;
       const id = g.sp.id, feet = id === 'rabbit' || id === 'crab', wade = id === 'flamingo';
       if (feet || wade) {
@@ -717,6 +733,8 @@ function update(dt, now) {
           m.slot = sm;
           motion(st, sm, m.beat, uT, m.r[0], sm === 4 || sm === 5 ? .28 : .2);
         }
+        if(g.sp.fish)st.fish=m.nav;
+        if(nearby && m.nav)m.nav.drawn=seconds;
         const gesture = animalGesture(st, g.sp.id, m.action, sm, GU.uTime.value, m.r[0], d);
         if (pk.skinned.put(_m, m.col, st.off, st.rate, st.mode, d, st.prev, true, gesture, st)) pk.n++;
         return;

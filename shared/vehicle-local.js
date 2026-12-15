@@ -33,7 +33,7 @@ export class LocalVehicleSim{
   this.rig=rig;this.id=String(id);
   const r=this.rig,o=bodyOffset(s.rotation,r.rootLift),w=s.angular||{x:0,y:0,z:0},spin=cross(w,o);
   const v=addRoadVehicle(this.dynamics,this.id,r,{x:s.x+o.x,y:s.y+o.y,z:s.z+o.z},s.yaw,
-   {x:(s.vx||0)+spin.x,y:(s.vy||0)+spin.y,z:(s.vz||0)+spin.z},this.legacyHost);
+   {x:(s.vx||0)+spin.x,y:(s.vy||0)+spin.y,z:(s.vz||0)+spin.z},this.legacyHost,this.build);
   const wheels=(s.wheels?.length===4?s.wheels:v.wheelState).map(x=>({...x,point:x.point&&{...x.point},normal:x.normal&&{...x.normal}}));
   v.body.setRotation(s.rotation,true);v.body.setAngvel(w,true);v.steering=s.steering||0;v.speed=s.v||0;v.position=v.body.translation();v.rotation=v.body.rotation();v.wheelState=wheels;
   this.acc=0;this.cur={...s,rotation:{...s.rotation},angular:{...w},steering:s.steering||0,wheels};this.prev=this.cur;

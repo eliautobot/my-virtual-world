@@ -8,7 +8,7 @@
 // starter's kit, as before.
 import { subj } from '../economy/economy.js';
 import { moduleLevel } from '../../shared/play.js';
-import { RODS, REELS, LINES, HOOKS, LEADER, LURES, LURE_BY_ID, BOAT_UPGRADES, UPGRADE_BY_ID, SKILLS, SKILL_MAX, RESPEC_PRICE, GEAR, STARTER, loadout } from '../../shared/fishing-gear.js';
+import { RODS, REELS, LINES, HOOKS, LEADER, LURES, LURE_BY_ID, BOAT_UPGRADES, UPGRADE_BY_ID, SKILLS, SKILL_MAX, RESPEC_PRICE, GEAR, TIDEGLASS, STARTER, loadout } from '../../shared/fishing-gear.js';
 import { FishError, anglerOf } from './fish-market.js';
 import { SPECIES, speciesOf } from '../../shared/fish-species.js';
 
@@ -93,7 +93,7 @@ export class Angler {
     let vc = null; try { vc = E ? E.walletView(E.walletFor(subj('account', id))).available : null; } catch { vc = null; }
     return {
       open: !!(E && this.inv), atStore: store ? { name: store.name || 'Dock Store' } : null, level: lvl, vc, points: this.points(id, kit),
-      rods: RODS.map(gear), reels: REELS.map(gear), lines: LINES.map(gear), hooks: HOOKS.map(gear), leader: gear(LEADER),
+      rods: RODS.map(gear), reels: REELS.map(gear), lines: LINES.map(gear), hooks: HOOKS.map(gear), leader: gear(LEADER), dive:gear(TIDEGLASS),
       lures: LURES.map(l => ({ id: l.id, name: l.name, icon: l.icon, water: l.water, kind: l.kind, pack: l.pack, price: l.price, level: l.level, blurb: l.blurb, have: H?.lures[l.id] || 0, locked: lvl < l.level })),
       boat: BOAT_UPGRADES.map(u => { const t = Math.max(0, Math.min(3, kit.boat?.[u.id] || 0)); return { id: u.id, name: u.name, icon: u.icon, unit: u.unit, blurb: u.blurb, tier: t, value: u.tiers[t], next: t < 3 ? { tier: t + 1, value: u.tiers[t + 1], price: u.price[t + 1], level: u.level[t + 1], locked: lvl < u.level[t + 1] } : null }; }),
       skills: SKILLS.map(s => ({ id: s.id, name: s.name, icon: s.icon, blurb: s.blurb, rank: Math.min(SKILL_MAX, kit.skills?.[s.id] || 0) })), skillMax: SKILL_MAX, respec: RESPEC_PRICE,
@@ -127,7 +127,7 @@ export class Angler {
       if (this.holds(me)?.gear.has(g.id)) fail(409, 'have', `You have a ${g.name} already`);
       this.pay(account, g.price, g.name, `tackle:${me}:${g.id}:${stamp}`, () => this.inv.add(who, `gear:${g.id}`, 1, null, { kind: 'buy', actor: `account:${me}`, memo: 'The dock store', idem: `tackle-in:${me}:${g.id}:${stamp}` }));
       const slot = Object.keys(SLOTS).find(k => SLOTS[k].includes(g)), r = this.row(me);
-      if (slot) r.kit[slot] = g.id; else r.kit.leader = true;
+      if (slot) r.kit[slot] = g.id; else if(g===LEADER) r.kit.leader = true;
       this.save(me, r);
       return { bought: g.name, view: this.view(account) };
     }
@@ -158,17 +158,20 @@ export class Angler {
     const E = this.econ, inv = this.inv, acct = -Number(agentId), who = anglerOf(acct);
     if (!E || !inv || E.paused?.()) fail(409, 'closed', 'The dock store is closed (the economy is off)');
     if (!B || !B.tackle || B.gone) fail(409, 'not_here', 'Not at a dock store');
-    const l = LURE_BY_ID[String(id)]; if (!l) fail(404, 'not_found', 'No such bait');
+    const dive=id===TIDEGLASS.id;
+    if(dive && this.holds(acct)?.gear.has(id))fail(409,'have','Already equipped');
+    const l = dive?TIDEGLASS:LURE_BY_ID[String(id)]; if (!l) fail(404, 'not_found', 'No such bait');
     const lvl = this.level(acct);
     if (lvl < l.level) fail(403, 'locked', `${l.name} needs fishing level ${l.level}`);
-    const n = Math.max(1, Math.min(MAX_PACKS, Math.floor(Number(packs) || 1))), cents = Math.round(l.price * n * 100), stamp = `${this.now()}:${this.buys = (this.buys || 0) + 1}`;   // (each purchase its own: two in a millisecond are two)
+    const n = dive?1:Math.max(1, Math.min(MAX_PACKS, Math.floor(Number(packs) || 1))), cents = Math.round(l.price * n * 100), stamp = `${this.now()}:${this.buys = (this.buys || 0) + 1}`;   // (each purchase its own: two in a millisecond are two)
     E.parts.agents?.check?.(Number(agentId), 'buy', cents, { approved });   // (its owner's rules: throws when it may not)
     const w = E.walletFor(who);
     if (w.status === 'frozen') fail(409, 'frozen', 'Its wallet is frozen');
     E.dbs.tx(() => {
       E.ledger.transfer(w.id, E.sink('tackle').id, cents, { kind: 'purchase', actor: `agent:${agentId}`, memo: `${B.name || 'Dock Store'} — ${n} × ${l.name}`, idem: `abait:${agentId}:${l.id}:${stamp}`, ref: `store:${B.idx ?? B.id ?? ''}` });
-      inv.add(who, `lure:${l.id}`, l.pack * n, null, { kind: 'buy', actor: `agent:${agentId}`, memo: B.name || 'The dock store', idem: `abait-in:${agentId}:${l.id}:${stamp}` });
+      inv.add(who, dive?`gear:${l.id}`:`lure:${l.id}`, dive?1:l.pack * n, null, { kind: 'buy', actor: `agent:${agentId}`, memo: B.name || 'The dock store', idem: `abait-in:${agentId}:${l.id}:${stamp}` });
     });
+    if(dive)return {bought:l.name,n:1,paid:cents,gear:l.id};
     return { bought: `${l.pack * n} × ${l.name}`, n: this.holds(acct)?.lures[l.id] || l.pack * n, paid: cents, lure: l.id };
   }
   /** What an angler fishes with, in words for its brain: the rod, and the bait — its own, or the starter's the dock lends

@@ -1,12 +1,28 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
 import * as T from 'three';
+import { finishHair } from './portrait-fibres.js';
 
-export function groomMesh(raw) {
+export function groomMesh(raw, scale = 1) {
   const g = new T.BufferGeometry();
   g.setAttribute('position', new T.BufferAttribute(raw.position, 3));
   g.setAttribute('uv', new T.BufferAttribute(raw.uv, 2));
   g.setIndex(new T.BufferAttribute(raw.index, 1));
   g.computeVertexNormals();
+  if (raw.flow) {
+    // Blend ribbon normals towards the head, in the builder's unit scale.
+    const N = g.attributes.normal, p = raw.position;
+    const d = new T.Vector3(), n = new T.Vector3();
+    for (let i = 0; i < N.count; i++) {
+      const j = 3 * i;
+      d.set(p[j] / scale, Math.max(-.014, p[j+1] / scale - .944), p[j+2] / scale + .006).normalize();
+      n.fromBufferAttribute(N, i);
+      n.addScaledVector(d, n.dot(d) < 0 ? -.64 : .64).normalize();
+      N.setXYZ(i, n.x, n.y, n.z);
+    }
+    g.setAttribute('aDeep', new T.BufferAttribute(raw.flow, 3));
+    g.setAttribute('aLimb', new T.BufferAttribute(raw.aux, 2));
+    g.userData.fibres = true;
+  }
   g.userData.tris = raw.index.length / 3;
   return g;
 }
@@ -32,7 +48,8 @@ vec3 groomFade(vec2 st, vec3 skin, vec3 hair) {
 }
 `;
 
-export function strandMaterial(m, skin) {
+export function strandMaterial(m, skin, portrait = false, female = false) {
+  if (portrait) return finishHair(m, { editor: true, skin, female });
   m.customProgramCacheKey = () => 'mvw-groom-1';
   m.onBeforeCompile = sh => {
     sh.uniforms.uGroomSkin = { value: new T.Color(skin) };

@@ -3,11 +3,12 @@
 // instanced streams, keeping the revised optics, trim and moving controls.
 import * as T from 'three';
 import { inflateSync } from 'three/addons/libs/fflate.module.js';
-import { batches, palette, payload, texture } from './z32-tt-mesh.js';
+import { batches, palette, payload, texture, fittings, cabinSpans } from './z32-tt-mesh.js';
 import { Z32_MODEL, Z32_CHASSIS } from '../../../shared/vehicle-specs.js';
 import { createCarMesh, CoachFinish } from './car-mesh.js';
 import { carMotion } from './car-motion.js';
 import { finishCoach } from './coachwork.js';
+import { installCabinMask } from './z32-cockpit.js';
 import { z32Distant } from './z32-trim.js';
 
 const { axles, radius, track, rearTrack } = Z32_CHASSIS;
@@ -46,14 +47,15 @@ function drivingPosition() {
     role: side === 1 ? 'driver' : 'passenger',
     row: 0,
     side,
-    x: 0.373 * side,
-    top: 0.408,
-    back: -0.327,
-    front: 0.074,
+    x: 0.36 * side,
+    // Unloaded cushion crown. The seated clip then sinks 50 mm into the bowl.
+    top: 0.417,
+    back: -0.38,
+    front: 0.08,
     room: 0.508,
-    tilt: -0.245,
-    lining: 1.177,
-    floor: 0.264,
+    tilt: -0.29,
+    lining: 1.19,
+    floor: 0.234,
     carDoor: true,
     coupe: true,
     soleSlack: 0,
@@ -62,16 +64,16 @@ function drivingPosition() {
     kneeStop: 0.36,
     carHalfWidth: 0.895,
     carHalfLength: 2.155,
-    ...(side === 1 && { wheel: { x: 0.373, y: 0.706, z: 0.029, r: 0.176 } }),
+    ...(side === 1 && { wheel: { x: 0.36, y: 0.771, z: 0.061, r: 0.166 } }),
   }));
   const panels = [
-    { type: 'cluster', x: 0.373, y: 0.734, z: 0.153, w: 0.407, h: 0.15 },
-    { type: 'z32', x: 0, y: 0.602, z: 0.084, w: 0.174, h: 0.024 },
+    { type: 'cluster', x: 0.36, y: 0.794, z: 0.24, w: 0.332, h: 0.111, rake: 0.19 },
+    { type: 'z32', x: 0, y: 0.615, z: 0.169, w: 0.132, h: 0.019, rake: 0.967 },
   ];
   return {
     seats,
-    motion: carMotion(0.815, 0.649, -0.3, 0.373, 0.706, 0.029),
-    cockpit: { kind: 'z32', name: '300ZX Twin Turbo', eye: [0.373, 1.043, -0.242], aim: [0.373, 0.755, 2.33], panels },
+    motion: carMotion(0.814, 0.654, -0.3, 0.36, 0.771, 0.061),
+    cockpit: { kind: 'z32', name: '300ZX Twin Turbo', eye: [0.36, 1.059, -0.289], aim: [0.36, 0.73, 2.33], panels },
   };
 }
 export function buildZ32() {
@@ -84,7 +86,7 @@ export function buildZ32() {
     const z = far.p[i];
     if (Math.abs(z) > 1.61) far.p[i] = Math.sign(z) * (1.61 + (Math.abs(z) - 1.61) * 0.826);
   }
-  const lamps = { front: [-1, 1].map((s) => [0.606 * s, 0.644, 1.64]), rear: [-1, 1].map((s) => [s * 0.512, 0.735, -2.01]) };
+  const lamps = { front: [-1, 1].map((s) => [0.561 * s, 0.624, 1.749]), rear: [-1, 1].map((s) => [s * 0.518, 0.826, -1.991]) };
   const a = finishCoach(m, {
     type: 'sedan',
     label: 'Z32',
@@ -115,6 +117,15 @@ export function buildZ32() {
     a.parts[1].material.map = a.wheel.material.map = map;
     a.parts[1].geometry.addEventListener('dispose', () => map.dispose());
   }
+  installCabinMask(a, cabinSpans);
+  // A garage build owns its index only. The traffic streams, vertex data
+  // and live door/steering attributes stay shared, including on a refit.
+  a.fitTrim = (geometry, part, build) => {
+    const remove = fittings.filter(([slot, i]) => i === part && build[slot]);
+    if (!remove.length) return;
+    const index = geometry.index.array.filter((_, j) => !remove.some(([, , start, end]) => j >= start && j < end));
+    geometry.setIndex(new T.BufferAttribute(index, 1));
+  };
   return a;
 }
 

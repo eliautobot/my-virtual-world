@@ -2,6 +2,7 @@
 // Shared materials + GLSL snippets: furniture/object material (per-vertex colour + flags, instanced tint, emissive
 // screens/lamps/neon), floor-zone material (procedural finishes), city ground material (roads + blocks), depth
 // materials for cutaway, and the occluder fade (screen-door dither between the camera and the focused building).
+import { receiveGlow } from './underglow.js';
 import * as THREE from 'three';
 import { GU } from './scene.js';
 import { LIGHT, ROOM_PARS, indoorFill, indoorShade, streetLit } from './light.js';
@@ -227,7 +228,9 @@ ${indoor ? indoorFill() : ''}`);
     if (!glass) sh.fragmentShader = sh.fragmentShader.replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
 if (fRough > 0.0) roughnessFactor = fRough; else if (fEmit > 0.5) roughnessFactor = 0.35;`);
   };
-  m.customProgramCacheKey = () => `mvw-furn-${glass}-${withB}-${fade}-${lit}-${indoor}${indoor ? LIGHT.on : ''}`;
+  // Only moving doors declare aH and a texture sampler. Static fronts may
+  // otherwise reuse that shader and read an unbound sampler on the first frame.
+  m.customProgramCacheKey = () => `mvw-furn-${glass}-${withB}-${fade}-${lit}-${indoor}${indoor ? LIGHT.on : ''}${doorTex ? '-door' : ''}`;
   return m;
 }
 
@@ -397,7 +400,7 @@ diffuseColor.rgb *= c;`;
       .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += diffuseColor.rgb * vec3(1.0, 0.8, 0.55) * lampLight(vWP) * uNight * 2.2;');
   };
   m.customProgramCacheKey = () => 'mvw-ground-' + kind;
-  return m;
+  return receiveGlow(m);
 }
 
 /** Set every instance colour (so the instancing-colour shader path exists) and return the mesh. */

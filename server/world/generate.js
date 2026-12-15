@@ -1,4 +1,5 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+import { fitPartsStore } from '../../shared/parts.js';
 // Procedural city generator: blocks -> lots -> buildings -> floor layouts (shared templates), parks, stations, trees.
 import { RNG } from '../../shared/rng.js';
 import { aboDefault } from '../../shared/abo-replace.js';
@@ -9,6 +10,7 @@ import { WALL_T, WALK_BAND, SIDEWALK } from '../../shared/constants.js';
 import { footprint, rectsOverlap, toWorld, itemToLocal } from '../../shared/geom.js';
 import { buildGrid, flood, cellOf, nearestFree } from '../../shared/navgrid.js';
 import { levelEntries, doorPoints } from '../../shared/building.js';
+import { fitSalon } from '../../shared/showroom.js';
 import { buildLevel, coreFor, ART_LOBBY_V } from './layouts.js';
 import * as N from '../../shared/names.js';
 
@@ -217,7 +219,13 @@ export function makeBuilding(idx, s, rng, uniqueName) {
     case 'cafe': b.name = uniqueName(N.CAFE_NAMES, 'cafe', 'Café'); b.sign = b.name; break;
     case 'restaurant': b.name = uniqueName(N.REST_NAMES, 'rest', 'Restaurant'); b.sign = b.name; break;
     case 'shop':
-      if (s.module) {   // a fishing dock's store (shared/world-modules.js terminalSpec): white clapboard, a navy trim, a red sign
+      if (s.module && s.motor) {
+        const body = s.motor !== 'dealership';
+        b.name=s.name; b.sign=s.sign; b.module=s.module; b.motor=s.motor; b.clothes=false;
+        b.colors={wall:body?'#353944':'#eaecef', trim:'#171d27',glass:'#294053', roof:'#383e48',accent:body?'#ff5436':'#10bfc6'};
+        b.roofKind='hvac';
+        if(!body) fitSalon(b); else if(s.motor==='bodyshop') fitPartsStore(b);
+      } else if (s.module) {   // a fishing dock's store (shared/world-modules.js terminalSpec): white clapboard, a navy trim, a red sign
         b.name = s.name || 'Dock Store'; b.sign = s.sign || b.name; b.module = s.module; b.tackle = true; b.clothes = false; b.style = 'classic';
         b.colors = { wall: '#eee9dc', trim: '#cfc8b8', glass: '#35556b', roof: '#56697a', accent: '#c8312a' }; b.roofKind = 'hvac';
       } else { b.name = uniqueName(N.SHOP_NAMES, 'shop', 'Store'); b.sign = b.name; b.clothes = rng.chance(0.4); }
@@ -373,6 +381,37 @@ export function markLevelModes(world) {
   }
   world.levelModes = 1;
   return n;
+}
+
+// Same upgrade boundary as artLobbies. Never replace an edited floor or
+// move the lot, street, entrance, lift, upper level or any building IDs.
+export function retrofitPartsStores(world) {
+  let changed=0;
+  for(const b of world.buildings){
+    if(!b || b.gone || b.partsHall || b.motor!=='bodyshop' || !b.module || b.w!==32 || b.d!==22 ||
+      !b.lv?.length || !world.worldModules?.some(m=>m.id===b.module&&m.kind==='bodyshop'&&m.terminal===b.idx)) continue;
+    const old=world.levels[b.lv[0]];
+    if(!old?.auto || old.theme || old.mode==='custom' || old.b!==b.idx)continue;
+    const next={...b};fitPartsStore(next);
+    const hall=freshLevel(next,0,old.roll||0);
+    if(!hall.items.some(it=>it.t==='parts_counter'))continue;
+    fitPartsStore(b);world.levels[b.lv[0]]=hall;changed++;
+  }
+  return changed;
+}
+
+export function retrofitDealerships(world) {
+  let changed=0;
+  for (const b of world.buildings) {
+    if(!b || b.gone || b.motor!=='dealership'||!b.module||b.salon||!b.lv?.length||b.w!==32||b.d!==22)continue;
+    const level=world.levels[b.lv[0]];
+    if(!level || level.mode==='custom' || !level.auto || level.theme)continue;
+    const next={...b};fitSalon(next);
+    const lobby=freshLevel(next,0,level.roll||0);
+    if(!lobby.items.some(it=>it.t==='motor_desk'))continue;
+    fitSalon(b);world.levels[b.lv[0]]=lobby;changed++;
+  }
+  return changed;
 }
 
 export function generateLevels(world, b, rng) {

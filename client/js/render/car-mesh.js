@@ -1,5 +1,6 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
 import * as T from 'three';
+import { roadGlass } from './cabin-glass.js';
 // Approximate sky and horizon reflections without a cubemap, render target or extra pass.
 // Traffic and parked-car instancers clone materials; keep the hook on the prototype.
 export class BodyFinish extends T.MeshPhongMaterial {
@@ -46,10 +47,13 @@ export class BodyFinish extends T.MeshPhongMaterial {
 // additional passes. A wide roll-off keeps the shoulder legible at range.
 export class CoachFinish extends T.MeshPhongMaterial {
   customProgramCacheKey() {
-    return this.transparent ? 'coach-glass-3' : 'coach-coat-3';
+    return this.transparent ? 'coach-glass-5' : 'coach-coat-3';
   }
   onBeforeCompile(shader) {
-    if (this.transparent) shader.fragmentShader = '#define COACH_GLASS\n' + shader.fragmentShader;
+    if (this.transparent) {
+      shader.fragmentShader = '#define COACH_GLASS\n' + shader.fragmentShader;
+      roadGlass(shader, new T.Vector4(0.8, 1.5, -1.9, 1.2), this.userData.gtGlass);
+    }
     shader.fragmentShader = shader.fragmentShader.replace(
       '#include <opaque_fragment>',
       `

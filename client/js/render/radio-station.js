@@ -5,6 +5,7 @@
 // ON AIR sign over the studio's door (lit while one of the stations has a host: shared/radio.js, audio/radio.js), and
 // the tower's aviation lights (red: the top one flashes, the others glow, brighter at night). Built in code, in the
 // module's own frame (s across, f along: FB's x and z), one mesh a station.
+import { modulePaving } from './island-roads.js';
 import * as THREE from 'three';
 import { S, bus } from '../core/state.js';
 import { FB } from './furniture.js';
@@ -15,7 +16,6 @@ import { toWorldAt } from '/shared/airport-layout.js';
 import { arrivalSpec } from '/shared/module-arrival.js';
 import { RADIO_STUDIO, RADIO_TOWER, RADIO_DISHES, RADIO_DOOR, RADIO_PARKING, RADIO_LIGHTS, RADIO_ROAD_END, RADIO_DRIVE, RADIO_SURFACES } from '/shared/radio-layout.js';
 
-const SURF = { paving: '#c9c4b8', asphalt: '#4a4f55', gravel: '#9aa0a6', grass: null };   // (grass: the ground's own)
 const BOARD_F = RADIO_DRIVE.f0 - 10;   // (the name board's middle: beside the drive, clear of it)
 
 const FAR = 2600, TAU = Math.PI * 2;
@@ -96,8 +96,9 @@ function grounds(m) {
   const f = new FB(), G = -0.05, P0 = G - 0.02, P1 = G + 0.015, M1 = G + 0.03;
   f.push(m.x, m.y, m.z, m.rot);
   const park = RADIO_PARKING, line = '#eceae4';
-  // its surfaces (shared/radio-layout.js RADIO_SURFACES; the grass between them is the ground's own, as at the airport)
-  for (const [s0, f0, s1, f1, kind] of RADIO_SURFACES) if (SURF[kind]) { f.col(SURF[kind]); f.box(s0, P0, f0, s1, P1, f1, 'b'); }
+  // The tower compound is gravel, separate from the road and concrete.
+  for (const [s0, f0, s1, f1, kind] of RADIO_SURFACES) if (kind === 'gravel')
+    f.col('#9aa0a6').box(s0, P0, f0, s1, P1, f1, 'b');
   // the car park's bays: a line between each two, the near row nose to the walk, the far row nose to the road, none
   // across the drive; a line along each row's back
   f.col(line);
@@ -153,6 +154,7 @@ function build() {
     const key = `${m.id}:${m.x}:${m.z}:${m.rot}:${m.y}:${m.name}`; keep.add(key);
     if (built.has(key)) continue;
     const mesh = new THREE.Mesh(grounds(m), gmat); mesh.receiveShadow = true; mesh.castShadow = true; mesh.name = `radio-${m.id}`;
+    mesh.add(modulePaving(RADIO_SURFACES, m));
     const lights = extras(m, mesh);
     built.set(key, { mesh, lights, at: { x: m.x, z: m.z } }); group.add(mesh);
   }

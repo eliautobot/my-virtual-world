@@ -2872,6 +2872,32 @@ const MIGRATIONS = [
        PRIMARY KEY (debate, voter_kind, voter_id)
      );`),
   },
+  // v67: an account's garage, installed configuration and purchased parts.
+  {
+    additive: true,
+    up: db => db.exec(`CREATE TABLE IF NOT EXISTS garage (
+      world_id TEXT NOT NULL,
+      account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      model TEXT NOT NULL,
+      version INTEGER NOT NULL,
+      build TEXT NOT NULL,
+      parts TEXT NOT NULL,
+      PRIMARY KEY(world_id,account,model)
+    );`),
+  },
+  // v68: separate titles for the agent's wallet, not its owner.
+  { additive:true,up:db=>db.exec(`CREATE TABLE IF NOT EXISTS agent_cars (
+    world_id TEXT NOT NULL, agent INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    model TEXT NOT NULL, selected INTEGER NOT NULL CHECK(selected IN (0,1)),
+    PRIMARY KEY(world_id,agent,model));
+    CREATE UNIQUE INDEX IF NOT EXISTS selected_agent_car ON agent_cars(world_id,agent) WHERE selected=1;`) },
+  // v69: an agent's part shelf and latest fitment belong to its own title.
+  { additive:true,up:db=>db.exec(`CREATE TABLE IF NOT EXISTS agent_car_parts (
+    world_id TEXT NOT NULL, agent INTEGER NOT NULL, model TEXT NOT NULL,
+    version INTEGER NOT NULL, build TEXT NOT NULL, parts TEXT NOT NULL,
+    PRIMARY KEY(world_id,agent,model),
+    FOREIGN KEY(world_id,agent,model) REFERENCES agent_cars(world_id,agent,model) ON DELETE CASCADE
+  );`) },
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 export const MIGRATION_INFO = Object.freeze(MIGRATIONS.map((m, i) => Object.freeze({ version: i + 1, additive: !!m.additive })));

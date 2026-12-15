@@ -20,13 +20,14 @@ import { getJSON, post } from '../core/net.js';
 import { h, esc } from '../core/util.js';
 import { toast } from './ui.js';
 import { miniMic } from './companion-voice.js';
+import { TIDEGLASS } from '/shared/fishing-gear.js';
 
 const STATE = Object.freeze({
   following: ['🧭', 'With you'], waiting: ['⏳', 'Waiting'], riding: ['🚗', 'In your car'], meetup: ['👥', 'Meeting up'],
   going: ['📍', 'Out'], away: ['💤', 'Stepped away'],
 });
 /** A companion's icon and word: its state's — or, a follower still on its way to its leader, "On the way". */
-const stateOf = c => (c.arcade?.playing ? [c.arcade.icon || '🕹️', 'Playing'] : c.coming && c.kind === 'follow' ? ['🚶', 'On the way'] : c.state === 'riding' && c.boat ? (c.boat === 'fishing' ? ['🎣', 'Fishing'] : ['🚤', 'On your boat']) : STATE[c.state] || STATE.going);   // (a boat: server/play/fishing-crew.js; a game: server/play/arcade-crew.js)
+const stateOf = c => c.dive ? ['🤿', (c.doing || 'Diving') + ' · ' + c.dive.depth + ' m'] : (c.arcade?.playing ? [c.arcade.icon || '🕹️', 'Playing'] : c.coming && c.kind === 'follow' ? ['🚶', 'On the way'] : c.state === 'riding' && c.boat ? (c.boat === 'fishing' ? ['🎣', 'Fishing'] : ['🚤', 'On your boat']) : STATE[c.state] || STATE.going);   // (a boat: server/play/fishing-crew.js; a game: server/play/arcade-crew.js)
 const KINDS = ['café', 'park', 'gym', 'bar', 'club', 'arcade', 'restaurant', 'shop', 'home', 'work'];
 const FOLD = 'mvw.party.folded';
 let app = null;
@@ -325,14 +326,31 @@ function paintMenu() {
   const others = mine().filter(a => a.id !== m.id);
   const item = (k, icon, label, extra = '') => `<button type="button" class="pp-item${extra}" role="menuitem" data-m="${k}"><span class="pp-ii" aria-hidden="true">${icon}</span><span>${label}</span></button>`;
   let body;
-  if (m.view === 'send') body = `<div class="pp-body"><button type="button" class="pp-back" data-m="back">‹ Back</button><div class="pp-sh">Send ${esc(rec.name)} to…</div>${placeField('send')}
+  const atCounter = app.player?.ctx >= 0 && S.world?.buildings?.[app.player.ctx >> 6]?.tackle;
+  const showDive = rec.mine && withMe && (atCounter || c.dive || app.player?.swim || app.boating?.active || app.boating?.diveBoat);
+  if (m.view === 'diving') {
+    const d = c?.dive;
+    body = `<div class="pp-body"><button type="button" class="pp-back" data-m="back">‹ Back</button>
+      <div class="pp-sh">Dive buddy · ${esc(rec.name)}</div>
+      ${atCounter ? item('buy_dive', '🛒', 'Buy Tideglass · ' + TIDEGLASS.price + ' VC from their wallet') : ''}
+      ${!d && !atCounter ? item('dive','🤿',app.boating?.active ? 'Jump in' : 'Join my dive') : ''}
+      ${d ? [
+        d.spear && d.mode !== 'hunt' ? item('hunt','🎣','Arm Tideglass') : '',
+        d.mode === 'hunt' ? item('dive_cut','✂️','Cut line') : '',
+        d.mode !== 'net' ? item('dive_net','🐟','Fish with net') : '',
+        d.mode !== 'swim' ? item('swimonly','🌊','Disarm and swim') : '',
+        d.mode !== 'up' ? item('dive_up','⬆️','Surface') : '',
+        d.boat ? item('reboard','🚤','Swim back aboard') : ''
+      ].join('') : ''}</div>`;
+  } else if (m.view === 'send') body = `<div class="pp-body"><button type="button" class="pp-back" data-m="back">‹ Back</button><div class="pp-sh">Send ${esc(rec.name)} to…</div>${placeField('send')}
       <label class="party-here"><input type="checkbox" data-stay="1"> and wait there for me</label>
       ${transport()}
       <button type="button" class="btn primary pp-go" data-m="send-go">Go</button></div>`;
   else if (m.view === 'with') body = `<div class="pp-body"><button type="button" class="pp-back" data-m="back">‹ Back</button><div class="pp-sh">${esc(rec.name)} goes with…</div>
       ${others.length ? others.map(a => `<button type="button" class="pp-item" role="menuitem" data-m="with-go" data-id="${a.id}">${av(a, 'sm')}<span>${esc(a.name)}</span></button>`).join('') : '<div class="pp-empty">No other agent of yours is in the city.</div>'}</div>`;
   else body = `<div class="pp-group">${withMe ? '' : item('follow', '🧭', playing() ? 'Follow me' : 'Come to my character')}
-      ${withMe && c.state === 'riding' ? '' : item('stay', '⏸', `Wait ${c ? 'there' : 'where it is'}`)}
+      ${showDive ? item('diving', '🤿', 'Dive buddy…', ' sub') : ''}
+      ${withMe && (c.state === 'riding' || c.dive) ? '' : item('stay', '⏸', `Wait ${c ? 'there' : 'where it is'}`)}
       ${item('send', '📍', 'Send to…', ' sub')}
       ${others.length ? item('with', '🤝', 'Go with…', ' sub') : ''}</div>
       <div class="pp-group">${item('trade', '🎁', 'Trade or give…')}${rec.i >= 0 ? item('look', '🎥', 'Show me') : ''}</div>
@@ -362,11 +380,15 @@ async function onMenu(e) {
   const id = C.menu.id, m = b.dataset.m;
   if (m === 'close') return closeMenu();
   if (m === 'back') { C.menu.view = 'main'; return paintMenu(); }
-  if (m === 'send' || m === 'with') { C.menu.view = m; paintMenu(); E.menu.querySelector('input.input')?.focus(); return; }
+  if (m === 'send' || m === 'with' || m === 'diving') { C.menu.view = m; paintMenu(); E.menu.querySelector('input.input')?.focus(); return; }
   if (m === 'look') { const r = recOf(id); closeMenu(); if (r?.i >= 0) select(r.i, { fly: true }); return; }
   if (m === 'trade') { const r = recOf(id); closeMenu(); if (r) app.companionTrade?.open({ id: r.id, name: r.name, emoji: r.emoji }); return; }   // (ui/companion-trade.js)
   let ok = false;
   if (m === 'follow') ok = await command({ agent: id, action: 'follow', target: 'me' });
+  else if (C.menu.view === 'diving') {
+    ok = await command({ agent: id, action: m });
+    if (ok && m === 'buy_dive') app.inventory?.refresh?.();
+  }
   else if (m === 'stay') ok = await command({ agent: id, action: 'stay' });
   else if (m === 'dismiss') ok = await command({ agent: id, action: 'dismiss' });
   else if (m === 'with-go') ok = await command({ agent: id, action: 'follow', target: +b.dataset.id });

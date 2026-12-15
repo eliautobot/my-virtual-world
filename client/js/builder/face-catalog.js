@@ -1,5 +1,6 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
 // Character builder (client/js/builder/): part of the character model library imported from the builder studio (2026-11-18).
+import { portraitCuts } from "./portrait-cuts.js";
 import { beardNames } from "./beard-library.js";
 import { lashNames } from "./lash-library.js";
 import { newHairNames } from "./hair-styles.js";
@@ -9,7 +10,7 @@ import { sourceNoseNames } from "./nose-library.js";
 
 const original = {
   female: {
-    hair: ["Ribbon pony", "French bob", "Twisted knot"],
+    hair: ["Ribbon pony", portraitCuts.female[1].name, "Twisted knot"],
     eyes: ["Velvet oval", "Round doe", "Lifted almond"],
     brows: ["Soft arch", "Straight", "Lifted"],
     nose: ["Soft button", "Fine bridge", "Round tip"],

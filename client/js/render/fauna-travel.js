@@ -61,3 +61,21 @@ export function strideMotion(st, mode, clip, metres, speed, now, seed, restRate)
   st.strideTime = now;
   return st;
 }
+
+// Thermal soaring follows the air, not each rock directly below the bird.
+// Cache a ridge reference for the entire circle. The eagle's minimum clearance
+// leaves headroom between probes, even at the largest (160 m) radius.
+export function eagleFlight(m, anchor, radius, height, speed, t, ground, sea) {
+  if (m.ridge == null) {
+    let ridge = sea;
+    for (let k = 0; k < 32; k++) {
+      const az = Math.PI * k / 16;
+      ridge = Math.max(ridge, ground(anchor.x + radius * Math.cos(az), anchor.z + radius * Math.sin(az)));
+    }
+    m.ridge = ridge;
+  }
+  // Long climbs and glides. Derive pitch from the path, independent of frame rate.
+  const span = (height[1] - height[0]) * .5, rate = .053, a = t * rate + m.r[3] * 6;
+  m.y = m.ridge + height[0] + span * (1 + Math.sin(a));
+  m.pitch = Math.atan2(span * rate * Math.cos(a), speed);
+}

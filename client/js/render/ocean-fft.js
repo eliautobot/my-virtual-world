@@ -150,6 +150,7 @@ uniform sampler2D uD0, uD1, uD2, uDr0, uDr1, uDr2;
 uniform vec3 uL;
 uniform float uAmp, uN, uW2;
 uniform vec4 uPts[96];
+uniform vec4 uMixPts[96]; // B x/z, weight of A, unused; shares the same wave maps/time
 out vec4 oCol;
 // the sea as its mesh is displaced near the camera (OCEAN_GLSL ocDisp with a metre's sample): all three cascades, each
 // as finely as the mesh takes it (2026-10-15: the finest left out, and the others sharper than drawn, the boats rode a
@@ -160,20 +161,30 @@ vec3 disp(vec2 p,float px) {
     + textureLod(uD1,p/uL.y,max(0.0,log2(px*uN/uL.y))).xyz*probeWeight(uL.y,px)
     + textureLod(uD2,p/uL.z,max(0.0,log2(px*uN/uL.z))).xyz*probeWeight(uL.z,px)*uW2;
 }
+vec3 sampleProbe(vec2 p,float k,float px) {
+  // Where the displacement moved the water from: three inverse-chop steps.
+  vec2 q = p - disp(p,px).xz * uAmp * k;
+  q = p - disp(q,px).xz * uAmp * k;
+  q = p - disp(q,px).xz * uAmp * k;
+  float h = disp(q,px).y * uAmp * k;
+  vec4 dr = textureLod(uDr0,q/uL.x,max(0.0,log2(px*uN/uL.x)))*probeWeight(uL.x*4.0,px)
+    + textureLod(uDr1,q/uL.y,max(0.0,log2(px*uN/uL.y)))*probeWeight(uL.y,px)
+    + textureLod(uDr2,q/uL.z,max(0.0,log2(px*uN/uL.z)))*probeWeight(uL.z,px)*uW2;
+  vec2 s = dr.xy*uAmp*k / max(vec2(0.35),vec2(1.0)+dr.zw*uAmp*k);
+  return vec3(h,s);
+}
 void main() {
   int i = int(gl_FragCoord.x);
   // Ocean callers keep their >=1 m mesh footprint; refined inland meshes
   // explicitly request sub-metre footprints and must not be flattened here.
-  vec2 p = uPts[i].xy; float px = max(0.00001,uPts[i].w);
-  // (where the displacement moved the water from: two steps back)
-  vec2 q = p - disp(p,px).xz * uAmp * uPts[i].z;
-  q = p - disp(q,px).xz * uAmp * uPts[i].z;
-  q = p - disp(q,px).xz * uAmp * uPts[i].z;
-  float h = disp(q,px).y * uAmp * uPts[i].z;
-  vec4 dr = textureLod(uDr0,q/uL.x,max(0.0,log2(px*uN/uL.x)))*probeWeight(uL.x*4.0,px)
-    + textureLod(uDr1,q/uL.y,max(0.0,log2(px*uN/uL.y)))*probeWeight(uL.y,px)
-    + textureLod(uDr2,q/uL.z,max(0.0,log2(px*uN/uL.z)))*probeWeight(uL.z,px)*uW2;
-  vec2 s = dr.xy*uAmp*uPts[i].z / max(vec2(0.35),vec2(1.0)+dr.zw*uAmp*uPts[i].z);
+  float px = max(0.00001,uPts[i].w), k = uPts[i].z, blend = uMixPts[i].z;
+  vec3 wave;
+  if (blend >= 1.0) wave = sampleProbe(uPts[i].xy,k,px);
+  else if (blend <= 0.0) wave = sampleProbe(uMixPts[i].xy,k,px);
+  // Linear surface interpolation, NOT energy normalisation: coincident maps
+  // must retain the original amplitude, including when current is zero.
+  else wave = mix(sampleProbe(uMixPts[i].xy,k,px),sampleProbe(uPts[i].xy,k,px),blend);
+  float h = wave.x; vec2 s = wave.yz;
   float hv = clamp(h / 16.0 + 0.5, 0.0, 1.0) * 65535.0;
   oCol = vec4(floor(hv / 256.0) / 255.0, mod(hv, 256.0) / 255.0, clamp(s * 0.5 + 0.5, 0.0, 1.0));
 }`;
@@ -227,7 +238,7 @@ export class OceanWaves {
     // probes (boats): positions in, heights and slopes out a frame or two later
     this.probeRT = new THREE.WebGLRenderTarget(PROBES, 1, { depthBuffer: false, stencilBuffer: false });
     const w2 = this.C >= 3 ? 1 : 0;   // (the finest cascade as the mesh near the camera takes it)
-    this.probeMat = mat(PROBE_FS, { uD0: { value: null }, uD1: { value: null }, uD2: { value: null }, uDr0: { value: null }, uDr1: { value: null }, uDr2: { value: null }, uL: { value: L }, uAmp: this.uniforms.uOcAmp, uN: { value: n }, uW2: { value: w2 }, uPts: { value: Array.from({ length: PROBES }, () => new THREE.Vector4()) } });
+    this.probeMat = mat(PROBE_FS, { uD0: { value: null }, uD1: { value: null }, uD2: { value: null }, uDr0: { value: null }, uDr1: { value: null }, uDr2: { value: null }, uL: { value: L }, uAmp: this.uniforms.uOcAmp, uN: { value: n }, uW2: { value: w2 }, uPts: { value: Array.from({ length: PROBES }, () => new THREE.Vector4()) }, uMixPts: { value: Array.from({ length: PROBES }, () => new THREE.Vector4(0, 0, 1, 0)) } });
     this.probeBuf = new Uint8Array(PROBES * 4); this.probeBusy = false; this.probeOut = new Float32Array(PROBES * 3); this.probeCount = 0;
   }
   _gauss(count) {
@@ -321,10 +332,18 @@ export class OceanWaves {
   /**
    * Asks for the surface at up to PROBES points ({ x, z, k, px }: k is shoaling attenuation; optional px is the rendered mesh footprint in metres); the
    * answers (height, slope x, slope z) arrive a frame or two later in probeOut, in the order asked.
+   * Optional finite bx, bz, blend sample a second coordinate B: mix(B, A, clamp(blend, 0, 1)),
+   * where A is x/z. Missing or invalid blend coordinates/weight use A alone (the legacy path).
    */
   probe(points) {
-    const P = this.probeMat.uniforms.uPts.value, n = Math.min(PROBES, points.length);
-    for (let i = 0; i < n; i++) P[i].set(points[i].x, points[i].z, points[i].k ?? 1, points[i].px ?? 1);
+    const P = this.probeMat.uniforms.uPts.value, M = this.probeMat.uniforms.uMixPts.value, n = Math.min(PROBES, points.length);
+    for (let i = 0; i < n; i++) {
+      const p = points[i];
+      P[i].set(p.x, p.z, p.k ?? 1, p.px ?? 1);
+      if (Number.isFinite(p.bx) && Number.isFinite(p.bz) && Number.isFinite(p.blend))
+        M[i].set(p.bx, p.bz, Math.max(0, Math.min(1, p.blend)), 0);
+      else M[i].set(p.x, p.z, 1, 0);
+    }
     this.probeWant = n;
   }
   _probe(k) {

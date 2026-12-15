@@ -236,6 +236,22 @@ async function opticsGPUFixture() {
       O.updateInlandOpticsUniforms(u, { valid: false }); const disabled = read(0);
       result.cases.push({ ortho, flat, flatExpected, tilt, tiltExpected, noReflection, high, medium, low, dry, white, edge, displacedControl, displacedForeground, filteredHalo, rawHalo, foreground, sky, disabled });
     }
+    // Walk the mirror point across many ray-step boundaries. A level
+    // sheet reflecting a continuous wall must not alternate with the sky.
+    const grazing = makeCamera(false);
+    grazing.position.set(0,1,12); grazing.lookAt(0,0,0); grazing.updateMatrixWorld();
+    capture(grazing,true);
+    result.wall = {};
+    for (const quality of ['medium','high']) {
+      setup(grazing,quality);
+      const confidence = [];
+      for (let i=0; i<=80; i++) {
+        u.testPoint.value.set(0,0,1+i*.05).applyMatrix4(grazing.matrixWorldInverse);
+        confidence.push(read(1)[3]);
+      }
+      result.wall[quality] = { min: Math.min(...confidence), max: Math.max(...confidence) };
+    }
+    u.testPoint.value.set(0,0,-5);
     // Compile the exact helper inside Three's production-style physical chunks too.
     const c = makeCamera(false); capture(c); setup(c, 'high');
     const hdr = new THREE.DataTexture(new Float32Array([2, 3, 4, 1]), 1, 1, THREE.RGBAFormat, THREE.FloatType); hdr.needsUpdate = true;
@@ -284,6 +300,9 @@ test('isolated WebGL2 refraction, foreground/dry rejection, SSR fallback and phy
       const r = await page.evaluate(() => window.fixtureResult);
       t.diagnostic(JSON.stringify(r)); assert.deepEqual(pageErrors, []); assert.deepEqual(r.errors, []); assert.equal(r.glError, 0); assert.equal(r.physicalCompiled, true);
       [ .5, .75, 1, 1 ].forEach((v, i) => close(r.hdr[i], v, 1 / 255));
+      for (const [quality,wall] of Object.entries(r.wall)) {
+        assert.ok(wall.min > .9 && wall.max-wall.min < .06, quality + ': grazing reflection banding');
+      }
       for (const c of r.cases) {
         assert.equal(c.flat[3], 1); assert.equal(c.tilt[3], 1);
         c.flatExpected.forEach((v, i) => close(c.flat[i], v, 4 / 255));

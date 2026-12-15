@@ -136,7 +136,7 @@ export function fishingSites(I, cam, quality, level, seed, hash) {
   return wanted;
 }
 
-function waterColumn(T, x, z) {
+export function waterColumn(T, x, z) {
   const fluid = T.rivers?.fluid;
   // The active river simulation can diverge from the generated surface.
   // null is deliberately dry; only undefined lies outside its current patch.
@@ -145,6 +145,15 @@ function waterColumn(T, x, z) {
   const I = T.ground.island, h = bed(I, x, z), w = I.waterAt(x, z, h);
   if (w) return { ...w, depth: w.level - h };
   return null;
+}
+
+// A few predators share a productive reach with juveniles. Reuse the
+// validated water site, without changing the seeded species of other groups.
+export function forageSite(site,hash){
+  const {key,a,sp}=site;
+  if(!['largemouth','pike','smallmouth'].includes(sp.fish) || hash(key,73)>.77)return;
+  const food=a.river?brook:hash(key,74)<.5?bluegill:perch;
+  return {...site,key:key+':forage',sp:food};
 }
 
 // Tide-independent, loosely staggered schools. The same stroke travels

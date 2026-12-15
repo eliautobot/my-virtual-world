@@ -12,6 +12,7 @@ import { CLIP, CLIP_DUR } from './anim.js';
 import { evalDecoded, F_HIDDEN } from '/shared/proto.js';
 import { BOATS, boatPoint } from '/shared/boat-model.js';
 import { CrewFishing, holdStyle } from './crew-fishing.js';
+import { planClimb, climbFrame, ramp } from '../player/rail-climb.js';
 
 // (server/play/fishing-crew.js PHASES: what its body does, by index)
 const PHASES = ['aboard', 'ready', 'cast', 'wait', 'reel', 'fight', 'net', 'show', 'rest'];
@@ -21,21 +22,39 @@ export class BoatCrew {
   constructor(app) {
     this.app = app;
     this.rows = new Map();   // body index → { boat, spot, phase, seq, at (performance.now() its phase began here), x (detail) }
+    this.swimmers = new Map();
     this.fishing = new CrewFishing(app);   // (their lines, lures, fish and catches: render/crew-fishing.js)
     this.stats = { rows: 0, drawn: 0 };
   }
   /** The harbour's frame (server/world/boats.js tick): the crew aboard the boats this page draws. */
   onHarbour(m) {
-    const now = performance.now(), seen = new Set();
+    const now = performance.now(), seen = new Set(), swimmers = new Map();
     for (const row of m.crew || []) {
+      if (row[6]) {
+        if (row[0]) {
+          const q = row[6], d = this.app.diveHunt?.buddies.get(row[1]);
+          const at = d?.body ? {x:d.body.x,y:d.body.y-.98,z:d.body.z,yaw:d.yaw} : q;
+          swimmers.set(row[1], {boat:row[0],...q,...at});
+        }
+        continue;
+      }
       const [boat, i, spot, ph, seq, x] = row;
       if (!Number.isInteger(i)) continue;
       seen.add(i);
       const r = this.rows.get(i);
-      if (!r || r.seq !== seq || r.boat !== boat) this.rows.set(i, { boat, spot, phase: PHASES[ph] || 'aboard', seq, at: now, x: x || 0 });
+      if (!r || r.seq !== seq || r.boat !== boat) {
+        const prior = this.swimmers.get(i);
+        const from = prior?.boat === boat && prior.depth < 2.5 ? prior : null;
+        // A crew phase can change while the diver is still hauling over
+        // the rail. Preserve the original climb clock through that update.
+        const keep = r?.boat === boat && r.from;
+        this.rows.set(i, { boat, spot, phase: PHASES[ph] || 'aboard', seq, at: now, x: x || 0,
+          from: keep || from, start: keep ? r.start : now, plan: keep ? r.plan : null });
+      }
       else { r.spot = spot; r.x = x || 0; }
     }
     for (const i of [...this.rows.keys()]) if (!seen.has(i)) this.rows.delete(i);
+    this.swimmers = swimmers;
     this.stats.rows = this.rows.size;
   }
   /** Its clip and phase now: the cast and the net played once through from when they began, the rest looping. */
@@ -68,7 +87,14 @@ export class BoatCrew {
       if (!(p.flags[_e.k] & F_HIDDEN)) continue;   // (walking down or up the dock: the simulation draws it)
       const pose = Bt.poseOf(r.boat), sp = pose && BOATS[pose.type]?.deck.spots[r.spot];
       if (!sp) continue;
-      const q = boatPoint(pose, sp.x, sp.y, sp.z), yaw = pose.heading + sp.yaw;
+      let q = boatPoint(pose, sp.x, sp.y, sp.z);
+      let yaw = pose.heading + sp.yaw;
+      if (r.from) {
+        const elapsed = performance.now() - r.start;
+        r.plan ??= planClimb(r.from,pose,{...q,yaw},A.chars.bodyScale(i));
+        if (elapsed >= r.plan.time || Math.hypot(q.x-r.from.x,q.z-r.from.z) > 9) r.from = null;
+        else { q = climbFrame(r.plan,pose,{...q,yaw},elapsed); yaw = q.yaw; }
+      }
       // its name tag and voice where it stands (render/labels.js reads rx/ry/rz), and off the boat it snaps to its plan
       A.rx[i] = q.x; A.ry[i] = q.y; A.rz[i] = q.z; A.yaw[i] = yaw; A.ctx[i] = -1; A.last[i] = F.frame; A.carF[i] = F.frame;
       const cp = F.cp, dx = q.x - cp.x, dy = q.y + 0.9 - cp.y, dz = q.z - cp.z, d2 = dx * dx + dy * dy + dz * dz;
@@ -79,7 +105,8 @@ export class BoatCrew {
       if (!inF) continue;
       const [clip, ph] = this.clipOf(r, i, F.now);
       // (a fishing clip carries its rod: render/char-props.js GEAR_CLIP)
-      A.chars.push(lod, q.x, q.y, q.z, yaw, clip, ph, clip, ph, 0, i, 0, i === S.sel ? 2 : i === S.hover ? 1 : 0);
+      A.chars.push(lod, q.x, q.y, q.z, yaw, q.climb ? CLIP.jump : clip, q.climb ? q.u : ph,
+        clip, ph, q.climb ? ramp(q.u,.94,1) : 0, i, 0, i === S.sel ? 2 : i === S.hover ? 1 : 0, 0, false, 0, q.climb, q.climb ? r.from.kit : undefined);
       // (its line, lure and fish, as a player's own are drawn: near enough to see them)
       if (lod <= 1 && r.x) this.fishing.frame(i, r, q, yaw, clip, ph);
       n++;

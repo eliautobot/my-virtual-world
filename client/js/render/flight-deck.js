@@ -63,7 +63,13 @@ export function flightDeck(type, material) {
   screen.position.set(0, D.y, D.z - 0.002);
   screen.rotation.y = Math.PI;
   screen.name = 'flight-panel';
-  inside.add(screen);
+  const inner = frame();
+  shell(inner, type, true);
+  // Forward rim of the instrument hood, measured from the pilot in
+  // metres. The helicopter's curved nose sits well ahead of its panel.
+  const cowl = { prop: 0.79, jet: 0.62, heli: 1.21 };
+  const glass = material.pilotGlass(inner.build().geo, cowl[type]);
+  inside.add(screen, glass);
   const view = { local: pilotEye(type), eye: new T.Vector3(), quaternion: new T.Quaternion() };
   return {
     inside,
@@ -77,6 +83,8 @@ export function flightDeck(type, material) {
       tex.dispose();
       screen.material.dispose();
       screen.geometry.dispose();
+      glass.geometry.dispose();
+      glass.material.dispose();
       inside.geometry.dispose();
       inside.material.dispose();
     },

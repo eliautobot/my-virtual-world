@@ -69,7 +69,16 @@ docker compose up -d
 
 The world, the accounts, the licence and the key stay in their Docker volumes: updating replaces only the program.
 
-To stay on one version, pin it in `.env` (for example `MVW_IMAGE=ghcr.io/eliautobot/my-virtual-world:4.3.0`).
+To stay on one version, pin it in `.env` (for example `MVW_IMAGE=ghcr.io/eliautobot/my-virtual-world:4.4.0`).
+
+#### From 4.3.0 to 4.4.0
+
+Back up the whole data directory and keep your existing installation key. First startup upgrades the
+database from schema 66 to 69, adding personal garages, agent car titles and parts. Do not run an
+older server on the upgraded database. To roll back, use the previous version with its matching
+pre-upgrade backup, accounting for any changes since that backup. Reload open browser tabs after
+the update. Add a Dealership and a Body Shop in World Modules to enable in-person purchases; see
+the [garage guide](features/garage.md).
 
 #### From 3.x or 2.x to 4.x
 

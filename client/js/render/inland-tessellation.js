@@ -10,7 +10,9 @@ export function* refineInlandGeometrySteps(source,matrix,rect,spacing,ground,{ma
  const value=(name,i,c)=>{const a=source.attributes[name];return i<count?a.array[i*a.itemSize+c]:extra[name][(i-count)*a.itemSize+c];};
  const overlaps=(a,b,c=b)=>{a*=3;b*=3;c*=3;return Math.max(world[a],world[b],world[c])>=rect.x&&Math.min(world[a],world[b],world[c])<=rect.x+rect.size&&Math.max(world[a+2],world[b+2],world[c+2])>=rect.z&&Math.min(world[a+2],world[b+2],world[c+2])<=rect.z+rect.size;};
  for(let j=0;j<index.length;j+=3){const a=index[j],b=index[j+1],c=index[j+2];if(overlaps(a,b,c))local.push(a,b,c);else{far[farCount++]=a;far[farCount++]=b;far[farCount++]=c;}if(j%768===0&&performance.now()>deadline){yield null;deadline=performance.now()+budgetMs;}}
- const key=(a,b)=>a<b?a+':'+b:b+':'+a;
+ // Unique numeric key: indices are below count + maxVertices.
+ const stride=count+maxVertices;
+ const key=(a,b)=>a<b?a*stride+b:b*stride+a;
  const target=(a,b)=>typeof spacing==='number'?spacing:spacing(world[a*3],world[a*3+2],world[b*3],world[b*3+2]);
  const length=(a,b)=>Math.hypot(world[a*3]-world[b*3],world[a*3+2]-world[b*3+2]);
  const midpoint=(a,b)=>{const i=count+added++;for(const[name,attr]of attributes)for(let c=0;c<attr.itemSize;c++)extra[name].push((value(name,a,c)+value(name,b,c))*.5);for(let c=0;c<3;c++)world[i*3+c]=(world[a*3+c]+world[b*3+c])*.5;if(extra.aBed&&ground)extra.aBed[i-count]=ground.height(Math.fround(world[i*3]),Math.fround(world[i*3+2]),Math.fround(world[i*3+1]))-Math.fround(world[i*3+1]);return i;};

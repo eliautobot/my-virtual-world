@@ -328,7 +328,8 @@ export class Router {
     const walk = pts => { for (const q of pts) P.move(q.x, q.y ?? nav.groundY(q.x, q.z), q.z, o.speed, o.anim, o.use, { ctx: CTX_OUT, prop: o.prop }); };
     // The ride first (2026-12-13, the product owner: "taxis never actually park, and then when someone needs to leave a
     // new taxi appears in the pickup spot"): a taxi or a car of one's own decides where it stops at a world module.
-    const service = cars ? (o.taxi ?? rideChoice(o.i, B0, P.t)) : null;
+    const owned = cars && !o.taxi && this.ownedCar?.(o.i);
+    const service = cars && !owned ? (o.taxi ?? rideChoice(o.i, B0, P.t)) : null;
     // A world module's car park at either end (shared/module-arrival.js, ./lots.js): its spaces and its gate are booked
     // before anyone moves — a bay for a car of one's own, a pick-up/drop-off stand for a taxi or (no bay free) for the
     // valet — and any wait for them is spent on foot, here, never in a queue on the road. Nothing free for a long while:
@@ -367,7 +368,7 @@ export class Router {
       // The activity picked its destination before boarding. A hired ride
       // follows that same legal road route, with a passenger, not a driver.
       if (service) R.vmax = R.vmax.map(v => Math.min(v, service.speed));
-      const T = driveTimetable(R, P.t, { plans: R.plans, carLen: residentLength(o.i, service) });
+      const T = driveTimetable(R, P.t, { plans: R.plans, carLen: owned?.L ?? residentLength(o.i, service) });
       const D = service ? timedDrive({ pts: R.pts, ks: T.ks, ts: T.ts, taxi: service.n }) : { pts: R.pts, S: R.S, ks: T.ks, ts: T.ts };
       appendDrive(P, D, y);
       const cE = pathAt(R, R.len), dE = door(cE);
@@ -375,8 +376,8 @@ export class Router {
       const tOut = P.t;
       P.move(dE.x, y(dE.x, dE.z), dE.z, o.speed, o.anim, o.use, { ctx: CTX_OUT, prop: o.prop });
       // (a car left in a bay stays a while; at a stand — a taxi, the valet's — it goes as soon as its passenger is out)
-      const rec = { i: o.i, ...(service && { taxi: service.n }), t0: Math.min(tShow, tIn - WAITING), tIn, tOut, t1: tOut + (bayB >= 0 && !bookB.stand ? LOT_LINGER : LINGER), pts: R.pts, ks: T.ks, ts: T.ts };
-      this.onDrive(rec, { route: R, entry, exit, y, speed: o.speed, lotIn: bookB ? { A: B0.lot, u: bookB } : null, lotOut: bookA ? { A: A0.lot, u: bookA } : null });
+      const rec = { i: o.i, ...(owned && {model:owned.model,...(owned.build && {build:owned.build})}), ...(service && { taxi: service.n }), t0: Math.min(tShow, tIn - WAITING), tIn, tOut, t1: tOut + (bayB >= 0 && !bookB.stand ? LOT_LINGER : LINGER), pts: R.pts, ks: T.ks, ts: T.ts };
+      this.onDrive(rec, { ownedLength:owned?.L, route: R, entry, exit, y, speed: o.speed, lotIn: bookB ? { A: B0.lot, u: bookB } : null, lotOut: bookA ? { A: A0.lot, u: bookA } : null });
       nav.lots.attach(bookA, rec); nav.lots.attach(bookB, rec);
       if (bayB >= 0) walk(atDoor(B0, bayWalk(B0.lot, bayB), true).slice(1));   // (from its space, along the aisle and up the walk to the door)
       else if (B0.walk) walk(nav.accessPts(B0, true).slice(1));

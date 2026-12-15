@@ -1,6 +1,7 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
 // Shared by the editor and the instanced world. All guides are in millimetres
 // on the one-metre bind pose; one indexed opaque mesh, no cards or alpha hair.
+import { portraitGroom, portraitRoot } from './portrait-groom.js';
 import { male, female } from './groom-profiles.js';
 
 const { sin, cos, PI, abs, max, min, pow } = Math;
@@ -160,7 +161,7 @@ function roots(b, profile, cut) {
       const jitter = 1.45 * sin(5 * a + seed) + .75 * sin(15 * a) + .8 * sin(28 * a);
       const radius = mix(.4, volume + 1.05, smooth(-.02, .26, t)) + roll * (1 - top) *
         (ridge * min(1.55, volume * .12) + wave * min(3, volume * .25));
-      const [x, y, z] = scalp(profile, a, t, radius);
+      const [x, y, z] = cut.female ? portraitRoot(scalp, profile, cut.id, a, t, radius) : scalp(profile, a, t, radius);
       const line = (1 - smooth(.01, .36, t)) * (jitter * .61 + front * (1.6 - 1.25 * cos(8 * a)));
       const tint = mix(.45, .74, smooth(0, .5, t)) + (.091 * ridge + .045 * wave) * (1 - top);
       const pigment = cut.family === 'fade' ? .75 + .14 * noise(i * 33 + j) : curl ? tint * .74 : tint;
@@ -193,7 +194,7 @@ const mens = [
   ['crop',3,6,-.12,11], ['twist',5,8,.1,15], ['knot',4,7,.3,19],
   ['part',9,12,-.24,18], ['rows',2,3,.04,6], ['hawk',1,5,.22,17],
   ['curls',5,10,.18,14], ['sweep',5,12,-.54,14], ['fade',1,2,.18,0],
-  ['shag',6,10,-.28,18], ['brush',3,8,-.17,6], ['sweep',4,7,.46,3],
+  ['shag',6,10,-.28,18], ['brush',3,8,-.17,6], ['brush',5,14,.35,10],
   ['curls',3,5,.2,8], ['brush',3,14,-.12,19], ['crop',5,6,.52,6],
   ['brush',2,6,.27,4], ['part',9,11,-.15,16], ['sweep',6,10,.64,13],
   null, ['curls',9,11,.04,13], ['sweep',6,12,-.68,22], ['sweep',4,10,-.26,6],
@@ -201,17 +202,17 @@ const mens = [
   ['curls',4,8,.62,17], ['sweep',4,10,.24,6], ['part',6,10,.12,12], ['curls',2,6,-.1,8],
 ];
 const womens = [
-  ['pony',5,8,.21,108], ['bob',7,10,-.21,850], ['knot',6,9,.22,22],
+  ['pony',5,8,.21,108], ['bob',7,10,-.41,850], ['knot',6,9,.22,22],
   ['shag',6,10,.56,14], ['curls',14,15,-.17,14], ['twins',5,7,.03,21],
   ['waves',8,10,.14,778], ['crown',6,9,-.2,10], ['sweep',7,10,.72,10],
   ['braid',6,8,.48,146], ['blunt',7,8,.1,819], ['half',7,9,-.18,791],
-  ['roll',7,9,.24,19], ['bob',8,9,.22,833], ['halo',21,22,.16,15],
+  ['roll',7,9,.24,19], ['bob',8,9,.22,833], ['waves',18,20,.16,836],
   ['bob',8,10,-.54,823], ['waves',9,12,-.3,770], ['bob',9,13,.58,855],
   ['plaits',5,8,.1,142], ['braid',5,8,-.42,161], ['waves',9,10,.52,848],
-  ['chignon',5,8,.18,22], ['shag',5,8,-.58,12], ['pony',5,8,-.22,136],
+  ['knot',5,8,.18,31], ['shag',5,8,-.58,12], ['pony',5,8,-.22,136],
   null, ['puff',5,7,.1,28], ['bob',7,10,.35,844], ['chignon',7,11,-.48,24],
   ['pony',7,10,.36,121], ['halo',10,13,-.07,12], ['shag',3,7,.64,10],
-  ['waves',9,11,.17,763], ['bob',8,11,-.35,842], ['pony',6,9,-.12,87], ['halo',7,9,.12,9],
+  ['waves',9,11,-.11,786], ['bob',8,11,-.35,842], ['pony',6,9,-.12,87], ['halo',7,9,.12,9],
 ];
 
 // Layer the temples and nape in the direction of growth. A few locks
@@ -411,14 +412,14 @@ function rows(b, c) {
 // and break up at the ends. The back runs outside the collar, not through it.
 function curtain(b, c) {
   const { flow, length: hem, family, id, seed } = c, part = flow * 45;
-  const wave = family === 'waves' || family === 'half', blunt = family === 'blunt' || id === 1;
+  const wave = family === 'waves' || family === 'half', blunt = family === 'blunt';
   const n = [3, 5, 7, 11][b.q];
   for (const s of [-1, 1]) for (let i = 0; i < n; i++) {
     const t = (i + .17) / (n - .63), a = .90 + t * 2.25, f = noise(seed + i * 4 + s);
     const x = sin(a), z = cos(a), side = smooth(-.14, .94, z), back = smooth(.15, -.7, z);
     const long = hem < 821, swap = wave ? 9 : 3.5;
     const bottom = hem + f * (blunt ? 3.2 : 12) + side * (id === 26 ? -22 : 10) + (z < 0 ? 1 : 0) * back * (id === 26 ? 18 : 0);
-    const width = 60 + 4 * c.bulk / 10 + (id === 17 ? 5 : 0);
+    const width = 60 + 4 * c.bulk / 10 + (id === 17 ? 5 : id === 14 ? 11 : 0);
     const startZ = 33 - 82 * t, top = 994 + c.uplift - t * t * 34;
     const P = [[part * (1 - t) - s * 2, 993 - 7 * t, startZ * .6],
       [part * .8 * (1 - t) + s * (15 + 7 * x), top + 21 * t * t - abs(part) * .15, startZ + z * 5],
@@ -474,7 +475,7 @@ function curtain(b, c) {
         [x + f * 2, 951 - 4 * u * u + f * 1.7, 73 - u * u * 17]], 6 + 34 / count, 4.5, front,
       { root: .34, tip: .55, fall: .83, value: .96 });
     }
-  } else fringe(b, c, id === 17 || id === 32 ? 18 : 6);
+  } else fringe(b, c, id === 1 ? 19 : id === 17 || id === 32 ? 18 : 6);
 }
 
 function fringe(b, c, drop) {
@@ -509,7 +510,8 @@ function gathered(b, c, anchor) {
       const u = j / 6, lift = (.95 * (1 - t) + .12) * sin(u * 2.62);
       const angle = s * mix(a, PI - .12 * t, u * u);
       const v = .018 + max(.04, lift) + u * .02;
-      const p = scalp(profile, angle, min(1, v), 2 + c.bulk * sin(u * PI) + 3.6 * lift);
+      const depth = 2 + c.bulk * sin(u * PI) + 3.6 * lift;
+      const p = c.female ? portraitRoot(scalp, profile, c.id, angle, min(1, v), depth) : scalp(profile, angle, min(1, v), depth);
       if (j === 0) p[1] -= 1 + 1.8 * f;
       if (j > 3) {
         const w = smooth(.5, 1, u);
@@ -609,6 +611,11 @@ function tied(b, c) {
   }
   if (female && f !== 'half') {
     if ([0, 2, 9, 19, 27, 28, 33].includes(id)) fringe(b, c, id === 27 ? 16 : 5);
+    if (id === 21) {
+      for (const s of [-1, 1]) b.lock([[s * 20, 956, 54], [s * 34, 947, 63], [s * 49, 925, 54],
+        [s * 55, 909, 45], [s * 44, 886, 58], [s * 53, 873, 51]], 2.8, 2.1, [s, 0, .6], { detail: 1, fine: true });
+      return;
+    }
     for (const s of [-1, 1]) b.lock([[s * 43, 958, 44], [s * 52, 938, 37], [s * 53, 914, 31],
       [s * 50, 901, 38], [s * 52, 890 + 6 * s, 40]], 3.9, 2.45, [s, 0, .4], { detail: 2, fine: true });
   }
@@ -617,6 +624,10 @@ function tied(b, c) {
 export function hairShape(isFemale, id, quality = 3) {
   const spec = (isFemale ? womens : mens)[id];
   if (!spec || !Number.isInteger(id) || !Number.isInteger(quality) || quality < 0 || quality > 3) return null;
+  if (quality === 3) {
+    const portrait = portraitGroom(isFemale, id, isFemale ? female : male, scalp);
+    if (portrait) return portrait;
+  }
   const [family, bulk, uplift, flow, length] = spec;
   const c = { family, bulk, uplift, flow, length, id, seed: id * 1.913, female: isFemale, profile: isFemale ? female : male,
     curl: ['halo', 'curls', 'twist', 'high'].includes(family) };

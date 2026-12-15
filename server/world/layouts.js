@@ -2,6 +2,8 @@
 // Interior layout generators. All coordinates are building-local (origin = footprint centre, +z = front/entrance).
 // Placement uses exact rectangle tests (items, reserved clearances, walls) so furniture can sit flush to walls.
 import { CATALOG } from '../../shared/catalog.js';
+import { stations } from '../../shared/parts.js';
+import { ROTUNDA,COUNTER,exhibits } from '../../shared/showroom.js';
 import { DEB_HALL, DEB_BAY, DEB_BAYS, DEB_FOYER } from '../../shared/debate-layout.js';
 import { aboDefault } from '../../shared/abo-replace.js';
 import { CAFE_STYLES } from '../../shared/floor-themes.js';
@@ -2681,7 +2683,27 @@ export function buildLevel(b, f, rng, o = {}) {
       break;
     case 'cafe': cafeThemeFloor(L, { name: ground ? b.name : b.name + ' Upstairs', ground }); break;
     case 'restaurant': restaurantFloor(L, { name: ground ? b.name : b.name + ' Dining Room', ground }); break;
-    case 'shop': shopFloor(L, { name: b.name, clothes: b.clothes, tackle: b.tackle, ground }); break;
+    case 'shop':
+      if(ground && b.partsHall){
+        L.name='SHIFT Parts Gallery';L.venue='shop';placeCore(L);reserveEntrance(L);
+        for(const a of stations) L.addFixed(a.id==='counter'?'parts_counter':a.id==='boost'?'parts_boost':a.yaw?'parts_rack':'parts_bench',a.x,a.z,a.yaw||0);
+        L.addFixed('parts_wall',0,-10.23);
+      }else if(ground && b.salon){
+        L.name='Motor Gallery';L.venue='shop';placeCore(L);reserveEntrance(L);
+        L.addFixed('motor_desk',COUNTER.x,COUNTER.z);
+        L.addFixed('motor_stage',ROTUNDA.x,ROTUNDA.z);
+        for(const d of exhibits) L.addFixed(d.model==='cybertruck'?'motor_truck':'motor_exhibit',d.x,d.z,d.yaw);
+        for(const side of [-1,1]){
+          L.add('plant_tall',side*14.5,9.4,0);
+          L.add('sofa',side*5,9.35,Math.PI);
+          L.add('coffee_table',side*5,7.92,0);
+        }
+      }else if(b.motor){
+        if(ground)officeLobby(L,{name:b.name});else loungeFloor(L,{name:b.name});
+        L.name=ground?(b.motor==='dealership'?'Sales floor':'Service reception'):'Drivers’ lounge';
+        L.venue='shop';
+      }else shopFloor(L, { name: b.name, clothes: b.clothes, tackle: b.tackle, ground });
+      break;
     case 'gym': gymFloor(L, { name: b.name, ground }); break;
     case 'terminal': terminalFloor(L, { name: b.name, ground }); break;
     default: vacantFloor(L);

@@ -2,6 +2,8 @@
 // One local instrument atlas. No canvas, texture or extra draw per traffic car.
 // The car's physical bezels determine the size and position of each region.
 import * as T from 'three';
+import { cruiseRev } from '../player/powertrain.js';
+import { Z32_DIAL_ARC, z32Mph, z32SpeedAngle } from './z32-cockpit.js';
 const width = 768,
   height = 512;
 let meter;
@@ -27,12 +29,13 @@ function arrange(m, cabin) {
   // Allocate by physical height so circular dials stay circular even on a
   // vertical centre stack. Looking forward, +X is the driver's left.
   const density = Math.min(width / Math.max(...cabin.panels.map((p) => p.w)), height / cabin.panels.reduce((s, p) => s + p.h, 0));
-  m.regions = cabin.panels.map(({ x, y, z, w, h, type }, i) => {
+  m.regions = cabin.panels.map(({ x, y, z, w, h, type, rake = 0 }, i) => {
     const right = x - w / 2,
       left = x + w / 2,
       bottom = y - h / 2,
-      up = y + h / 2;
-    positions.push(left, bottom, z, right, bottom, z, right, up, z, left, up, z);
+      up = y + h / 2,
+      dz = (rake * h) / 2;
+    positions.push(left, bottom, z - dz, right, bottom, z - dz, right, up, z + dz, left, up, z + dz);
     const W = Math.floor(w * density),
       H = Math.floor(h * density);
     const u = (W - 1) / width,
@@ -65,12 +68,21 @@ export function updateCockpitDisplay(scene, pose, car, now, cabin, grid, engine)
   mesh.matrix.copy(pose);
   mesh.matrixWorldNeedsUpdate = true;
   if (meter.cabin !== cabin) arrange(meter, cabin);
-  if (now - meter.at < 125) return;
+  // On the Z32 the first six indices are the fallback cluster. The
+  // loaded cockpit has real gauge rims, digits and moving pointers.
+  // Keep only the radio's live trip readout. Do not cover the 3D dials.
+  mesh.geometry.setDrawRange(cabin.physical && !cabin.gt ? 6 : 0, Infinity);
+  // Match the 3D pointer on acceleration and braking. Each numeral comes
+  // directly from v, never from the already-rounded value in the other unit.
+  const z32 = cabin.kind === 'z32';
+  const mph = z32 || cabin.gt ? Math.round(z32Mph(car.v)) : null;
+  if (!z32 && !cabin.gt && now - meter.at < 125) return;
   meter.at = now;
   const speed = Math.round(Math.abs(car.v) * 3.6);
   const direction = ((Math.round((car.yaw * 180) / Math.PI) % 360) + 360) % 360;
   const compass = ['E', 'NE', 'N', 'NW', 'W', 'SW', 'S', 'SE'][Math.round(direction / 45) % 8];
-  const gear = car.v < -0.25 ? 'R' : 'D';
+  const motor = engine?.mine;
+  const gear = car.v < -0.25 ? 'R' : !motor || motor.electric || speed < 2 ? 'D' : String(motor.gear);
   const mapped = grid && car.x >= grid.minX && car.x <= grid.maxX && car.z >= grid.minZ && car.z <= grid.maxZ;
   const offroad = cabin.kind === 'ridgeback' || cabin.kind === 'monarch';
   const q = offroad && car.rotation;
@@ -80,13 +92,14 @@ export function updateCockpitDisplay(scene, pose, car, now, cabin, grid, engine)
   // Only this analogue tach needs engine state, sampled with the dials,
   // not per frame. A muted client can still follow the road-speed ratios.
   let revs = 0;
-  if (cabin.kind === 'z32') {
-    const motor = engine?.mine;
-    const v = Math.abs(car.v);
-    const ratio = v < 6.5 ? 6.5 : v < 12 ? 12 : v < 18 ? 18 : v < 25 ? 25 : 33;
-    revs = Math.round(70 * Math.min(1.05, motor?.rpm ?? Math.max(.13, .95 * v / ratio)));
+  if (cabin.kind === 'z32' && !cabin.physical) {
+    revs = Math.round(70 * Math.min(1.05, motor?.rpm ?? cruiseRev('z32',car.v)));
   }
-  const key = [speed, direction, gear, pitch, bank, revs, mapped ? Math.round(car.x) : null, mapped ? Math.round(car.z) : null].join(':');
+  // The physical Z only uses the trip strip. Do not re-upload its atlas
+  // for position changes, or for turns within one compass heading.
+  const key = cabin.gt || (z32 && cabin.physical)
+    ? [mph, speed, compass].join(':')
+    : [mph, speed, direction, gear, pitch, bank, revs, mapped ? Math.round(car.x) : null, mapped ? Math.round(car.z) : null].join(':');
   if (key === meter.last) return;
   meter.last = key;
   const { kind, name } = cabin;
@@ -182,6 +195,7 @@ export function updateCockpitDisplay(scene, pose, car, now, cabin, grid, engine)
     g.restore();
   }
   for (const { type, W, H, top } of meter.regions) {
+    if (cabin.physical && type === 'cluster') continue;
     g.save();
     g.translate(0, top);
     g.beginPath();
@@ -192,7 +206,17 @@ export function updateCockpitDisplay(scene, pose, car, now, cabin, grid, engine)
     bg.addColorStop(0.5, '#0d131c');
     bg.addColorStop(1, cab ? '#42312e' : '#1e3546');
     rect(0, 0, W, H, bg);
-    if (type === 'cluster') {
+    if (type === 'gt') {
+      rect(0, 0, W, H, '#0c1218');
+      if (kind === 'f8') {
+        label(speed, W*.5,H*.38,H*.55,white,700);
+        label('km/h',W*.50,H*.793,H*.21,muted);
+      } else {
+        const us=cabin.gt.speed.unit==='mph';
+        label(us?mph:speed,W*.29,H*.50,H*.72,white,700);
+        label(us?'mph':'km/h',W*.737,H*.51,H*.38,muted);
+      }
+    } else if (type === 'cluster') {
       rect(0, 0, W, H, '#091019');
       if (kind === 'z32') {
         // US Z32 binnacle: 160 mph with inner km/h markings, 9k tach,
@@ -215,7 +239,7 @@ export function updateCockpitDisplay(scene, pose, car, now, cabin, grid, engine)
           disc(0, 0, r * 0.984, '#1a191a');
           const n = left ? 80 : 45;
           for (let i = 0; i <= n; i++) {
-            const a = (i / n - 0.5) * 4.86,
+            const a = (i / n - 0.5) * Z32_DIAL_ARC,
               major = i % (left ? 10 : 5) === 0;
             const hot = !left && i >= 35;
             g.save();
@@ -225,11 +249,11 @@ export function updateCockpitDisplay(scene, pose, car, now, cabin, grid, engine)
             g.restore();
             if (major) label(left ? i * 2 : i / 5, 0.695 * r * Math.sin(a), -0.695 * r * Math.cos(a), r * 0.154, white);
             if (left && i % 10 === 0 && i > 0)
-              label(Math.round(i * 3.2), 0.494 * r * Math.sin(a), -0.494 * r * Math.cos(a), r * 0.094, '#cdb597');
+              label(Math.round(i * 2 * 1.609344), 0.494 * r * Math.sin(a), -0.494 * r * Math.cos(a), r * 0.094, '#cdb597');
           }
           label(left ? 'MPH' : 'x1000r/min', 0, -0.316 * r, r * 0.115, white);
           label(left ? 'km/h' : '', 0, -0.174 * r, r * 0.088, '#d4bfa5');
-          const a = (Math.min(1, left ? speed / 257.495 : revs / 90) - 0.5) * 4.86;
+          const a = left ? z32SpeedAngle(car.v) - Z32_DIAL_ARC / 2 : (Math.min(1, revs / 90) - 0.5) * Z32_DIAL_ARC;
           g.save();
           g.rotate(a);
           rect(-0.014 * r, -0.878 * r, 0.028 * r, 1.05 * r, red);
@@ -239,7 +263,7 @@ export function updateCockpitDisplay(scene, pose, car, now, cabin, grid, engine)
           disc(0, 0, 0.059 * r, '#252222');
           if (left) {
             rect(-0.425 * r, 0.162 * r, 0.85 * r, 0.249 * r, '#090909');
-            label(String(speed).padStart(3, '0'), 0, 0.292 * r, 0.226 * r, '#f3eadf');
+            label(mph + ' mph', 0, 0.292 * r, 0.19 * r, '#f3eadf');
           } else {
             label('0    60    120', 0, 0.47 * r, 0.098 * r, white);
             for (let i = -4; i <= 4; i++) rect(i * 0.077 * r, (0.27 + 0.005 * i * i) * r, 0.013 * r, 0.041 * r, white);
@@ -461,8 +485,10 @@ export function updateCockpitDisplay(scene, pose, car, now, cabin, grid, engine)
     } else if (type === 'z32') {
       // The original radio slot doubles as the live amber trip display.
       rect(0, 0, W, H, '#1d160d');
-      label(speed + ' km/h', W*.316, H*.52, H*.397, '#ffc072', 700);
-      label(compass, W*.804, H*.52, H*.41, '#ffc072', 600);
+      label(mph + ' mph', W * .21, H * .52, H * .48, '#ffcd83', 700);
+      rect(W * .409, H * .22, 1, H * .56, '#956938');
+      label(speed + ' km/h', W * .622, H * .52, H * .46, '#ffcd83', 700);
+      label(compass, W * .912, H * .52, H * .39, '#dfa663', 600);
     } else if (type === 'apex') {
       rect(0, 0, W, H, '#181922');
       label('APEX', W * .184, H * .182, H * .15, white, 800);

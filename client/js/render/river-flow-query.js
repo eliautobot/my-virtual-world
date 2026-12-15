@@ -2,14 +2,27 @@
 // Spatial lookup of the exact ribbon's travel coordinates for buoyancy/current queries. Built once with the mesh.
 import { riverSpeed, riverDomain, riverVelocityFactor } from './water-flow.js';
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+// Reconstruct the sub-cell slip velocity at a rounded channel stone.
+// Mirror inlandAroundStone. This affects probes only: never inject a
+// second force or modify the solver's mass flux at a cell face.
+export function stoneVelocity(current,x,z,r){
+  if(!(r>.01))return current;
+  const d=Math.hypot(x,z);
+  if(d>=3.6*r)return current;
+  if(d<.001)return {x:0,z:0};
+  const t=clamp((d/r-1.2)/2.4,0,1),f=(1-t*t*(3-2*t))*Math.min(1,r*r/(d*d));
+  const dot=(x*current.x+z*current.z)/(d*d);
+  return {x:current.x+f*(.25*current.x-1.25*x*dot),z:current.z+f*(.25*current.z-1.25*z*dot)};
+}
 export class RiverFlowIndex {
-  constructor(){this.cells=new Map();}
+  constructor(){this.cells=new Map();this.estuaryCells=new Set();}
   add(a,b,rocks=[]){
     const pad=Math.max(a.w,b.w)/2+4.5,dx=b.x-a.x,dz=b.z-a.z,len=Math.hypot(dx,dz)||1;
     const corners=q=>{const nx=q.nx??-dz/len,nz=q.nz??dx/len,w=q.w/2+(q.step ? .36 : 4.5);return[[q.x-nx*w,q.z-nz*w],[q.x+nx*w,q.z+nz*w]];};
     const A=corners(a),B=corners(b),entry={a,b,rocks,quad:[A[0],A[1],B[1],B[0]]};
     for(let z=Math.floor((Math.min(a.z,b.z)-pad)/64);z<=Math.floor((Math.max(a.z,b.z)+pad)/64);z++)for(let x=Math.floor((Math.min(a.x,b.x)-pad)/64);x<=Math.floor((Math.max(a.x,b.x)+pad)/64);x++){
       const key=x+':'+z;let rows=this.cells.get(key);if(!rows)this.cells.set(key,rows=[]);rows.push(entry);
+      if(a.seaLevel!==undefined||b.seaLevel!==undefined)this.estuaryCells.add(key);
     }
   }
   // An observer on the bank may sit beyond the ribbon's wet lookup. Search
@@ -22,6 +35,14 @@ export class RiverFlowIndex {
       const t=clamp(((x-a.x)*dx+(z-a.z)*dz)/len2,0,1),px=a.x+dx*t,pz=a.z+dz*t,d=Math.hypot(x-px,z-pz),width=a.w+(b.w-a.w)*t;
       if(d>=dist||d>width/2+4.5+reach||reach===0&&!insideQuad(x,z,row.quad))continue;dist=d;best={row,t,px,pz,dx,dz,len:Math.sqrt(len2)};}
     }return best;
+  }
+  // The terrain query classifies a bed below sea level as ocean, even
+  // upstream where the river free surface is still higher. Only look up
+  // channel coordinates in the small set of actual estuary bins.
+  estuaryAt(x,z,time=0){
+    if(!this.estuaryCells.has(Math.floor(x/64)+':'+Math.floor(z/64)))return null;
+    const q=this.sample(x,z,time,true);
+    return q?.seaLevel!==undefined?q:null;
   }
   nearCentre(x,z,reach){const q=this.locate(x,z,reach);return q?{centreX:q.px,centreZ:q.pz}:null;}
   sample(x,z,time,reference=false){
@@ -39,8 +60,16 @@ export class RiverFlowIndex {
       const cs=(X*X-Z*Z)/Math.max(r2,.001),q=clamp((Math.sqrt(r2)-R*4)/(R*4),0,1),fade=1-q*q*(3-2*q);
       head=clamp(rock.speed*rock.speed/(2*9.81)*(1-(1+2*aa*cs+aa*aa)),-.16,.16)*fade;
     }
-    const result={x:domain[0],z:domain[1],cross,along,travel,direction:{x:dx/len,z:dz/len},slope:Math.max(0,(a.y-b.y)/len),centreX:px,centreZ:pz,level:a.y+(b.y-a.y)*t+.04,gain:1+rough*.8,rough,head,width,join,factor,current:{x:dx/len*speed*factor,z:dz/len*speed*factor}};
+    const result={riverId:a.riverId,x:domain[0],z:domain[1],cross,along,travel,direction:{x:dx/len,z:dz/len},slope:Math.max(0,(a.y-b.y)/len),centreX:px,centreZ:pz,level:a.y+(b.y-a.y)*t+.04,gain:1+rough*.8,rough,head,width,join,factor,current:{x:dx/len*speed*factor,z:dz/len*speed*factor}};
+    if(a.seaLevel!==undefined||b.seaLevel!==undefined){
+      result.seaLevel=a.seaLevel??b.seaLevel;
+      result.seaMix=(a.seaMix??0)*(1-t)+(b.seaMix??0)*t;
+    }
+    if(a.grade!==undefined&&b.grade!==undefined)result.grade=a.grade+(b.grade-a.grade)*t;
     if(!reference){const state=this.fluid?.sample(x,z,result.level);if(state){result.fluid=state;result.current.x+=(state.u-result.current.x)*state.weight;result.current.z+=(state.v-result.current.z)*state.weight;}}
+    if(!reference&&rock&&Number.isFinite(rock.x+rock.z)){
+      result.current=stoneVelocity(result.current,x-rock.x,z-rock.z,rock.r*.8);
+    }
     return result;
   }
 }

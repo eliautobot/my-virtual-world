@@ -884,13 +884,13 @@ function badging(mesh) {
       mesh.panel(point(x, y, -1), point(x, y, 1), point(u, v, 1), point(u, v, -1), slate);
     }
 }
-export function buildApex() {
+export function buildApex(noWing = false) {
   const mesh = createCarMesh(),
     lamps = { front: [], rear: [] };
   body(mesh);
   ends(mesh, lamps);
   optics(mesh, lamps);
-  wing(mesh);
+  if (!noWing) wing(mesh);
   badging(mesh);
   const cabin = apexCabin(mesh, sideZ(hinge));
   wheels(mesh);

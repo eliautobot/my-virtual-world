@@ -84,6 +84,9 @@ export const OLD_TO_TRIPO = {
   fish_hold_line: 'fish_hold_line', fish_hold_gill: 'fish_hold_gill', fish_hold_two: 'fish_hold_two',
   bartend: 'act_shake', dj: 'act_dj', piano: 'sit_work', bass: 'act_bass', sing: 'act_sing', bar_idle: 'act_bar_idle',
   pool: 'act_pool', hockey: 'act_hockey', foos: 'act_foos', whack: 'act_whack', punch: 'act_punch', claw: 'act_claw', pinball: 'act_pinball', drive: 'act_drive',
+  // Network clip names share baked fallback tracks. Live poses use no extra shader slots.
+  swim_float: 'swim_idle', swim_sprint: 'swim', swim_dive: 'swim_under', swim_rise: 'swim_under',
+  swim_kick: 'swim_under', swim_hover: 'swim_under', swim_glide: 'swim_under',
   car_ride: 'car_ride', car_drive: 'car_drive',   // (the pianist plays as a typist types: the keys at a desk's height)
 };
 /** Fill MVW's CLIP_DUR / CLIP_STRIDE tables from the Tripo timings (called by anim.js at import and after load). */

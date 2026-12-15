@@ -281,7 +281,10 @@ export class CityCamera {
     if (this.follow) (this._fPrev ??= { x: 0, y: 0, z: 0, yaw: 0 }) && Object.assign(this._fPrev, { x: this.goal.x, y: this.goal.y, z: this.goal.z, yaw: this.goalYaw });
     else this._fPrev = null;
     this.inspectK += ((this.inspectFloor ? 1 : 0) - this.inspectK) * kr;
-    this.dist += (this.goalDist - this.dist) * kr;
+    // Bring the chase camera in smoothly for a dive without discarding
+    // the zoom the player chose for the surface or the walk back ashore.
+    const followDist = this.swimView ? Math.min(4.2, this.goalDist) : this.goalDist;
+    this.dist += (followDist - this.dist) * kr;
     this.pitch += (this.goalPitch - this.pitch) * kr;
     const dl = this.lensGoal - this.lens;
     this.lens = Math.abs(dl) < 0.3 ? this.lensGoal : this.lens + dl * (1 - Math.exp(-dt * 14));   // glides in about 0.2 s
@@ -303,7 +306,7 @@ export class CityCamera {
     this.aim.copy(this.target);
     this.aim.y += 1.17 * cp * this.closeK * this.inspectK;
     c.position.set(this.aim.x + ox * d, this.aim.y + sp * d, this.aim.z + oz * d);
-    c.position.y = Math.max(c.position.y, this.target.y + Math.min(0.4, this.clearance));
+    if (!this.swimView) c.position.y = Math.max(c.position.y, this.target.y + Math.min(0.4, this.clearance));
     const eye = this.fpK > 0 ? this.fpEye?.() : null;
     if (eye) {
       // first person: the camera glides into the eyes, looking the same way as behind the player (along -o)

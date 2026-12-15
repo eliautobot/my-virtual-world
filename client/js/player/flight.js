@@ -54,6 +54,8 @@ export function init(a) {
   buildTouch(document.getElementById('ui'));
   app.flight = {
     get active() { return F.active; }, get type() { return F.type; }, get module() { return F.module; }, get id() { return F.id; },
+    /** The aircraft being flown as drawn (render/motion-blur.js keeps it sharp), or null. */
+    get mesh() { return F.mesh || null; },
     state: () => F.s, instruments: () => (F.s ? instruments(F.s) : null),
     onFrame: fn => F.frameFns.push(fn),
     frame, solids: () => solidsFor(),

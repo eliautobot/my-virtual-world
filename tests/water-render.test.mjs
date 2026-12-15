@@ -21,7 +21,13 @@ test('the rendered shoreline and craft share one shallow-water state, not a cont
   const probe=fs.readFileSync(new URL('../client/js/render/sea-probe.js',import.meta.url),'utf8');
   assert.ok(!water.includes('swSurf('));assert.ok(!water.includes('swPhase('));assert.ok(!water.includes('swSwashFoam('));
   assert.ok(water.includes('waterSurfaceHeight'));assert.ok(probe.includes('probeField'));
-  assert.ok(solver.includes('9.81*uDt'));assert.ok(solver.includes('fe-fw+fn-fs'));assert.ok(solver.includes('uPrevRect'));
+  // The face acceleration now includes both gravity and the incoming
+  // kinetic flux. The timestep applies to the whole acceleration.
+  assert.match(solver,/gravity=shelfGravity\(da,db\)/);
+  assert.match(solver,/accel\s*=\s*gravity\s*\*\s*\(a-b\)\+ka-kb/);
+  assert.ok(solver.includes('ka/gravity') && solver.includes('.5*v*v/shelfGravity(da,db)'));
+  assert.match(solver,/v\+uDt\*accel\/dx/);
+  assert.ok(solver.includes('fe-fw+fn-fs'));assert.ok(solver.includes('uPrevRect'));
 });
 test('lake wind waves retain a bounded shared spectrum while river macro-shape is hydraulic',()=>{
   const field=fs.readFileSync(new URL('../client/js/render/inland-waves.js',import.meta.url),'utf8');

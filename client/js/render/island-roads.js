@@ -9,11 +9,13 @@
 // edge beams, railings and piers to the sea floor. Shaded like the city's streets (asphalt grain and patches, worn
 // paint, tiled sidewalks, the street lights' glow at night). Four draw calls: surfaces, markings, bridges (+ signals in
 // render/road-signals.js).
+import { receiveGlow } from './underglow.js';
 import * as THREE from 'three';
+import { buildFoundations, concreteFinish } from './bridge-foundations.js';
 import { wettable } from './scene.js';
 import { commonUniforms, WP_VERT, FRAG_PARS } from './mats.js';
 import { pointAt } from '/shared/roads.js';
-import { profileAt, DRAW_LIFT } from '/shared/island-roads.js';
+import { bridgePiers, profileAt, DRAW_LIFT } from '/shared/island-roads.js';
 import { sectionOf, CURB_RISE } from '/shared/road-kit.js';
 import { RoadSignals } from './road-signals.js';
 import { Plantings } from './urban-plants.js';
@@ -34,7 +36,7 @@ export class IslandRoadsLayer {
   /** @param {import('/shared/island-roads.js').IslandRoads} roads; seabed(x, z): the ground under water (bridge piers). */
   /** lift: how far the drawn surfaces stand above the road's profile (0 for the city's streets, which are level). */
   /** extraCuts: road id → stretches drawn by someone else (a city junction's arm); only(id): the roads to draw ribbons for. */
-  constructor(roads, { cityRect = null, seabed = null, lift = LIFT, extraCuts = null, only = null, ground = null } = {}) {
+  constructor(roads, { cityRect = null, seabed = null, waterDepth = null, lift = LIFT, extraCuts = null, only = null, ground = null } = {}) {
     this.roads = roads; this.city = cityRect; this.lift = lift;
     this.group = new THREE.Group(); this.group.name = 'island-roads';
     const surf = new Builder(), marks = new Builder(), bridge = new Builder();
@@ -46,7 +48,7 @@ export class IslandRoadsLayer {
     const ends = (roads.pads || []).filter(P => P.kind === 'end');
     for (const E of ends) { const sg = Math.sign(E.end - E.s) || 1; push(E.road, E.s + sg * Math.sqrt(Math.max(0, E.r * E.r - E.half * E.half)), E.end); }
     const quiet = new Map(); for (const E of ends) (quiet.get(E.road) || quiet.set(E.road, []).get(E.road)).push([E.s - E.r - 0.5, E.s + E.r + 0.5]);
-    for (const r of roads.net.all()) if (!only || only(r.id)) this.road(r, surf, marks, bridge, seabed, cut.get(r.id) || [], quiet.get(r.id) || []);
+    for (const r of roads.net.all()) if (!only || only(r.id)) this.road(r, surf, marks, bridge, cut.get(r.id) || [], quiet.get(r.id) || []);
     for (const J of plans) this.junction(J, (padY.get(J.key) ?? 0) + lift, surf, marks);
     for (const E of ends) this.turningCircle(E, roads.profiles[roads.net.get(E.road).profile], E.y + lift, surf);
     const mat = roadMaterial(-1, -2), markMat = roadMaterial(-2, -4, true);
@@ -57,8 +59,14 @@ export class IslandRoadsLayer {
     this.group.add(this.signals.group);
     // street furniture along the roads beyond the city (the city's streets have their own)
     if (!only) this.furniture(roads, cut, ground);
+    const piers = seabed && roads.spans ? bridgePiers(roads, seabed, (x,z) => this.inCity(x,z), { lift, only, cuts: cut }) : [];
+    this.piers = piers;
+    const solids = buildFoundations(bridge, piers, waterDepth);
     if (bridge.pos.length) {
       this.bridges = new THREE.Mesh(bridge.build(true), wettable(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0.05, side: THREE.DoubleSide }), { darken: 0.25, gloss: 0.3 }));
+      concreteFinish(this.bridges.material);
+      this.bridges.name = 'road-bridges';
+      this.bridges.geometry.userData.waterSolids = solids;
       this.bridges.castShadow = true; this.bridges.receiveShadow = true;
       this.group.add(this.bridges);
     }
@@ -189,7 +197,7 @@ export class IslandRoadsLayer {
     }
   }
   /** One road's ribbons and markings between its junction mouths. */
-  road(r, surf, marks, bridge, seabed, cuts, quiet) {
+  road(r, surf, marks, bridge, cuts, quiet) {
     const roads = this.roads, G = roads.net.geometry(r.id), prof = roads.prof.get(r.id), P = roads.profiles[r.profile], sec = sectionOf(P);
     const n = Math.max(2, Math.ceil(G.length / STEP) + 1), d = G.length / (n - 1), stations = [];
     for (let i = 0; i < n; i++) stations.push(i * d);
@@ -198,7 +206,7 @@ export class IslandRoadsLayer {
     const inside = (s, list) => list.some(([a, b]) => s > a + 1e-4 && s < b - 1e-4);
     for (const [a, b] of roads.spans?.get(r.id) || []) stations.push(a, b);
     stations.sort((a, b) => a - b);
-    let prev = null, wasBridge = false;
+    let prev = null;
     for (const s of stations) {
       if (prev && s - prev.s < 1e-3) continue;
       const p = pointAt(G, s, {}), cur = { s, x: p.x, z: p.z, y: profileAt(prof, s) + this.lift, nx: -p.dz, nz: p.dx };
@@ -206,12 +214,7 @@ export class IslandRoadsLayer {
       if (prev && !inside((prev.s + s) / 2, cuts)) {
         this.section(prev, cur, sec, surf);
         const mid = (prev.s + s) / 2, onBridge = roads.onBridge(r.id, mid);
-        if (onBridge !== wasBridge && seabed) {   // an abutment where the bridge meets the bank
-          const at = onBridge ? prev : cur, g = seabed(at.x, at.z);
-          if (at.y - g > 0.6) bridge.pier(at, sec.outer + 0.3, 0.9, at.y - 0.05, g - 1.5, COL.concrete);
-        }
-        wasBridge = onBridge;
-        if (onBridge) this.bridgePiece(prev, cur, sec, bridge, seabed);
+        if (onBridge) this.bridgePiece(prev, cur, sec, bridge);
         if (!inside(mid, quiet)) this.markings(prev, cur, sec, marks);
       }
       prev = cur;
@@ -250,14 +253,16 @@ export class IslandRoadsLayer {
       for (const sd of [1, -1]) M.strip(p, q, sd > 0 ? sec.shoulder.o0 : -sec.shoulder.o0 - 1.2, sd > 0 ? sec.shoulder.o0 + 1.2 : -sec.shoulder.o0, K.white, 0.01);
     }
   }
-  bridgePiece(a, b, sec, Br, seabed) {
+  bridgePiece(a, b, sec, Br) {
     const outer = sec.outer;
-    for (const sd of [1, -1]) { Br.wallC(a, b, sd * outer, 0.05, -0.95, COL.concrete, sd); Br.wallC(a, b, sd * (outer - 0.08), 1.05, 0.95, COL.rail, sd); }
-    Br.stripC(a, b, -outer, outer, COL.concrete, -0.95, true);
-    if (Math.floor(a.s / 30) !== Math.floor(b.s / 30) && seabed) {
-      const by = seabed(b.x, b.z);
-      if (by < b.y - 2 && b.y - by < 90) Br.pier(b, outer * 0.7, 0.7, b.y - 0.95, by - 1, COL.concrete);
+    // Do not draw a second coplanar wall over the sidewalk skirt. Its
+    // depth fighting would also be recorded by the reflection capture.
+    const fasciaTop = sec.sidewalk && Math.abs(sec.sidewalk.o1 - outer) < .001 ? -DROP : .05;
+    for (const sd of [1, -1]) {
+      Br.wallC(a, b, sd * outer, fasciaTop, -.95, COL.concrete, sd);
+      Br.wallC(a, b, sd * (outer - .08), 1.05, .95, COL.rail, sd);
     }
+    Br.stripC(a, b, -outer, outer, COL.concrete, -0.95, true);
     if (Math.floor(a.s / 2.4) !== Math.floor(b.s / 2.4)) for (const sd of [1, -1]) Br.pier({ ...b, x: b.x + b.nx * sd * (outer - 0.08), z: b.z + b.nz * sd * (outer - 0.08) }, 0.05, 0.05, b.y + 1.0, b.y, COL.rail);
   }
   /** A junction from its plan: the paved area, every corner's gutter, curb and sidewalk, crosswalks and stop bars. */
@@ -309,6 +314,29 @@ export class IslandRoadsLayer {
   }
 }
 
+/** One ground mesh per site. Reuse the street shader and its world-space grain,
+ *  sidewalk joints, lamp pools and rain response. No per-lot texture maps.
+ *  A motor site already has its own transform; other sites are in world space.
+ *  The parent owns and disposes this mesh just like its other attachments. */
+export function modulePaving(surfaces, site = null) {
+  const b = new Builder();
+  for (const [s0, f0, s1, f1, surface] of surfaces) {
+    const kind = surface === 'asphalt' ? K.lane : surface === 'walk' || surface === 'paving' ? K.walk : null;
+    if (kind === null || s1 <= s0 || f1 <= f0) continue;
+    b.quad([{ x: s0, z: f0 }, { x: s1, z: f0 }, { x: s1, z: f1 }, { x: s0, z: f1 }], -0.035, kind);
+  }
+  // Bias over terrain by one depth unit, not a slope offset: a road's
+  // stronger bias would hide stall paint and crossings at shallow angles.
+  const mesh = new THREE.Mesh(b.build(), roadMaterial(0, -1));
+  mesh.name = 'Module paving';
+  mesh.receiveShadow = true;
+  if (site) {
+    mesh.position.set(site.x, site.y, site.z);
+    mesh.rotation.y = site.rot;
+  }
+  return mesh;
+}
+
 /** The roads' material: the city's asphalt, gravel, concrete and tiles by kind (attribute aKind), worn paint. */
 function roadMaterial(factor, units, paint = false) {
   const m = new THREE.MeshStandardMaterial({ roughness: 0.9, metalness: 0, polygonOffset: true, polygonOffsetFactor: factor, polygonOffsetUnits: units });
@@ -344,7 +372,7 @@ diffuseColor.rgb *= c;`)
       .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += diffuseColor.rgb * vec3(1.0, 0.8, 0.55) * lampLight(vWP) * uNight * 2.2;');
   };
   m.customProgramCacheKey = () => `mvw-roads-${paint ? 'paint' : 'surf'}`;
-  return wettable(m, { darken: 0.35, gloss: 0.6 });
+  return receiveGlow(wettable(m, { darken: 0.35, gloss: 0.6 }));
 }
 
 const lerpSt = (a, b, t) => ({ s: a.s + (b.s - a.s) * t, x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: a.z + (b.z - a.z) * t, nx: a.nx, nz: a.nz });
@@ -414,11 +442,16 @@ class Builder {
   vc(x, y, z, nx, ny, nz, c) { this.v(x, y, z, nx, ny, nz, 0, 0, 0, c); }
   wallC(a, b, o, yTop, yBot, c, side) {
     const P = (p, y) => [p.x + p.nx * o, p.y + y, p.z + p.nz * o], q = [P(a, yTop), P(b, yTop), P(b, yBot), P(a, yBot)];
+    // DoubleSide flips normals on back faces. Wind each wall and the
+    // underside outwards so the sun does not light the bottom of the deck.
+    if (side > 0) q.reverse();
     for (const v of [q[0], q[1], q[2], q[0], q[2], q[3]]) this.vc(v[0], v[1], v[2], a.nx * side, 0, a.nz * side, c);
   }
   stripC(a, b, o0, o1, c, lift, down) {
     const v = (p, o) => [p.x + p.nx * o, p.y + lift, p.z + p.nz * o], a0 = v(a, o0), a1 = v(a, o1), b0 = v(b, o0), b1 = v(b, o1);
-    for (const q of [a0, a1, b0, a1, b1, b0]) this.vc(q[0], q[1], q[2], 0, down ? -1 : 1, 0, c);
+    const face = [a0, a1, b0, a1, b1, b0];
+    if (down) face.reverse();
+    for (const q of face) this.vc(q[0], q[1], q[2], 0, down ? -1 : 1, 0, c);
   }
   pier(p, hw, hd, y1, y0, c) {
     const ax = p.nx, az = p.nz, tx = -p.nz, tz = p.nx;

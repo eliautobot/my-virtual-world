@@ -183,3 +183,54 @@ test('a saved player or agent streams one shared close mesh only when eligible a
   c.close = false; c.begin(); push(1, 0);
   assert.equal(c.stage[k][0].n, 1); assert.equal(c.stage[k][1].n, 0);
 });
+
+async function mapFixture() {
+  const { c, ctx } = fixture(false);
+  await c.ready;
+  const THREE = ctx.THREE = await import('three');
+  ctx.ImageBitmap = class { width = 2048; height = 2048; };
+  const map = new THREE.Texture(new ctx.ImageBitmap());
+  map.flipY = false; map.needsUpdate = true;
+  const allocations = [], copies = [];
+  c.renderer = {
+    capabilities: { maxTextureSize: 4096 },
+    initTexture(t) { allocations.push(t.source.dataReady); },
+    copyTextureToTexture(src, t, box, pos) {
+      copies.push([src.image === map.image && t === map, ...box.min.toArray(), ...box.max.toArray(), ...pos.toArray(), t.generateMipmaps]);
+    },
+  };
+  return { c, map, ctx, allocations, copies };
+}
+
+test('background outfits share one full-resolution upload, with no partial map exposed and only the final mip chain', async () => {
+  const { c, map, allocations, copies } = await mapFixture();
+  const a = { normalMap: map }, b = { normalMap: map };
+  const one = c.upload(a), two = c.upload(b);
+  for (let i = 0; i < 8; i++) {
+    assert.equal(c.uploads.length, 1);
+    assert.ok(!c.uploaded.has(map));
+    c.uploads.shift()();
+    assert.ok(map.source.dataReady && map.generateMipmaps, 'normal state between frames');
+    assert.deepEqual(copies[i], [true, 0, i * 256, 2048, (i + 1) * 256, 0, i * 256, i === 7]);
+  }
+  assert.deepEqual(allocations, [false]);
+  assert.equal(c.uploads.length, 0);
+  assert.equal(await one, a); assert.equal(await two, b);
+  assert.equal(c.upload(a), a, 'no more work for a completed skin');
+});
+
+test('own player bypasses slicing; failed copies restore the original image for normal first draw', async () => {
+  const { c, map, ctx, allocations, copies } = await mapFixture();
+  const own = map.clone(), first = c.upload({ colorMap: own }, true);
+  assert.ok(c.uploads[0].hurry); c.uploads.shift()(); await first;
+  assert.deepEqual(allocations, [true]); assert.equal(copies.length, 0);
+  const image = map.image, version = map.version;
+  let warned = false;
+  ctx.console = { warn() { warned = true; } };
+  c.renderer.copyTextureToTexture = () => { throw new Error('copy unsupported'); };
+  const other = c.upload({ colorMap: map });
+  c.uploads.shift()(); await other;
+  assert.ok(warned && map.source.dataReady && map.generateMipmaps);
+  assert.equal(map.image, image); assert.ok(map.version > version);
+  assert.equal(c.uploads.length, 0);
+});

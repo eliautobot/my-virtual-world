@@ -4,11 +4,12 @@
 // same routes.
 import { PlayError } from './play.js';
 import { FishError } from './fish-market.js';
+import { LedgerError } from '../economy/ledger.js';
 
 const wrap = fn => async ctx => {
   try { return { status: 200, json: await fn(ctx) }; }
   catch (e) {
-    if (e instanceof PlayError || e instanceof FishError) return { status: e.status, json: { error: e.message, code: e.code } };
+    if (e instanceof PlayError || e instanceof FishError || e instanceof LedgerError) return { status: e.status, json: { error: e.message, code: e.code } };
     if (e?.name === 'LedgerError' || e?.code === 'paused' || e?.code === 'limit') return { status: e.status || 409, json: { error: e.message, code: e.code } };
     throw e;
   }
@@ -16,7 +17,7 @@ const wrap = fn => async ctx => {
 const str = (v, max = 64) => (typeof v === 'string' ? v.slice(0, max) : '');
 const int = v => { const n = Number(v); return Number.isSafeInteger(n) ? n : null; };
 
-/** @param router @param d { play: PlayCore, onFinish?(account, result), fishMarket?: FishMarket, angler?: Angler, cooks?: CookRecord } */
+/** @param router @param d { play: PlayCore, onFinish?(account, result), fishMarket?: FishMarket, angler?: Angler, diveCatch?: DiveCatch, cooks?: CookRecord } */
 export function addPlayRoutes(router, d) {
   const P = d.play;
   router.add({ method: 'GET', path: '/api/play', cap: 'world.view', handler: wrap(() => ({ modules: P.modules(), badges: P.catalog() })) });
@@ -62,6 +63,7 @@ export function addPlayRoutes(router, d) {
   // fishing together: aboard someone's boat as its crew, their trip joined — a run of one's own along on it (server/play/fishing-crew.js)
   if (d.fishingCrew) router.add({ method: 'POST', path: '/api/fishing/join', cap: 'play.use', handler: wrap(({ body, P: who }) => d.fishingCrew()?.joinTrip(who, str(body.run)) ?? { ok: false, why: 'off', text: 'Fishing together is off here' }) });
   if (d.fishingCrew) router.add({ method: 'POST', path: '/api/fishing/session/claim', cap: 'play.use', handler: wrap(({ body, P: who }) => d.fishingCrew()?.claim(who, str(body.run), body.take === true) ?? { ok: false, why: 'off', text: 'Companions don\'t fish here' }) });
+  if (d.diveCatch) router.add({ method: 'POST', path: '/api/fishing/dive', cap: 'play.use', handler: wrap(({ body, P }) => d.diveCatch.act(P, body)) });
   // the angler (server/play/angler.js): the counter's tackle, bait and boat upgrades, what you fish with, your skills
   const A = d.angler;
   if (A) {

@@ -958,7 +958,7 @@ export function createApi(d) {
     fleave: { cap: 'play.use', handle: conn => d.fleet?.leave(conn) },
     bboard: { cap: 'play.use', handle: (conn, m) => d.harbour?.board(conn, m) },
     bpose: { cap: 'play.use', handle: (conn, m) => d.harbour?.pose(conn, m) },
-    bexit: { cap: 'play.use', handle: conn => d.harbour?.exit(conn) },
+    bexit: { cap: 'play.use', handle: (conn, m) => d.harbour?.exit(conn, m) },
     bleave: { cap: 'play.use', handle: conn => d.harbour?.leave(conn) },
     // fishing together: aboard someone's boat as its crew (asked, or their friend), the skipper's answer, where one stands on deck
     bjoin: { cap: 'play.use', handle: (conn, m) => d.harbour?.join(conn, m) },

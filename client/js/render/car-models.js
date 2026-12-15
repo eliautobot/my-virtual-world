@@ -6,6 +6,8 @@ import { buildOverland } from './overland.js';
 import { buildAtlas } from './atlas.js';
 import { buildMeridian } from './meridian.js';
 import { buildCybertruck } from './cybertruck.js';
+import { gtModel } from '../../../shared/gt-fleet.js';
+import { buildGT } from './gt.js';
 import { buildZ32 } from './z32.js';
 import { buildApex } from './apex.js';
 import { buildVeloce } from './veloce.js';
@@ -24,5 +26,6 @@ export function buildCar({ n: kind }) {
   if (kind === 'veloce') return buildVeloce();
   if (kind === 'z32') return buildZ32();
   if (kind === 'apex') return buildApex();
+  if (Object.hasOwn(gtModel, kind)) return buildGT(gtModel[kind]);
   throw new Error('Unknown car model: ' + kind);
 }

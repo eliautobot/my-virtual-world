@@ -1,4 +1,5 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+import { gtFleet, gtOf } from './gt-fleet.js';
 import {serviceOf} from './robotaxi.js';
 // Next traffic dimensions/distribution. Shared by authoritative vehicles and their instanced renderer.
 // seats: the places in each model, the driver's included (render/vehicle-seats.js finds them in the model; the server
@@ -11,6 +12,8 @@ export const VEHICLE_KINDS = Object.freeze([
 // The visual model and the physics host must resolve the same coupe even
 // when the local solver uses a string for the network vehicle ID.
 export function sedanModel(id) {
+  const gt=gtOf(id);
+  if (gt) return gt.n;
   const slot=id%5;
   return slot===1?'apex':slot===2?'veloce':slot===3?'z32':'sedan';
 }
@@ -39,8 +42,11 @@ export function utilityModel(id) {
   if (id % 16 === 10 || id % 16 === 11) return CYBERTRUCK;
   return utilities[id % 8] || VEHICLE_KINDS[2];
 }
+export function coupeSize(id) {
+  return gtOf(id) || (sedanModel(id) === 'z32' ? Z32_MODEL : VEHICLE_KINDS[0]);
+}
 export function vehicleSeats(c) {
-  if (c.k === 0 && sedanModel(c.id) === 'z32') return Z32_MODEL.seats;
+  if (c.k === 0) return coupeSize(c.id).seats;
   if (c.k === 2) return utilityModel(c.id).seats;
   return VEHICLE_KINDS[c.k]?.seats || 1;
 }
@@ -64,6 +70,19 @@ const z32 = roadRig(Z32_MODEL, Z32_CHASSIS, [
   [0.672, 0.842, 0.72], [1.524, 0.734, 0.785], [2.155, 0.442, 0.637],
   [2.06, 0.181, 0.761], [0.851, 0.151, 0.835], [-0.84, 0.151, 0.835], [-1.96, 0.226, 0.821],
 ], 'sedan');
+// Keep mirrors and spoilers outside of the convex hull. Mounts use the
+// same asymmetric overhangs and tracks as the render and local solver.
+const coupes = { z32 };
+for (const model of gtFleet) {
+  const { L, W, H, chassis } = model;
+  const l = L / 2, w = W / 2, roof = (chassis.axles[0]+chassis.axles[1]) / 2;
+  coupes[model.n] = roadRig(model, chassis, [
+    [-l,.34,.77*w], [-l+.13,.68*H,.82*w], [-.68+roof,.94*H,.69*w],
+    [-.26+roof,H,.63*w], [.16+roof,.96*H,.64*w], [1.04+roof,.67*H,.79*w],
+    [l-.22,.51*H,.81*w], [l,.33,.71*w], [l-.14,.18,.81*w],
+    [.82,.145,.95*w], [-.82,.145,.95*w], [-l+.18,.20,.85*w],
+  ], 'sedan');
+}
 const van = roadRig(VEHICLE_KINDS[3], VAN_CHASSIS, [
   [-2.7, 0.33, 0.81], [-2.61, 1.97, 0.83], [-2.33, 2.24, 0.71], [-2.29, 0.22, 0.91],
   [0.84, 2.24, 0.71], [1.15, 2.08, 0.81], [1.98, 1.16, 0.9],
@@ -115,7 +134,7 @@ export function vehicleRig(rigs, c) {
   const rig = rigs[c.k];
   if (!rig) return rig;
   if (c.k === 3) return van;
-  if (c.k === 0 && sedanModel(c.id) === 'z32') return z32;
+  if (c.k === 0) return coupes[sedanModel(c.id)] || rig;
   return c.k === 2 ? utilitiesByKind[utilityModel(c.id).n] || rig : rig;
 }
 export const VEHICLE_BODY_COLORS = ['#f2f1ee','#1b1d21','#9aa0a8','#b3202a','#1f4e8c','#2f6b4f','#c7a24a','#dedad0','#5b6068','#7a2e3b','#27465e','#3b3f45','#e8e8e8','#2a2d33'];

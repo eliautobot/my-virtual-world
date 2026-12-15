@@ -26,33 +26,79 @@ function proxy(box,matrix,source){
  if(!Q.every(Number.isFinite)||Q[1]<1e-12)return null;
  return{source,x:centre.x,y:centre.y,z:centre.z,bounds,Q,area:Math.PI*(bounds.max.x-bounds.min.x)*(bounds.max.z-bounds.min.z)*.25};
 }
+// Road structures are upright extrusions, not ellipsoids. The waterline
+// must not shrink with the height of the deck or the depth of the river.
+const shaft = new THREE.CylinderGeometry(1,1,2,32,1,true);
+function bakedSolid(o, world) {
+ if (!Array.isArray(o?.centre) || !Array.isArray(o.radius) || o.centre.length !== 3 || o.radius.length !== 3 ||
+     !o.centre.every(Number.isFinite) || !o.radius.every(v=>Number.isFinite(v)&&v>.001) || !Number.isFinite(o.yaw??0)) return;
+ const m = new THREE.Matrix4().makeRotationY(o.yaw??0).setPosition(...o.centre).premultiply(world);
+ const r = new THREE.Vector3(...o.radius);
+ const q = proxy(new THREE.Box3(r.clone().negate(),r),m,o.bridge ? 'bridge-'+o.bridge : 'baked-rock');
+ if (!q || !o.bridge) return q;
+ const round = o.bridge==='column' || o.bridge==='footing';
+ m.scale(r);
+ const e = m.clone().invert().elements;
+ q.footprint = [e[0],e[8],e[2],e[10],round];
+ // Reuse a single indexed shaft for the existing incident/shoulder ray tests.
+ if (round) { q.geo=shaft; q.m=m; }
+ return q;
+}
 export function rockTop(shape,x,z){
- const dx=x-shape.x,dz=z-shape.z,[xx,yy,zz,xy,xz,yz]=shape.Q,b=2*(xy*dx+yz*dz),c=xx*dx*dx+2*xz*dx*dz+zz*dz*dz-1,D=b*b-4*yy*c;
+ const dx=x-shape.x,dz=z-shape.z;
+ if (shape.footprint) {
+  const [a,b,c,d,round]=shape.footprint,u=a*dx+b*dz,v=c*dx+d*dz;
+  const inside=round ? u*u+v*v<=1 : Math.max(Math.abs(u),Math.abs(v))<=1;
+  return inside ? shape.bounds.max.y : -Infinity;
+ }
+ const [xx,yy,zz,xy,xz,yz]=shape.Q,b=2*(xy*dx+yz*dz),c=xx*dx*dx+2*xz*dx*dz+zz*dz*dz-1,D=b*b-4*yy*c;
  return D<0?-Infinity:shape.y+(-b+Math.sqrt(D))/(2*yy);
 }
+// Permanent channel rocks must remain standable even while the camera-local
+// water solver is rebuilding. Reuse the rendered mesh and instance transform.
+export function channelFooting(sources){
+ const shapes=[];
+ for(const {geo,m,inverse} of sources){
+  const shape=proxy(geo.boundingBox,m,'river-channel-rocks');
+  if(shape)shapes.push({...shape,geo,m,inverse});
+ }
+ return new WaterObstacleSnapshot(shapes);
+}
+
 export class WaterObstacleSnapshot {
  constructor(shapes=[],rect=null){
   this.rect=rect;this.shapes=shapes;this.bins=new Map();this.sources={};
-  const keys=[];for(const o of shapes){this.sources[o.source]=(this.sources[o.source]||0)+1;keys.push([o.source,o.x,o.y,o.z,...o.Q,...o.bounds.min.toArray(),...o.bounds.max.toArray()].map(v=>typeof v==='number'?Math.round(v*1e4):v).join(','));
+  const keys=[];for(const o of shapes){this.sources[o.source]=(this.sources[o.source]||0)+1;keys.push([o.source,o.x,o.y,o.z,...o.Q,...(o.footprint||[]),...o.bounds.min.toArray(),...o.bounds.max.toArray()].map(v=>typeof v==='number'?Math.round(v*1e4):v).join(','));
    for(let z=Math.floor(Math.max(o.bounds.min.z,rect?.z??-Infinity)/4);z<=Math.floor(Math.min(o.bounds.max.z,rect?rect.z+rect.size:Infinity)/4);z++)for(let x=Math.floor(Math.max(o.bounds.min.x,rect?.x??-Infinity)/4);x<=Math.floor(Math.min(o.bounds.max.x,rect?rect.x+rect.size:Infinity)/4);x++){const key=x+':'+z;let rows=this.bins.get(key);if(!rows)this.bins.set(key,rows=[]);rows.push(o);}
   }
   keys.sort();let hash=2166136261;for(const key of keys)for(let i=0;i<key.length;i++)hash=Math.imul(hash^key.charCodeAt(i),16777619);this.signature=(hash>>>0)+':'+keys.length;
  }
  sample(x,z,level,ground,cell){
-  // Four area samples plus the centre: gravel gives bed stress, not an enlarged dam.
-  const offsets=[[-.3,-.3],[.3,-.3],[-.3,.3],[.3,.3]],top=new Float64Array(4).fill(ground),seen=new Set();let centre=ground,smallCover=0,rough=0,contacts=0;
-  for(let bz=Math.floor((z-cell*.5)/4);bz<=Math.floor((z+cell*.5)/4);bz++)for(let bx=Math.floor((x-cell*.5)/4);bx<=Math.floor((x+cell*.5)/4);bx++)for(const o of this.bins.get(bx+':'+bz)||[]){
-   if(seen.has(o))continue;seen.add(o);const b=o.bounds;
-   if(b.min.y>level+.03||b.max.y<ground+.01||b.max.x<x-cell*.5||b.min.x>x+cell*.5||b.max.z<z-cell*.5||b.min.z>z+cell*.5)continue;
-   const area=Math.max(0,Math.min(x+cell*.5,b.max.x)-Math.max(x-cell*.5,b.min.x))*Math.max(0,Math.min(z+cell*.5,b.max.z)-Math.max(z-cell*.5,b.min.z))/(cell*cell);
-   const c=rockTop(o,x,z);centre=Math.max(centre,c);let hit=false;
-   for(let i=0;i<4;i++){const h=rockTop(o,x+offsets[i][0]*cell,z+offsets[i][1]*cell);if(h>top[i]){top[i]=h;hit=true;}}
-   if(c>=level-.02)smallCover=Math.max(smallCover,Math.min(.8,o.area/(cell*cell)));
-   rough+=area*clamp((b.max.y-ground)/Math.max(.1,level-ground));if(hit||c>ground)contacts++;
-  }
-  let solid=0,bed=0;for(const h of top){if(h>=level-.02)solid++;else bed+=Math.max(ground,h);}
-  const cover=Math.max(solid/4,solid?0:smallCover),open=1-cover;
-  return{bed:solid===4?level+.02:Math.max(ground,bed/Math.max(1,4-solid),centre<level-.02?centre:ground),open,roughness:clamp(rough),contacts};
+  // Integrate the submerged volume once. The previous maximum centre tap
+  // could turn a shoulder into a cell-wide step in addition to its fractional
+  // coverage. Use a union of footprints, not a sum of overlapping volumes.
+  const side=5,N=side*side;
+  let top,seen,contacts=0,crown=-Infinity;
+  for(let bz=Math.floor((z-cell*.5)/4);bz<=Math.floor((z+cell*.5)/4);bz++)
+   for(let bx=Math.floor((x-cell*.5)/4);bx<=Math.floor((x+cell*.5)/4);bx++)
+    for(const o of this.bins.get(bx+':'+bz)||[]){
+     const b=o.bounds;
+     if(b.min.y>level+.03||b.max.y<ground+.01||b.max.x<x-cell*.5||b.min.x>x+cell*.5||b.max.z<z-cell*.5||b.min.z>z+cell*.5)continue;
+     if(!top){top=new Float64Array(N).fill(ground);seen=new Set();}
+     if(seen.has(o))continue;seen.add(o);
+     let hit=false;
+     for(let j=0;j<side;j++)for(let i=0;i<side;i++){
+      const h=rockTop(o,x+(i-2)*cell/side,z+(j-2)*cell/side),k=j*side+i;
+      if(h>top[k]){top[k]=h;hit=true;}
+     }
+     if(hit){contacts++;crown=Math.max(crown,b.max.y);}
+    }
+  if(!contacts)return {bed:ground,open:1,roughness:0,contacts:0,crown};
+  let solid=0,submerged=0;
+  for(const h of top){if(h>=level-.02)solid++;else submerged+=h-ground;}
+  const open=1-solid/N,bed=solid===N?level+.02:ground+submerged/(N-solid);
+  const roughness=clamp(1-open+submerged/(N*Math.max(.1,level-ground)));
+  return {bed,open,roughness,contacts,crown};
  }
 }
 export class SceneWaterObstacles {
@@ -63,9 +109,15 @@ export class SceneWaterObstacles {
   this.scene.traverseVisible(node=>{
    if(!node.isMesh||node.isSkinnedMesh||node.userData.waterObstacle===false)return;
    const supplied=node.geometry?.userData?.waterSolids,list=Array.isArray(supplied)?supplied:null;
-   const natural=/^scatter-(rock|boulder|pebbles)-/.exec(node.name),eligible=list||node.userData.waterObstacle||natural||node.name==='ground-rocks'||/(^|[-_ ])(rock|rocks|stone|stones|boulder)([-_ ]|$)/i.test(node.name);
+   const natural=/^scatter-(rock|boulder|pebbles|waterSlab|waterStone)-/.exec(node.name),eligible=list||node.userData.waterObstacle||natural||node.name==='ground-rocks'||/(^|[-_ ])(rock|rocks|stone|stones|boulder)([-_ ]|$)/i.test(node.name);
    if(!eligible)return;node.updateWorldMatrix(true,false);
-   if(list){for(const o of list){if(!Array.isArray(o?.centre)||!Array.isArray(o?.radius)||o.centre.length!==3||o.radius.length!==3||!o.centre.every(Number.isFinite)||!o.radius.every(v=>Number.isFinite(v)&&v>.001)||!Number.isFinite(o.yaw||0))continue;const m=new THREE.Matrix4().makeRotationY(o.yaw||0).setPosition(...o.centre).premultiply(node.matrixWorld),r=o.radius,b=new THREE.Box3(new THREE.Vector3(-r[0],-r[1],-r[2]),new THREE.Vector3(...r)),q=proxy(b,m,'baked-rock');if(q&&intersects(q.bounds,x,z,size))shapes.push(q);}return;}
+   if(list){
+    for(const o of list){
+     const q=bakedSolid(o,node.matrixWorld);
+     if(q&&intersects(q.bounds,x,z,size))shapes.push(q);
+    }
+    return;
+   }
    const g=node.userData.waterGeometry||node.geometry;if(!g?.attributes?.position)return;const old=cache.get(g);if(old&&(old.version!==g.attributes.position.version||old.index!==g.index)){g.computeBoundingBox();g.computeBoundingSphere();}if(!g.boundingBox)g.computeBoundingBox();if(!g.boundingSphere)g.computeBoundingSphere();
    const source=natural?'scatter-'+natural[1]:node.name||'scene-rock',count=node.isInstancedMesh?node.count:1;
    for(let i=0;i<count;i++){
@@ -73,9 +125,52 @@ export class SceneWaterObstacles {
     const e=world.elements,r=g.boundingSphere.radius*Math.max(Math.hypot(e[0],e[1],e[2]),Math.hypot(e[4],e[5],e[6]),Math.hypot(e[8],e[9],e[10]));
     const c=g.boundingSphere.center,cx=e[0]*c.x+e[4]*c.y+e[8]*c.z+e[12],cz=e[2]*c.x+e[6]*c.y+e[10]*c.z+e[14];
     if(cx+r<x||cx-r>x+size||cz+r<z||cz-r>z+size)continue;
-    for(const b of rockComponents(g)){const q=proxy(b,world,source);if(q&&intersects(q.bounds,x,z,size))shapes.push(q);}
+    for(const b of rockComponents(g)){const q=proxy(b,world,source);if(q&&intersects(q.bounds,x,z,size)){
+     // Retain only the local single-stone transforms, not the tile or
+     // scene graph. Shoulder spray can hit the same actual geometry.
+     if(natural?.[1]==='waterStone'||natural?.[1]==='waterSlab'){
+      q.geo=g;q.m=world.clone();
+     }
+     shapes.push(q);
+    }}
    }
   });
   const next=new WaterObstacleSnapshot(shapes,{x,z,size});if(next.signature!==this.snapshot?.signature)this.snapshot=next;this.scanMs=performance.now()-start;return this.snapshot;
  }
+}
+
+// The coastal GPU solve stores velocity on east/north faces. Rasterise
+// submerged supports onto those faces only on a grid snap or scene change.
+// Sample across the face and between both cell centres: even a column
+// narrower than a phone texel must interrupt the current. Do not raise the
+// beach depth texture (a fake island would bleed into reflections and swash).
+export function bridgeFaces(snapshot, level, n, cell, x, z, pixels) {
+ pixels.fill(0);
+ let any=false;
+ for(const shape of snapshot.shapes){
+  const {min,max}=shape.bounds;
+  if(!shape.footprint || min.y>level || max.y<level)continue;
+  const left=Math.max(0,Math.floor((min.x-x)/cell)-1),right=Math.min(n-1,Math.floor((max.x-x)/cell));
+  const low=Math.max(0,Math.floor((min.z-z)/cell)-1),high=Math.min(n-1,Math.floor((max.z-z)/cell));
+  for(let j=low;j<=high;j++)for(let i=left;i<=right;i++){
+   const cx=x+(i+.5)*cell,cz=z+(j+.5)*cell;
+   for(let axis=0;axis<2;axis++){
+    let count=0;
+    for(let k=-2;k<=2;k++){
+     const side=k*cell/5;
+     for(let m=0;m<=4;m++){
+      const along=m*cell/4;
+      if(rockTop(shape,cx+(axis?side:along),cz+(axis?along:side))>=level){
+       count++;break;
+      }
+     }
+    }
+    if(!count)continue;
+    any=true;
+    const index=(j*n+i)*2+axis;
+    pixels[index]=Math.max(pixels[index],count*51);
+   }
+  }
+ }
+ return any;
 }

@@ -10,6 +10,8 @@ import * as THREE from 'three';
 import { strandGLSL } from '../builder/groom-shade.js';
 import { fitMouth } from './oral-cavity.js';
 import { crowdGroom } from './crowd-hair.js';
+import { finishHair } from '../builder/portrait-fibres.js';
+import { finishSkin, portraitSurface } from './portrait-skin.js';
 import { packAppearance, defaultChar, isCustomChar } from '/shared/appearance.js';
 import { RIG_BATCHES, RIG_BODIES, normalizeRigSettings, rigBatchForKind } from '/shared/rigProfiles.js';
 import { crowdFitPlan, fitCrowdBuffer } from '/shared/crowd-fit.js';
@@ -19,6 +21,9 @@ import { crowdBind } from '/shared/crowd-bind.js';
 import { crowdSplit } from '/shared/crowd-split.js';
 import { normalizeTuning, allowedParts, nextAllowed, pushOf, applyRig, FACE, TALK_CLIPS, SMILE_CLIPS, plantClips, IDLES, withClipFix } from '/shared/crowd-tuning.js';
 import { facePalette, previewExpression } from './face-director.js';
+import { marine, caustics } from './reef-light.js';
+import { swimRow } from './swim-poses.js';
+import { DiveSuits } from './char-dive.js';
 import { CLIP_NAMES } from './anim.js';
 import { TRIPO_CLIPS, T, OLD_TO_TRIPO, TRIPO_FALLBACK, TRIPO_EXACT, speechTrack } from './charClips.js';
 import { COMMON, SKIN_GLSL, packClips } from './char-glsl.js';
@@ -190,7 +195,8 @@ function loadKind(kind, mapSize = 2048, normalSize = mapSize) {
       if (own) return { ...d, lods: own, refine: null, normalMap: null, colorMap: null };
     }
     const normalMap = d.part ? null : await (crowdMaps[d.man.normalMap + '@' + normalSize] ??= loadMap(d.man.normalMap, normalSize).then(t => { t.flipY = false; t.colorSpace = THREE.NoColorSpace; return t; }).catch(() => null));
-    return { ...d, normalMap, colorMap: null };
+    const surface = d.man.crowd && (!d.part || d.part === 'head') ? await portraitSurface(kind, d) : d;
+    return { ...surface, normalMap, colorMap: null };
   }));
   bundles[key] ??= loadBase(kind).then(async base => {
     const { man } = base;
@@ -1118,7 +1124,7 @@ export class Characters {
       };
       m.customProgramCacheKey = () => 'mvw-tripo-mask';
       if (twoSided(kind)) m.side = THREE.DoubleSide;
-      return m;
+      return d.lods?.[0]?.userData?.fibres ? finishHair(m, { depth: true }) : m;
     }
     const m = depth ? new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking })
       : new THREE.MeshStandardMaterial({ roughness: tx || vc ? 0.8 : 0.74, metalness: 0, map: tx ? d.colorMap : null, normalMap: withMap ? d.normalMap : null });
@@ -1135,6 +1141,22 @@ export class Characters {
           .replace('#include <begin_vertex>', '#include <begin_vertex>' + PLACE)
           .replace('#include <project_vertex>', LIGHT.on ? '#include <project_vertex>\nvWP = (modelMatrix * vec4(transformed, 1.0)).xyz;' : '#include <project_vertex>');
         sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\n' + (vc ? '#define CHAR_VCOL\n' : '') + FRAG_PARS());
+        // The swimmer receives the same moving light and shelter as the reef.
+        // Recover world coordinates after skinning, without another varying.
+        Object.assign(sh.uniforms,marine);
+        sh.fragmentShader = caustics + '\nuniform vec2 uDiveSurface;\n' +
+          sh.fragmentShader.replace('#include <opaque_fragment>', `
+          if (uDiveSurface.x > -90000.) {
+            vec3 diveP=cameraPosition-transpose(mat3(viewMatrix))*vViewPosition;
+            float depth=uDiveSurface.x-diveP.y;
+            if (depth>0.) {
+              float sun=uWetSun.w*openWater(diveP);
+              float focus=reefSun(surfacePoint(diveP,depth),uDiveSurface.y);
+              vec3 falloff=exp(-vec3(.082,.032,.014)*min(depth,26.));
+              outgoingLight *= mix(vec3(.19,.34,.42),falloff,.72)*(.57+sun*(.49+1.84*focus));
+            }
+          }
+          #include <opaque_fragment>`);
         // One long triangle can run all the way from the armpit to bare skin
         // below a short sleeve. Test interpolated coverage within the shoulder
         // only; leave the neckline, cuffs, waist and other bodies alone.
@@ -1162,17 +1184,60 @@ export class Characters {
     // by actual shader variant, not by filename, avoiding a compile hitch for
     // every new Customizer choice. Per-material uniforms remain independent.
     m.customProgramCacheKey = () => `mvw-tripo-${vc ? 'vcol' : tx ? 'textured' : 'painted'}-${depth ? 'd' : withMap ? 'n' : 'p'}${depth ? '' : LIGHT.on}${cover ? '-cover' : ''}`;
+    if (d.lods?.[0]?.userData?.fibres) return finishHair(m, { depth, female: kind.startsWith('crowd_f') });
+    if (vc && !depth && d.complexion) return finishSkin(m, d.complexion);
     return m;
   }
   upload(d, hurry = false) {
     const pending = this.renderer ? [d.colorMap, d.normalMap, d.tex].filter(t => t && !this.uploaded.has(t)) : [];
     if (!pending.length) return d;
-    let left = pending.length;
-    return new Promise(resolve => pending.forEach(t => this.queueUpload(() => {
-      try { this.renderer.initTexture(t); } catch (err) { console.error('character texture upload failed', err); }
-      this.uploaded.add(t);
-      if (--left === 0) resolve(d);
-    }, hurry)));
+    // Different outfits can share one skin. No outfit may start drawing
+    // a map until all its rows and the mip chain are ready.
+    this.inFlight ??= new WeakMap();
+    return Promise.all(pending.map(t => {
+      if (this.inFlight.has(t)) return this.inFlight.get(t);
+      const job = new Promise(resolve => {
+        const next = this.mapBands(t, hurry);
+        const step = () => {
+          try {
+            if (next) { if (!next()) { this.queueUpload(step, hurry); return; } }
+            else this.renderer.initTexture(t);
+          } catch (err) {
+            // A device unable to stage uploads can still use the original bitmap.
+            if (next) t.needsUpdate = true;
+            console.warn('Character texture will retry on first draw', err);
+          }
+          this.uploaded.add(t); this.inFlight.delete(t); resolve();
+        };
+        this.queueUpload(step, hurry);
+      });
+      this.inFlight.set(t, job);
+      return job;
+    })).then(() => d);
+  }
+  /** Limit a background upload to 2 MiB per step, reusing the original
+   * bitmap as the recovery source. No readback, second atlas or downscaling. */
+  mapBands(t, hurry) {
+    const r = this.renderer, image = t.image;
+    if (hurry || typeof ImageBitmap === 'undefined' || !(image instanceof ImageBitmap)
+        || !r.copyTextureToTexture || !r.capabilities?.maxTextureSize || !t.source?.dataReady || !t.generateMipmaps || t.flipY
+        || image.width * image.height < 1024 * 1024 || image.width > r.capabilities.maxTextureSize
+        || image.height > r.capabilities.maxTextureSize) return null;
+    const src = new THREE.Texture(image), box = new THREE.Box2(), dest = new THREE.Vector2();
+    const rows = Math.max(1, Math.floor((2 * 1024 * 1024) / (4 * image.width)));
+    let y = 0;
+    return () => {
+      if (!y) {
+        t.source.dataReady = false;
+        try { r.initTexture(t); } finally { t.source.dataReady = true; }
+      }
+      const end = Math.min(image.height, y + rows);
+      box.min.set(0, y); box.max.set(image.width, end); dest.set(0, y);
+      t.generateMipmaps = end === image.height;
+      try { r.copyTextureToTexture(src, t, box, dest); } finally { t.generateMipmaps = true; }
+      y = end;
+      return y === image.height;
+    };
   }
   /** One step for the GPU (stepUploads): hurry — the page's own player's body — before the others and not held back by
    *  the pacing (2026-11-25: its model was here in 5 s, then waited ~90 s behind the crowd's parts' uploads). */
@@ -1202,6 +1267,16 @@ export class Characters {
   standIns(out) {
     const d = this.warmD;
     standIns(this.makeMaterial('f01', d, false, true), { depth: this.makeMaterial('f01', d, true, false) }, out);
+    if (this.crowdOn) {
+      // Late parts use vertex colour instead of the ready-made body's
+      // texture. Head, clothes and skin have different coverage / sides;
+      // only the skin uses a normal map. No real resident data needed.
+      const body = { ...d, man: { ...d.man, vcol: true }, colorMap: null };
+      const part = { ...body, normalMap: null };
+      for (const [kind, data] of [['crowd_f', body], ['crowd_f|head|warm', part], ['crowd_f|top|warm', part]]) {
+        standIns(this.makeMaterial(kind, data, false, true), { depth: this.makeMaterial(kind, data, true, false) }, out);
+      }
+    }
     return this.props.standIns(out);
   }
   /** A loaded model to draw someone with while theirs loads: the first loaded of the same build (women f…, men m…),
@@ -1401,7 +1476,7 @@ export class Characters {
     const lift = (tuningNow?.rig?.[sex]?.shift?.[1] || 0) + (tuningNow?.clips?.[sex]?.[clip]?.shift?.[1] || 0);
     return { model, lift, m, H: 0.8 + (this.appData[base + 3] / 255) * 0.4, B: 0.8 + (this.appData[base + 27] / 255) * 0.45 };
   }
-  setShadows(on) { this.shadows = on; this.kinds.forEach((kd, k) => { if (kd) for (const l of kd.lods) l.mesh.castShadow = on && l.L < 2 && castsShadow(KINDS[k]); }); this.props.setShadows(on); }
+  setShadows(on) { this.shadows = on; this.kinds.forEach((kd, k) => { if (kd) for (const l of kd.lods) l.mesh.castShadow = on && l.L < 2 && castsShadow(KINDS[k]); }); this.props.setShadows(on); this.suits?.setShadows(on); }
   /** crowd: a resident the crowd may draw (render/agents.js: not an agent shown as one, not a player) — with CROWD, it is
    *  drawn from the crowd's parts unless its look is a character built in the Agent Studio. first: a player's own body
    *  (render/agents.js: 2 the page's own player, 1 the others) — its model loaded before anyone else's. */
@@ -1550,7 +1625,7 @@ export class Characters {
     }
     return t;
   }
-  begin() { if (this.cabinRows) this.cabinRows.count = 0; this.stepUploads(); for (const s of this.stage.flat()) s.n = 0; this.props.begin(); this.hl.length = 0; }
+  begin() { this.suits?.begin(); this.swimGrips?.clear(); if (this.cabinRows) this.cabinRows.count = 0; this.stepUploads(); for (const s of this.stage.flat()) s.n = 0; this.props.begin(); this.hl.length = 0; }
   /** One upload at most (a map, or a model appearing), after a frame that kept to this device's normal pace (or when
    *  nothing went up for 250 ms), then spaced so uploads average under ~4 ms a frame. Judged against the device's own
    *  typical frame time, so a device that is always a little slower still loads steadily and only spikes are skipped.
@@ -1599,6 +1674,12 @@ export class Characters {
     }
     return out;
   }
+  /** The visible palm this frame, from either the suit or a free diver's live row. */
+  diveHand(app, out = new THREE.Vector3(), side = 'R') {
+    const g = this.swimGrips?.get(app);
+    if (g?.[side]) return bodyToWorld(g[side], ...this.bodyScale(app), g.yaw, g.x, g.y, g.z, out);
+    return this.suits?.hand(app, out, side) ?? null;
+  }
   /** Body `app`'s height and build as drawn (its appearance texels: PLACE's charH, charB) → [height, build]. */
   bodyScale(app) {
     if (!this.appData || !(app < this.cap)) return [1, 1];
@@ -1606,8 +1687,9 @@ export class Characters {
     return [0.8 + (this.appData[base + 3] / 255) * 0.4, 0.8 + (this.appData[base + 27] / 255) * 0.45];
   }
   /** k = lod index into this.lods; cA/cB are MVW clip ids (anim.js CLIP), mapped to Tripo clips here. prop: what they hold
-   *  (shared/anims.js PROP), drawn with them up close (render/char-props.js); item: the food or drink item (shared/food.js). */
-  push(k, x, y, z, yaw, cA, pA, cB, pB, w, app, prop, flags, item = 0, ghost = false, seatAngles = 0) {
+   *  (shared/anims.js PROP), drawn with them up close (render/char-props.js); item: the food or drink item (shared/food.js).
+   *  diveKit: 'scout' or 'deep' replaces clothing for this push only. Use diveHand(app, out) after push for world grip. */
+  push(k, x, y, z, yaw, cA, pA, cB, pB, w, app, prop, flags, item = 0, ghost = false, seatAngles = 0, swimTilt = undefined, diveKit = undefined) {
     let kind = app < this.kindOf.length ? this.kindOf[app] : 0;
     // their own model still on its way (2026-11-02: "characters don't show up initially"): drawn meanwhile as one of the
     // same build that has loaded, and their own asked for first — the people on screen before the rest of the city
@@ -1615,6 +1697,18 @@ export class Characters {
       if (this.near) this.near[kind] += k === 0 ? 4 : k === 1 ? 2 : 1;
       kind = this.standInFor(kind);
       if (kind < 0) return;
+    }
+    // A hooded diver takes the whole slot, even for a pre-dressed Studio
+    // model. Do this before choosing crowd parts or submitting normal props.
+    if (!ghost && !seatAngles && (diveKit === 'scout' || diveKit === 'deep')) {
+      const model = this.kinds[kind].d;
+      this.suits ??= new DiveSuits(this.group);
+      if (this.suits.push({
+        model, kit: diveKit, female: sexOf(KINDS[kind], model.man) === 'f', app, lod: k, flags,
+        shadows: this.shadows, size: this.bodyScale(app), x, y, z, yaw, pitch: swimTilt,
+        name: CLIP_NAMES[cA], clip: OLD2T[cA], phase: pA,
+        previous: CLIP_NAMES[cB], prevClip: OLD2T[cB], prevPhase: pB, weight: w,
+      })) return true;
     }
     // a crowd resident: drawn once all its parts are here (never a body without its clothes)
     const all = this.crowdOf[app] === undefined ? null : this.crowdParts(app);
@@ -1654,6 +1748,23 @@ export class Characters {
       x = gesture.x; z = gesture.z; yaw = gesture.yaw;
       if (gesture.active) pA = gesture.row;
       else pB = gesture.row;
+    }
+    // A negative phase names a live row. On entry and exit only the
+    // swimming side of the crossfade is replaced; keep the other clip.
+    if (!ghost && !seatAngles && !gesture && k < 2) {
+      const first = CLIP_NAMES[cA], second = CLIP_NAMES[cB];
+      if (first?.startsWith('swim') || swimTilt?.boarding) {
+        const hands = swimTilt?.reload != null ? { x, y: y - .016, z, yaw } : null;
+        pA = swimRow(this.cabinRows, this.kinds[holder].d, first, pA, swimTilt, second, pB, w, hands);
+        if (pA < 0 && hands?.L) (this.swimGrips ??= new Map()).set(app, hands);
+        if (pA < 0) {
+          seatAngles = -.5;
+          if (second?.startsWith('swim') && pB >= 0) w = 0; // already blended in joint space
+        }
+      } else if (w > .003 && second?.startsWith('swim')) {
+        pB = swimRow(this.cabinRows, this.kinds[holder].d, second, pB);
+        if (pB < 0) seatAngles = -.5;
+      }
     }
     // ghost: the body left out, what it has on the table drawn (a screen being used through its eyes)
     if (!ghost) {
@@ -1766,6 +1877,7 @@ export class Characters {
    *  a crowd resident, each of its parts (head, hair, clothes, shoes) at the detail they are drawn at, with just their
    *  instance — the outline round the whole of them, its outer edge (2026-11-20: the clothes, head and hair were left out). */
   outlineDraw(draw) {
+    this.suits?.outline(draw);
     let n = 0;
     const one = (kind, j, at, sel) => {
       const kd = this.kinds[kind]; if (!kd) return;
@@ -1801,8 +1913,10 @@ export class Characters {
     }
   }
   stats() {
-    return this.lodIds.map((level, j) => this.stage.reduce((a, s, k) =>
+    const counts = this.lodIds.map((level, j) => this.stage.reduce((a, s, k) =>
       a + (isCrowdPart(KINDS[k]) ? 0 : s[j].n + (level === 0 ? s[this.lodIds.length]?.n || 0 : 0)), 0));
+    if (this.suits) for (let i = 0; i < this.suits.n; i++) counts[this.suits.pool[i].lod]++;
+    return counts;
   }
   /** What the crowd draws now (lab checks): how many residents, part models loaded and drawn, and draw calls. */
   crowdStats() {

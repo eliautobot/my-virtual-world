@@ -96,6 +96,8 @@ export class AgentMoney {
     if (!r || r.status !== 'pending') throw new LedgerError('not_found', 'That approval is no longer waiting.', 404);
     if (r.owner_id !== Number(owner.id)) throw new LedgerError('rights', 'This approval is for someone else.', 403);
     if (!approve) { this.q.set.run({ status: 'declined', at: this.e.now(), result: null, w: this.w, id: r.id }); return this.view(this.q.one.get(this.w, r.id)); }
+    if ((r.action === 'buyCar' || r.action === 'carPart') && this.e.agentOwner(r.agent_id) !== r.owner_id)
+      throw new LedgerError('rights', 'This agent no longer belongs to the approving owner.', 403);
     let result, status = 'approved';
     try { result = run(r.action, JSON.parse(r.payload_json), r.agent_id); } catch (e) { if (!(e instanceof LedgerError)) throw e; status = 'failed'; result = { error: e.message, code: e.code }; }
     this.q.set.run({ status, at: this.e.now(), result: JSON.stringify(result ?? null), w: this.w, id: r.id });

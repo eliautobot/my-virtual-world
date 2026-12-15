@@ -106,6 +106,14 @@ const RULES = [
   // get up
   [/^(?:get up|stand up|up you get|on your feet|get off the bench)$/,
     () => ({ action: 'stand' })],
+  [/^(?:(?:go |come |let's )?(?:dive|diving|swim|swimming)(?: with (?:me|us))?|jump (?:in|off the boat)|join (?:my|the) dive)$/,()=>({action:'dive'})],
+  [/^(?:arm|arm (?:your |the )?spear|go spearfishing|fish underwater|spear fish|hunt fish)(?: with me)?$/,()=>({action:'hunt'})],
+  [/^(?:disarm|just swim|stop hunting|put (?:the |your )?spear away)$/,()=>({action:'swimonly'})],
+  [/^(?:fish with (?:the |your |a )?net|use (?:the |your )?net|net fish)$/,()=>({action:'dive_net'})],
+  [/^(?:let it go|cut (?:the |your )?line)$/,()=>({action:'dive_cut'})],
+  [/^(?:surface|come up for air|swim up)$/,()=>({action:'dive_up'})],
+  [/^(?:reboard|back to the boat|(?:climb|get|swim) back (?:on|to|onto|in)(?: the| my)? boat)$/,()=>({action:'reboard'})],
+  [/^(?:buy|get) (?:a |your |the )?(?:tideglass|(?:fishing )?spear(?:gun)?)$/,()=>({action:'buy_dive'})],
   // fishing with them (server/play/fishing-crew.js): on board — "get on the boat", "come aboard"; a rod out — "let's fish",
   // "fish with me", "cast a line", "grab a rod"; the rod away — "stop fishing", "put the rod away" ("reel it in" is said
   // to someone fighting a fish: not a command)

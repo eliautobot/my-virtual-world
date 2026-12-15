@@ -478,6 +478,84 @@ body.play #floorw { display: none !important; }
 #pbtns { position: fixed; right: 20px; bottom: 96px; display: flex; flex-direction: column; gap: 10px; }
 #pbtns .btn { width: 62px; height: 62px; border-radius: 50%; font-size: 20px; font-weight: 800; background: var(--label-2); touch-action: none; -webkit-tap-highlight-color: transparent; }
 #pbtns .btn.on { background: var(--pbtn-on); }
+/* Swim: a stable thumb rocker. Dive and Float never move when Rise
+   appears, and the optional interaction sits above the swim controls. */
+#pbtns.swimming {
+  right:calc(15px + env(safe-area-inset-right)); bottom:calc(109px + env(safe-area-inset-bottom));
+  display:grid; grid-template-columns:68px 64px; grid-template-rows:48px 60px 60px;
+  gap:7px; align-items:center; justify-items:center; pointer-events:none; }
+#pbtns.swimming .btn { pointer-events:auto; width:46px; height:46px; font-size:16px; }
+#pbtns.swimming .btn[data-swim] {
+  display:flex; flex-direction:column; justify-content:center; align-items:center; gap:0;
+  width:64px; height:60px; border-radius:21px; padding:0; color:#fff; font-size:13px; line-height:1.08;
+  background:linear-gradient(#16485ecc,#0a253bd9); border:1px solid #ccf6ff70;
+  box-shadow:inset 0 1px #ffffff20,0 3px 9px #06162224; user-select:none; -webkit-touch-callout:none; }
+#pbtns.swimming [data-swim] span { font-size:24px; color:#9ef6e7; line-height:1.05; }
+#pbtns.swimming .btn[data-swim="up"] { grid-area:2 / 2; border-radius:24px 24px 12px 12px; }
+#pbtns.swimming .btn[data-swim="down"] { grid-area:3 / 2; }
+#pbtns.swimming.submerged .btn[data-swim="down"] { border-radius:12px 12px 24px 24px; }
+#pbtns.swimming .btn[data-swim="float"] { grid-area:3 / 1; width:68px; background:#103648dc; }
+#pbtns.swimming.submerged .btn[data-swim="float"] { color:#a3fff0; border-color:#8cf3dbb3; }
+#pbtns.swimming .btn[data-swim].on { background:#0d807d; border-color:#a6fff1; }
+#pbtns.swimming .chat { grid-area:2 / 1; }
+#pbtns.swimming [data-a="e"] { grid-area:1 / 1; }
+#pbtns.swimming:not(.submerged) [data-swim="up"], #pbtns.swimming:not(.interact) [data-a="e"] { visibility:hidden; pointer-events:none; }
+#joy.swimming { border-color:#bbf7f88c; background:#0d304390; bottom:calc(109px + env(safe-area-inset-bottom)); }
+#joy.swimming i { background:#d7fff4ad; }
+#phud .swim-meter { position:fixed; bottom:76px; left:50%; transform:translateX(-50%); min-width:136px; color:#f4ffff;
+  background:#0c2636de; border:1px solid #b1e9ff47; padding:8px 14px; border-radius:13px; font-size:13px; font-weight:650;
+  font-variant-numeric:tabular-nums; text-align:center; white-space:nowrap; pointer-events:none; }
+#phud .swim-meter i { display:block; margin-top:6px; height:4px; border-radius:4px;
+  background:linear-gradient(to right,var(--bar,#64efd8) var(--air),#ffffff36 var(--air)); }
+#phud .ocean-log:not(:empty) { display:block; color:#b6fff1; font-size:11px; margin-top:5px; white-space:normal; max-width:170px; text-wrap:balance; }
+@media (pointer:coarse) { #phud .ocean-log:not(:empty) { max-width:118px; margin:4px auto 0; } }
+#phud .dive-action:not([hidden]) { margin-top:6px; width:100%; min-height:36px; background:#11455c; border:1px solid #80eedf8a; color:#d9fff8; border-radius:10px; touch-action:manipulation; pointer-events:auto; font-weight:650; }
+#phud .swim-meter.low { --bar:#ffbe68; }
+#dive-hunt { position:fixed; inset:0; pointer-events:none; z-index:8; color:#edfffb; font:650 13px/1.3 system-ui; }
+#dive-hunt button { pointer-events:auto; cursor:pointer; touch-action:manipulation; color:inherit; min-width:62px; height:44px; padding:0 13px; font:inherit;
+  border-radius:17px; background:#092337e0; border:1px solid #b9fff565; box-shadow:inset 0 1px #ffffff27,0 3px 10px #04223442; }
+#dive-hunt button[aria-pressed="true"] { color:#fece89; border-color:#e9b068a8; }
+#dive-hunt .dh-switch { display:flex; gap:6px; position:absolute; right:calc(78px + env(safe-area-inset-right)); bottom:140px; }
+#dive-hunt:not(.dh-aiming) .dh-action,#dive-hunt:not(.dh-aiming) .dh-focus { display:none; }
+#dive-hunt button.dh-action { position:absolute; right:calc(78px + env(safe-area-inset-right)); bottom:78px; width:132px; height:52px;
+  font-size:15px; color:#f4fffd; border-color:#baffecae; background:linear-gradient(90deg,#167f82 var(--progress),#072538ee var(--progress)); }
+#dive-hunt button.dh-action:disabled { opacity:.76; }
+#dive-hunt.dh-tow button.dh-action { background:linear-gradient(90deg,#a34b26 var(--progress),#50281ae8 var(--progress)); border-color:#ffbb72; }
+#dive-hunt .dh-focus { position:absolute; top:50%; left:50%; }
+#dive-hunt .dh-focus i { position:absolute; transform:translate(-50%,-50%); width:28px; height:28px; border:1.5px dashed #e9fffcdf; border-radius:50%; box-shadow:0 0 5px #082a4099; }
+#dive-hunt .dh-focus i::after { content:""; position:absolute; left:50%; top:50%; width:4px; height:4px; transform:translate(-50%,-50%); background:#fff; border-radius:50%; box-shadow:0 0 3px #111; }
+#dive-hunt.dh-locked .dh-focus i { border:2px solid #61ffdc; width:22px; height:22px; }
+#dive-hunt .dh-focus span:not(:empty) { position:absolute; top:27px; transform:translateX(-50%); white-space:nowrap; background:#072335cc; padding:4px 10px; border-radius:13px; font-size:12px; }
+@media(pointer:coarse){
+ #dive-hunt .dh-focus span:not(:empty) { top:auto; bottom:25px; }
+ #dive-hunt .dh-switch { bottom:calc(348px + env(safe-area-inset-bottom)); right:calc(15px + env(safe-area-inset-right)); }
+ #dive-hunt button.dh-action { bottom:calc(285px + env(safe-area-inset-bottom)); right:calc(15px + env(safe-area-inset-right)); width:92px; height:57px; border-radius:22px; }
+}
+@media(pointer:coarse) and (max-height:560px){
+ #dive-hunt .dh-switch { bottom:calc(207px + env(safe-area-inset-bottom)); }
+ #dive-hunt button.dh-action { bottom:calc(142px + env(safe-area-inset-bottom)); width:70px; padding:0; height:48px; }
+}
+@media (pointer:coarse) {
+  #phud .swim-meter { bottom:calc(-12px + env(safe-area-inset-bottom)); padding:6px 11px; font-size:12px; }
+  #phud .swim-meter.prompting { visibility:hidden; }
+}
+/* On a narrow phone keep the action below both thumb controls.
+   #phud is the fixed positioning context, 70px above the safe area. */
+@media (pointer:coarse) and (min-height:521px) and (max-width:465px) {
+  #phud .swim-meter { bottom:calc(-57px + env(safe-area-inset-bottom)); }
+  #phud .swim-meter:not(.hidden):has(.dive-action:not([hidden])) {
+    display:grid; grid-template-columns:minmax(128px,1fr) 86px;
+    width:min(288px,94vw); column-gap:10px; align-items:center;
+  }
+  #phud .swim-meter.hidden { display:none; }
+  #phud .swim-meter .dive-action:not([hidden]) { grid-area:1 / 2 / 4 / 3; min-height:46px; margin:0; }
+  #phud .swim-meter .ocean-log:not(:empty) { max-width:155px; }
+}
+@media (pointer:coarse) and (max-height:520px) {
+  #joy.swimming, #pbtns.swimming { bottom:calc(14px + env(safe-area-inset-bottom)); }
+  #joy.swimming { left:calc(16px + env(safe-area-inset-left)); }
+  #phud .swim-meter { bottom:calc(-54px + env(safe-area-inset-bottom)); }
+}
 body.driving #pbtns .btn { width: 104px; height: 52px; border-radius: 14px; font-size: 13px; }
 body.driving #phud { max-width: calc(100vw - 30px); width: 580px; }
 /* a phone's top row under the top bar — the radar on the left, the You bar on the right — sits one line lower than the
@@ -1933,6 +2011,7 @@ body.fishing #boathud .bh-row, body.fishing #boathud .bh-top { display: none; } 
 .fm-items i { font-style: normal; color: #ffd36a; } .fm-sum { text-align: right; font-weight: 800; color: #ffd36a; }
 .fm-top { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 13px; margin: 4px 0 6px; } .fm-top b { color: #ffd36a; } .fm-away { color: #ffb347; }
 .fm-tabs { flex-wrap: wrap; margin-bottom: 6px; } .fm-dot { background: #ffb347; color: #111; border-radius: 8px; padding: 0 5px; font-size: 11px; margin-left: 3px; }
+#fishmarket .fm-body h4 { color:var(--ink,inherit); }
 #fishmarket h4 { margin: 10px 0 2px; font-size: 13px; color: var(--muted, #9aa); text-transform: uppercase; letter-spacing: .04em; }
 .fm-row { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: center; padding: 6px 2px; border-top: 1px solid var(--line); }
 .fm-row.off { opacity: .6; } .fm-l { display: grid; gap: 1px; } .fm-l small { font-size: 12px; } .fm-r { display: flex; gap: 4px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }

@@ -1,4 +1,5 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+import {isWorkshop, workshopSolids, BAY} from './workshop.js';
 // World modules (docs/features/play-modules.md §Placing modules): the big play modules that take up world space — an
 // airport; the fishing docks (a beach marina, a lake dock: shared/dock-layout.js, docs/features/fishing.md). Only administrators place them (Edit dock → World modules); the
 // small ones that go inside a building are interior modules, which players buy with Virtual Coin for their own places.
@@ -7,11 +8,12 @@
 // says how big it is (its pad, levelled like a building's), what stands on it (solid boxes: walls, roofs to land on),
 // where people come in (its door, and the end the access road joins), and the play module it runs.
 // Shared by the server (checks, pads, colliders) and the browser (the placing ghost gives the same reasons).
+import { handover, borders, signS, signOffset, lotExit } from './showroom.js';
 import { makeGrid } from './city.js';
 import { GROUND_Y } from './constants.js';
 import { CATALOG } from './catalog.js';
 import { PAD, STRUCTURES, DOOR, ROAD_END, AIRCRAFT_SOLIDS, SURFACES as AIRPORT_SURFACES, LANDSIDE, toWorldAt, toFrame, rectAt, standsAt } from './airport-layout.js';
-import { RADIO_PAD, RADIO_STUDIO, RADIO_TOWER, RADIO_DOOR, RADIO_ROAD_END, RADIO_SURFACES } from './radio-layout.js';
+import { RADIO_PAD, RADIO_STUDIO, RADIO_TOWER, RADIO_DOOR, RADIO_ROAD_END, RADIO_SURFACES, RADIO_PARKING, RADIO_DRIVE } from './radio-layout.js';
 import { ARTC_PAD, ARTC_HALL, ARTC_DOOR, ARTC_ROAD_END, ARTC_SURFACES, ARTC_FLOORS, ARTC_PRISM, ARTC_FOUNTAIN, ARTC_BEDS, ARTC_BOARD, prismFrontS } from './artcenter-layout.js';
 import { DEB_PAD, DEB_HALL, DEB_DOOR, DEB_ROAD_END, DEB_SURFACES, DEB_LAWNS, DEB_TOWER, DEB_PORCH, DEB_BOARD, DEB_HEDGE, DEB_GATE, DEB_DRIVE, lawnPlan, debateDecor, DEB_FLOORS, DEB_TOP, DEB_HALL_H, DEB_BAY, DEB_BAYS } from './debate-layout.js';
 import { DOCKS, isDock, dockPads, dockDecks, dockWalls, dockWhy, dockLadders, slipsAt, waterOf, deckTop, dockDecor } from './dock-layout.js';
@@ -20,7 +22,45 @@ import { alignmentGeometry, pointAt } from './roads.js';
 
 const cm = v => Math.round(v * 100) / 100;
 /** The kinds of world module: what each is, its pad (frame half sizes), its structures and its entrances. */
+function motorLot(kind,label,icon,blurb){
+  // Same two-row car park, road and entrance geometry as the radio studio.
+  return Object.freeze({kind,label,icon,blurb,play:kind,pad:RADIO_PAD,door:RADIO_DOOR,roadEnd:RADIO_ROAD_END,
+    structures:[{...RADIO_STUDIO,id:'sales',label,kind:'sales',building:true,h:kind==='dealership'?11.5:RADIO_STUDIO.h},
+      ...(isWorkshop(kind)?workshopSolids():[])],
+    size:'80 × 84 m',maxSlope:5,roadReach:1500});
+}
+// Extend the front row to the sign bases so even a 5.7 m pickup fits on asphalt
+// at the existing delivery point. Tie the ends of each apron to the same edges
+// as the walk and parking, without overlapping faces under the exit lanes.
+const curb = signS + 0.30, { f0: right, s1: front } = RADIO_PARKING;
+function motorFront(left) {
+  return [
+    [curb, right, front, left, 'asphalt'],
+    [front, RADIO_DRIVE.f0, RADIO_ROAD_END.s + 0.8, RADIO_DRIVE.f1, 'asphalt'],
+  ];
+}
+const stockEnd = 37, stockEdge = 10.2, exitHalf = 3.95;
+export const MOTOR_SURFACES = [
+  ...motorFront(stockEnd),
+  [-18, right, curb, 3.6, 'paving'],
+  [-18, 3.6, stockEdge, stockEnd, 'asphalt'],
+  [stockEdge, 3.6, curb, lotExit - exitHalf, 'paving'],
+  [stockEdge, lotExit - exitHalf, curb, lotExit + exitHalf, 'asphalt'],
+  [stockEdge, lotExit + exitHalf, curb, stockEnd, 'paving'],
+];
+const loopEnd = 40.7, shopEdge = 33.8, rear = -17;
+export const WORKSHOP_SURFACES = [
+  ...motorFront(loopEnd),
+  [-35, right, rear, loopEnd, 'asphalt'],
+  [rear, shopEdge, curb, loopEnd, 'asphalt'],
+  [rear, right, curb, BAY.f - BAY.width / 2, 'paving'],
+  [rear, BAY.f - BAY.width / 2, curb, BAY.f + BAY.width / 2, 'asphalt'],
+  [rear, BAY.f + BAY.width / 2, curb, shopEdge, 'paving'],
+];
 export const WORLD_KINDS = Object.freeze({
+  dealership:motorLot('dealership','Dealership','🏁','Visit Aurum Motor Gallery. Browse the open lot and buy a parked car, or order inside the showroom and collect out front.'),
+  bodyshop:motorLot('bodyshop','Body Shop','🛞','SHIFT · Parts showroom, service counter and drive-through tuning bay in one building. Buy parts inside or bring your car to bay 01.'),
+  mechanic:motorLot('mechanic','Mechanic Shop','🔧','Drive in for dent removal, wheel changes, brakes, suspension and powertrain tuning. Includes a two-post lift and service counter.'),
   airport: Object.freeze({
     kind: 'airport', label: 'Airport', icon: '✈️', play: 'airport',
     blurb: 'A runway, taxiway and apron with 10 aircraft (3 propeller planes, 3 small jets, 4 helicopters), a terminal joined to a road, a control tower and a hangar. Players fly the ring courses from here.',
@@ -342,6 +382,19 @@ export function moduleBoxes(world) {
   for (const m of modulesOf(world)) {
     const K = WORLD_KINDS[m.kind]; if (!K || !Number.isFinite(m.y)) continue;
     for (const S of K.structures) if (!S.building) out.push({ id: S.id, mid: m.id, label: S.label, ...rectAt(m, S.s0, S.f0, S.s1, S.f1), y0: m.y, y1: m.y + S.h });   // (the terminal is a building of its own)
+    if (m.kind === 'bodyshop' && world.buildings?.[m.terminal]?.partsHall)
+      out.push({id:'parts-link',mid:m.id,label:'Parts store',...rectAt(m,-14,2,0,4.2),y0:m.y,y1:m.y+6});
+    if (m.kind === 'dealership') {
+      // An older, hand-edited terminal retains the enclosed display. For
+      // Aurum only the landscaping and plinths are solid, not the drive aisles.
+      const box = (id,label,s,f,ds,df,h) => out.push({id,mid:m.id,label,...rectAt(m,s-ds,f-df,s+ds,f+df),y0:m.y,y1:m.y+h});
+      if (!world.buildings?.[m.terminal]?.salon) box('showroom','Display gallery',-8,20.5,7,13.5,6.4);
+      else {
+        for (const [i,q] of borders.entries()) box('border-'+i,'Planter',q.s,q.f,q.ds,q.df,.85);
+        for (const f of handover) box('delivery-'+f,'Pickup sign',signS,f+signOffset,.25,.66,1.52);
+        for (const j of [-1,1]) box('entry-'+j,'Planter',8.96,-14+2.68*j,.46,.46,1.86);
+      }
+    }
     if (K.dock) dockWalls(m).forEach((w, k) => out.push({ id: `w${k}`, mid: m.id, ...w }));   // a dock's rails, kiosk and bench
   }
   return out;
@@ -403,6 +456,7 @@ export function terminalSpec(m) {
   const rot = ((Math.round(m.rot * 180 / Math.PI) + (face > 0 ? 90 : 270)) % 360 + 360) % 360;
   const at = { block: null, rot, base: Math.round((m.y - GROUND_Y) * 100) / 100, module: m.id, rect: { x0: c.x - w / 2, x1: c.x + w / 2, z0: c.z - d / 2, z1: c.z + d / 2 } };
   if (K.dock) return { ...at, type: 'shop', floors: K.dock.store.floors, style: 'classic', tackle: true, sign: K.dock.store.name, name: `${m.name || K.label} ${K.dock.store.name}` };
+  if (['bodyshop','dealership','mechanic'].includes(m.kind)) return { ...at, type:'shop', motor:m.kind, floors:2, style:isWorkshop(m.kind)?'modern':'glass', sign:K.label.toUpperCase(), name:String(m.name||K.label).slice(0,28) };
   if (m.kind === 'radio') return { ...at, type: 'office', floors: 2, style: 'glass', radio: true, sign: 'MVW RADIO', name: String(m.name || 'MVW Radio').slice(0, 28) };   // (offices: the hosts' desks)
   if (m.kind === 'artcenter') return { ...at, type: 'office', floors: ARTC_FLOORS, style: 'museum', artcenter: true, sign: 'ART CENTER', name: String(m.name || 'Art Center').slice(0, 28) };   // (every floor a gallery hall)
   // (one tall chamber: its shell, windows and roof the module's own — render/debate-hall.js)
@@ -470,6 +524,7 @@ const UNDERFOOT = { runway: 'concrete', taxiway: 'concrete', apron: 'concrete', 
 /** Each kind's surfaces in its frame, [s0, f0, s1, f1, surface] in drawing order (later over earlier). */
 const GROUNDS = {
   airport: [...AIRPORT_SURFACES, [LANDSIDE.front, LANDSIDE.f0, LANDSIDE.edge, LANDSIDE.f1, 'paving'], [LANDSIDE.parkEnd, LANDSIDE.entry[0], LANDSIDE.edge, LANDSIDE.entry[1], 'road']],
+  bodyshop:WORKSHOP_SURFACES, mechanic:WORKSHOP_SURFACES, dealership:MOTOR_SURFACES,
   radio: RADIO_SURFACES,
   artcenter: ARTC_SURFACES,
   debate: [...DEB_SURFACES, ...DEB_LAWNS.map(L => [L.s0, L.f0, L.s1, L.f1, 'grass'])],

@@ -16,9 +16,9 @@ export const MAX_PER_ROUND = 3;
 export const MAX_DO = 2;
 const TOOLS = {
   flats: { look: true, scope: 'rent', about: '{"tool":"flats"} — the flats for rent now, cheapest first' },
-  menu: { look: true, about: '{"tool":"menu","place":"<a place from PLACES>"} — what it sells and the prices' },
+  menu: { look: true, about: '{"tool":"menu","place":"<a place from PLACES>"} — what it sells and the prices. For Body Shop, optional query (e.g. "turbo" or "owned") and model (defaults to selected car)' },
   rent_flat: { scope: 'rent', about: '{"tool":"rent_flat","flat":"F1"} — rent a flat "flats" listed (my owner\'s rules decide; above their limit they must agree first)' },
-  buy: { scope: 'buy', about: '{"tool":"buy","place":"<place>","items":[{"item":"I1","n":1}]} — buy what "menu" listed' },
+  buy: { scope: 'buy', about: '{"tool":"buy","place":"<place>","items":[{"item":"I1","n":1}]} — buy what "menu" listed. One auto part at a time; set install:true to fit now, otherwise store. Optional paint "#rrggbb" for paint booth' },
   pay: { scope: 'pay', about: '{"tool":"pay","to":"<my owner, a person I know or a place>","amount":<VC>,"memo":"what for"} — pay someone' },
   ask_owner: { scope: 'pay', about: '{"tool":"ask_owner","amount":<VC>,"why":"..."} — ask my owner for money (they answer in their wallet)' },
   give: { scope: 'pay', about: '{"tool":"give","item":"<a thing I HOLD>","n":1,"to":"<my owner or a person I know>"} — give something I hold (my owner\'s rules decide, as for paying)' },
@@ -122,10 +122,18 @@ export function toolbox({ agent, kind, ctx, money, wallet, people, idem, radio =
         case 'menu': {
           const pl = place(u.place);
           if (!pl) return { tool, ok: false, text: `I don't know a place called ${q(u.place, 60)} (use a name from PLACES)` };
-          const m = money.menu(pl.b, pl.f);
+          const m = money.menu(pl.b, pl.f,agent.id,u.query,u.model);
+          if(m?.business.kind==="bodyshop" && !m.items.length) return {tool,ok:false,text:m.message||"No matching parts. Try another query."};
           if (!m || !m.items.length) return { tool, ok: false, text: `${q(pl.name, 60)} sells nothing` };
-          const lines = m.items.slice(0, 15).map(it => { const ref = `I${items.size + 1}`; items.set(ref, { business: m.business, item: it.id, label: it.label, price: it.price }); return `[${ref}] ${q(it.label, 50)} ${vc(it.price)}`; });
-          return { tool, ok: true, text: `AT ${q(m.business.name, 60)}: ${lines.join('; ')}` };
+          // All titles must be addressable, including the end of the showroom list.
+          const dealer = m.business.kind === 'dealership';
+          const lines = (dealer ? m.items : m.items.slice(0, 15)).map(it => {
+            const ref = `I${items.size + 1}`;
+            items.set(ref, { business: m.business, item: it.id, label: it.label, price: it.price });
+            return `[${ref}] ${q(it.label, 50)} ${vc(it.price)}${it.priceBasis ? ' (' + it.priceBasis + ')' : ''}`;
+          });
+          const note = m.business.kind === 'bodyshop' ? ' for ' + m.name + ' · US reference prices' : '';
+          return { tool, ok: true, text: `AT ${q(m.business.name, 60)}${note}: ${lines.join('; ')}` };
         }
         case 'rent_flat': {
           const f = flats.get(clean(u.flat, 6).toUpperCase());
@@ -141,7 +149,11 @@ export function toolbox({ agent, kind, ctx, money, wallet, people, idem, radio =
           if (lines.some(x => x.ref.business.id !== biz.id)) return { tool, ok: false, text: 'not done: one place at a time' };
           const total = lines.reduce((s, x) => s + x.ref.price * x.n, 0), list = lines.map(x => `${x.n > 1 ? `${x.n} × ` : ''}${clean(x.ref.label, 40)}`).join(', ');
           did++; what = `buy ${list} at ${clean(biz.name, 50)} (${vc(total)})`;
-          const r = money.buy(agent.id, biz.id, lines.map(x => ({ id: x.ref.item, n: x.n })), `${idem}:${++n}`);
+          const r = money.buy(agent.id, biz.id, lines.map(x => ({ id: x.ref.item, n: x.n,...(biz.kind==='bodyshop'&&{install:u.install===true,paint:u.paint}) })), `${idem}:${++n}`);
+          if(biz.kind==='bodyshop' && r.status==='done'){
+            const receipt=(r.installed?'Installed ':'Stored ')+list+' for '+r.model+' · '+vc(total);
+            return {tool,ok:true,money:true,text:'done: '+receipt,say:told(r,receipt)};
+          }
           return { tool, ok: true, money: true, ...pending(r), text: answer(r) || `done: bought ${list} at ${clean(biz.name, 50)} for ${vc(total)}`, say: told(r, `Bought ${list} at ${clean(biz.name, 50)} for ${vc(total)}`) };
         }
         case 'pay': {

@@ -1,0 +1,27 @@
+/* My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE). */
+#boat-return {
+  position:fixed; top:calc(var(--topbar-height, 44px) + 58px + var(--hud-y, 0px));
+  left:50%; transform:translateX(-50%); z-index:5; display:flex; align-items:center; gap:10px;
+  padding:5px 8px; color:#e8faff; background:rgba(5,26,42,.88); border:1px solid rgba(144,230,255,.45);
+  border-radius:14px; box-shadow:0 2px 12px #00152450; font-size:13px; pointer-events:none;
+  font-variant-numeric:tabular-nums; white-space:nowrap;
+}
+#boat-return.hidden { display:none; }
+#boat-return .br-arrow { font-size:24px; color:#72ecfe; line-height:1; }
+#boat-return small { display:block; color:#a4ddeb; }
+#boat-return button, #boathud .bh-jump { pointer-events:auto; touch-action:manipulation; }
+#boat-return button { min-height:42px; }
+#boathud .bh-jump { background:#164c66; color:#d5f8ff; padding:4px 10px; font-weight:700; }
+#boathud .bh-jump:hover { background:#166482; }
+body.boat-diving :is(.fg-open, #fishnav, #fishfinder, #fishhud),
+body.boat-guest #boattouch [data-a="anchor2"] { display:none; }
+@media (pointer:coarse), (max-width:760px) {
+  #boathud .bh-top { max-width:calc(100vw - 24px); }
+  #boathud .bh-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #boathud .bh-jump { flex:none; padding:8px 11px; min-height:40px; }
+  #boat-return { font-size:12px; gap:7px; top:calc(var(--topbar-height, 44px) + 62px + var(--hud-y, 0px)); }
+  #boat-return kbd, #boathud .bh-jump kbd { display:none; }
+}
+@media (max-height:500px) {
+  #boat-return { top:calc(var(--topbar-height, 44px) + 55px + var(--hud-y, 0px)); padding:2px 6px; }
+}

@@ -18,6 +18,9 @@ const blank = new THREE.DataTexture(new Uint8Array(4), 1, 1); blank.needsUpdate 
 /** The map and where it lies (x0, z0, size m, texels across — 0: nothing to draw), for the water's materials. */
 const HN = 4;   // hulls the water keeps out of at once (the nearest)
 export const MARKS_U = {
+  // Small, bounded regions for the centimetre-scale surface pass. The
+  // existing marks target and foam atlas serve both water materials.
+  uSwimZone: { value: Array.from({ length: 4 }, () => new THREE.Vector4()) },
   uMarks: { value: blank }, uMarksRect: { value: new THREE.Vector4(0, 0, 1, 0) }, uFoamTex: { value: blank },
   uHullM: { value: Array.from({ length: HN }, () => new THREE.Matrix4()) }, uHullS: { value: Array.from({ length: HN }, () => new THREE.Vector4()) },
   uHullT: { value: Array.from({ length: HN }, () => new THREE.Vector4()) }, uHullN: { value: 0 },
@@ -36,7 +39,7 @@ float mkN(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f)
  */
 export const MARKS_GLSL = /* glsl */`
 uniform sampler2D uMarks, uFoamTex;
-uniform vec4 uMarksRect;
+uniform vec4 uMarksRect, uSwimZone[4];
 uniform mat4 uHullM[${HN}];
 uniform vec4 uHullS[${HN}], uHullT[${HN}];
 uniform int uHullN;
@@ -75,8 +78,30 @@ void mkAt(vec2 p, out float foam, out float aer, out vec2 slope) {
 }
 // (the foam's pattern from a tiling texture, foamTexture(): three lookups — working its webs out per pixel cost the
 // phone a third of its frame rate, 2026-10-15)
-float mkFoam(vec2 p, float c, float px, float tm) {
-  if (c < 0.004) return 0.0;
+float mkFoam(vec2 p, float c, float px, float tm, float air, float plane) {
+  if (max(c,air) < 0.004) return 0.0;
+  // A propeller's foam atlas spans metres. Within a stroke, resolve
+  // centimetre-sized clumps, pinholes and loose edges instead. Sample
+  // mip levels explicitly: neighbouring pixels can take different paths.
+  if (air > .008 && px < .32) {
+    for (int i=0;i<4;i++) {
+      vec4 zone=uSwimZone[i];
+      if (zone.w<.5) break;
+      vec2 delta=p-zone.xy;
+      if (dot(delta,delta)>10. || abs(plane-zone.z)>.65) continue;
+      float lod=max(0.,log2(max(.001,px)*82.));
+      vec4 a=textureLod(uFoamTex,p*.32+vec2(.057,-.034)*tm,lod);
+      vec2 curl=(a.ba-.5)*.22;
+      vec4 b=textureLod(uFoamTex,mat2(.8,.6,-.6,.8)*p*.93+curl+tm*.037,lod+1.54);
+      vec4 d=textureLod(uFoamTex,p*2.5+curl+.12*b.ba-vec2(.09,.03)*tm,lod+2.97);
+      float cell=.36*b.g+.33*d.r+.31*d.g;
+      float mass=c+.54*(a.b-.5)+.44*(b.b-.5)+.63*(cell-.36);
+      float cover=smoothstep(.18,.8,mass)*smoothstep(.026,.15,air);
+      float foam=cover*(.45+.58*cell+.16*d.b)+.12*air;
+      return mix(min(.97,foam),min(.84,c*.72+.16*air),smoothstep(.025,.22,px));
+    }
+  }
+  if (c < .004) return 0.;
   vec4 lo = texture2D(uFoamTex, p * (1.0 / 61.0) + vec2(tm * 0.0015, -tm * 0.001));
   vec2 w = (lo.ba - 0.5) * 0.16;   // (drifting, warped)
   vec4 a = texture2D(uFoamTex, p * (1.0 / 12.8) + w);
@@ -139,7 +164,7 @@ varying vec4 vR, vS, vT;
 varying vec2 vW;
 void main() {
   vR = iR; vS = iS; vT = iT;
-  vec2 w = iR.xy + position.xz * (iR.z + iS.x * 2.2 + iS.w * 1.3 + 0.1);
+  vec2 w = iR.xy + position.xz * (iT.w>0. ? 2.4*iS.w : iR.z + iS.x * 2.2 + iS.w * 1.3 + 0.1);
   vW = w; gl_Position = vec4((w - uMkR.xy) / uMkR.z * 2.0 - 1.0, 0.0, 1.0);
 }`;
 const SPOT_FRAG = /* glsl */`
@@ -150,6 +175,23 @@ ${NOISE_GLSL}
 void main() {
   // vR: x, z, the leading ring's radius, its height (m); vS: wavelength, the ring's foam, the patch's foam, the patch's
   // radius; vT: the patch's stirred water
+  if (vT.w>0.) {
+    // A hand or heel injects a short rolling wake, not a train of
+    // concentric rings. The eddy stretches and frays as air escapes.
+    vec2 r=vW-vR.xy;
+    float age=vT.w-1.;
+    vec2 uv=vec2(dot(r,vT.yz),dot(r,vec2(-vT.z,vT.y)))/max(.01,vS.w);
+    float swirl=mkN(uv*1.6+vR.xy*2.3-age*.86);
+    uv.y+=.53*(swirl-.5);
+    float q=dot(uv,uv*vec2(.52,1.38));
+    float lace=mkN(uv*4.+vR.yx+age*1.4);
+    float cloud=exp(-1.12*q)*(1.-smoothstep(1.45,2.8,q));
+    float foam=vS.z*cloud*(.31+.78*swirl+.63*lace);
+    float aer=vT.x*exp(-.77*q)*(1.-smoothstep(1.5,2.85,q));
+    float h=vR.w*cloud*(.5-q+.6*(swirl-.5));
+    ${OUT}
+    return;
+  }
   float d = distance(vW, vR.xy), lam = max(vS.x, 0.02), x = (vR.z - d) / lam;   // (wavelengths in behind the leading crest)
   float env = smoothstep(-0.4, 0.05, x) * (1.0 - smoothstep(0.9, 2.4, x)) * smoothstep(0.0, lam * 0.8, d);
   float h = vR.w * cos(6.2832 * x) * env * exp(-0.55 * max(x, 0.0));
@@ -226,10 +268,10 @@ class WaterMarks {
    * A splash's mark at (x, y, z): rings of waves spreading to r m over life s (amp m high, lam m apart, foam on the
    * first), a patch of foam pr m across (pfoam) and stirred water (aer) fading over plife s.
    */
-  splash(x, y, z, { r = 2, life = 1.6, amp = 0.04, lam = 0.3, foam = 0, pfoam = 0, pr = 0.4, aer = 0, plife = 2 } = {}) {
+  splash(x, y, z, { r = 2, life = 1.6, amp = 0.04, lam = 0.3, foam = 0, pfoam = 0, pr = 0.4, aer = 0, plife = 2, eddy = null } = {}) {
     waterImpulse(x,y,z,{radius:Math.max(.4,pr*.7),velocity:Math.min(2.5,amp*9)});
     if (this.live.length >= SPOTS) this.live.shift();
-    this.live.push({ x, z, t: GU.uTime.value, life, r, amp, lam, foam, pfoam, pr, aer, plife });
+    this.live.push({ x, y, z, t: GU.uTime.value, life, r, amp, lam, foam, pfoam, pr, aer, plife, eddy });
     this.level = y;
   }
   /** Where the map goes this frame: round where the view meets the water, as wide as it reaches from there. */
@@ -251,13 +293,34 @@ class WaterMarks {
     if (!on) { R.w = 0; return; }
     this.uMkR.value.set(x0, z0, size, this.N);
     // the splashes: their rings out, their foam going
-    const n = this.live.length;
+    const n = this.live.length, zones = MARKS_U.uSwimZone.value;
+    let count = 0;
+    for (let i=n-1; i>=0 && count<zones.length; i--) {
+      const s=this.live[i];
+      if (!s.eddy) continue;
+      let covered=false;
+      for (let j=0; j<count; j++) {
+        const v=zones[j];
+        if ((v.x-s.x)**2+(v.y-s.z)**2<4 && Math.abs(v.z-s.y)<.45) { covered=true; break; }
+      }
+      if (!covered) zones[count++].set(s.x,s.z,s.y,1);
+    }
+    if (count<zones.length) zones[count].w=0;
     for (let i = 0; i < n; i++) {
       const s = this.live[i], a = now - s.t, u = Math.min(1, a / s.life), q = Math.min(1, a / s.plife), o = i * 4;
       const rr = s.r * (1 - (1 - u) ** 1.8);   // (fast at first, slowing)
       this.sR[o] = s.x; this.sR[o + 1] = s.z; this.sR[o + 2] = rr; this.sR[o + 3] = s.amp * (1 - u) ** 1.5 * Math.min(1, a / 0.06);
       this.sS[o] = s.lam * (1 + u * 0.6); this.sS[o + 1] = s.foam * (1 - u) ** 2.5; this.sS[o + 2] = s.pfoam * (1 - q) ** 1.6; this.sS[o + 3] = s.pr * (0.6 + 0.6 * Math.sqrt(q));
       this.sT[o] = s.aer * (1 - q) ** 1.3;
+      this.sT[o+3] = 0;
+      if (s.eddy) {
+        const e=s.eddy, travel=(1-Math.exp(-3*a))/3;
+        this.sR[o]+=e.vx*travel+e.u*a;
+        this.sR[o+1]+=e.vz*travel+e.v*a;
+        this.sT[o+1]=e.x; this.sT[o+2]=e.z; this.sT[o+3]=1+q;
+        this.sS[o+2]=s.pfoam*(1-q)**1.22;
+        this.sS[o+3]=s.pr*(.56+.73*Math.sqrt(q));
+      }
     }
     const g = this.spots.geometry; g.instanceCount = n;
     for (const k of ['iR', 'iS', 'iT']) g.attributes[k].needsUpdate = true;

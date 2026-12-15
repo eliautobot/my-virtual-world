@@ -8,6 +8,8 @@
 // Today's city keeps its flat ground: around its rectangle the ground is held at sidewalk height and blends into the
 // natural terrain over a few hundred metres. Edits (terrain brushes, WP4.7) add per-chunk deltas on top later.
 
+import { faultRelief } from './seafloor.js';
+import { fitReceivers, connectReaches } from './river-junctions.js';
 import { TerrainEdits } from './terrain-edits.js';
 import { prepareIsland, chainLandness, chainNatural } from './island-chain.js';
 import { inGridBlock } from './island-build.js';
@@ -16,6 +18,25 @@ import { IslandRoads, BRIDGE_DEPTH, BRIDGE_DECK } from './island-roads.js';
 
 // v2: beaches shelve smoothly into the sea (v1 had a 1 m step at the waterline and a steep sea floor right offshore).
 // v3: rivers run from the mountains to the sea or a lake, in carved channels, with waterfalls where they drop.
+// Raised basalt escarpments leave navigable troughs at the original
+// bathymetric datum. Nothing moves on the island or the coast. Both the
+// rendered bed and ground queries derive their relief from the same field.
+function ridgeWave(radians) {
+  const t=radians*.15915494309189535+.25;
+  const v=1-Math.abs((t-Math.floor(t))*2-1);
+  return 2*v*v*(3-2*v)-1;
+}
+export function oceanRelief(x,z,depth,seed) {
+  if(depth<=17) return 0;
+  const phase=(seed&255)*.024;
+  const folds=ridgeWave(.031*z+phase)+.38*ridgeWave(.055*z+.006*x);
+  const valley=Math.abs(ridgeWave(.013*x+folds+.2*ridgeWave(z*.013+phase+1.571)));
+  const cross=ridgeWave(.048*z-.008*x+phase);
+  const bench=sstep(.06,.94,valley+.08*cross);
+  const rough=ridgeWave(.127*x+.83*folds)*ridgeWave(.178*z+.048*x);
+  return sstep(17,48,depth)*Math.min(.56*depth,34)*
+    (.024+bench*(.68+.17*cross+.025*rough)+.023*(1+rough));
+}
 export const TERRAIN_GENERATOR = 'island-v3';
 const BEACH_L = 0.12, RIVER_BANK = 16, RIVER_SHELF = 2.5, RIVER_CELL = 64, PAD_BLEND = 8, PAD_CELL = 64;
 /** How much wider (m) a river's banks reach where its water is cut below its course (a gorge under a waterfall, _stairs):
@@ -291,7 +312,10 @@ export class Island {
       const Li = chainLandness(c, x, z); if (Li > L) { L = Li; isle = c; }
     }
     // The sea floor: a shallow shelf (about 8 % off a beach), then deeper water further out — continuous with the land.
-    if (L <= 0) return p.seaLevel - 0.4 + (L > -0.1 ? L * 8 : -0.8 + (L + 0.1) * 42) - (L < -0.5 ? (-0.5 - L) * 60 : 0);
+    if (L <= 0) {
+      const depth=.4-(L>-.1 ? L*8 : -.8+(L+.1)*42)+(L<-.5 ? (-.5-L)*60 : 0);
+      return p.seaLevel-depth+oceanRelief(x,z,depth,this.s);
+    }
     if (isle) return chainNatural(isle, x, z, L, p.seaLevel);
     const shore = sstep(0, 0.22, L);
     // A coastal plain around the city: hills start a kilometre or more away from it.
@@ -404,6 +428,8 @@ export class Island {
     if (d <= p.plainMargin) h = p.plainY;
     else {
       h = this.natural(x, z);
+      // Apply sea-floor relief after drainage, only outside the protected plain.
+      if (h < p.seaLevel - 32) h += faultRelief(x, z, p.seaLevel - h, this.s);
       h += this._crags(x, z, h);
       const t = sstep(p.plainMargin, p.plainMargin + p.plainBlend, d);
       if (t < 1) h = lerp(p.plainY, h, t);
@@ -422,11 +448,26 @@ export class Island {
         }
         continue;
       }
-      // (a waterfall's plunge pool: its rock walls rise steeply from the water, the cliff behind the fall among them —
-      // over 4.5 m: sheerer, the ground's 2.4 m grid drew them as a sawtooth of thin spikes; render/rivers.js stands a
-      // clean rock face in front)
-      const qw = k.pool ? (1 + 4.5 / k.r) ** 2 : 1.44;
-      if (q < qw) { const bowl = k.level - k.depth * (1 - q) * (1 - q > 0 ? 1 : 0) - 0.6; h = q < 1 ? Math.min(h, bowl) : lerp(Math.min(h, k.level - 0.6), h, sstep(1, qw, q)); }
+      if (q < 1) {
+        h = Math.min(h, k.level - k.depth * (1 - q) ** 2 - 0.6);
+      } else if (k.pool) {
+        // Only the rock *behind* the fall is a cliff. Let the sidewalls roll
+        // back into the slope, rather than raising a 160 m wall in two cells
+        // all the way round the pool. Keep the original ledge under the lip.
+        const flare = Math.min(GORGE_MAX, k.r * 1.4);
+        const d2 = dx * dx + dz * dz;
+        if (d2 > (k.r * 1.06 + 4.5 + flare) ** 2) continue;
+        const d = Math.sqrt(d2), fx = k.x - k.fall.x, fz = k.z - k.fall.z;
+        const axis = Math.sqrt(fx * fx + fz * fz) || 1;
+        const belowLip = axis + (dx * fx + dz * fz) / axis;
+        // lakeQ uses a distant approximation: use the real shore throughout this blend.
+        const bank = d - k.r * lakeShore(k, Math.atan2(dz, dx));
+        const toe = k.level - 0.6 + sstep(0, 3, bank);
+        const width = 4.5 + flare * sstep(3, 3 + flare * 0.5, belowLip);
+        if (bank < width) h = lerp(Math.min(h, toe), h, sstep(0, width, bank));
+      } else if (q < 1.44) {
+        h = lerp(Math.min(h, k.level - 0.6), h, sstep(1, 1.44, q));
+      }
     }
     // River channels: a rounded trough under the water, a shallow shelf RIVER_SHELF m wide either side of it just under
     // the water's edge, banks sloping back to the land. (The shelf: a coarse ground mesh — a point every ~5 m — never
@@ -558,19 +599,9 @@ export class Island {
       const smooth = smoothCourse(pts, bankAt, endY);
       out.push({ id: `river${out.length + 1}`, pts: smooth.pts, falls: smooth.falls, mouth });
     }
-    // Where a stream joins a river, the two meet at one level: a river higher than the stream where they meet falls to
-    // the stream's level there (else it would stand above the stream's channel beside it); a stream higher than the river
-    // falls into it.
-    for (const T of out) {
-      const M = out.find(R => R.id === T.mouth); if (!M) continue;
-      const tail = T.pts.slice(-30), end = T.pts.at(-1);
-      let j = -1;
-      for (let k = 0; k < M.pts.length && j < 0; k++) { const q = M.pts[k]; for (const t of tail) if (Math.hypot(q.x - t.x, q.z - t.z) < q.w / 2 + t.w / 2 + RIVER_BANK + 6) { j = k; break; } }
-      if (j < 0) continue;
-      if (M.pts[j].y > end.y) { for (let k = j; k < M.pts.length; k++) M.pts[k].y = Math.min(M.pts[k].y, end.y); M.falls = fallsOf(M.pts); }
-      else { let kn = j, dn = Infinity; for (let k = j; k < Math.min(M.pts.length, j + 40); k++) { const d = Math.hypot(M.pts[k].x - end.x, M.pts[k].z - end.z); if (d < dn) { dn = d; kn = k; } } end.y = Math.min(end.y, M.pts[kn].y); T.falls = fallsOf(T.pts); }
-    }
-    const tarns = this._tarns(out), pools = this._stairs(out);
+    const firstJoin = fitReceivers(out);
+    const tarns = this._tarns(out, firstJoin), pools = this._stairs(out);
+    connectReaches(out, tarns, pools);
     const res = { rivers: out, tarns, pools };
     this._pools = pools;
     RIVER_CACHE.set(key, res);
@@ -673,14 +704,14 @@ export class Island {
    * peak; the river leaves it through a notch in its rim. Found once the courses are traced, which never move: only the
    * stretch above the tarn is dropped. Above the snowline they are frozen.
    */
-  _tarns(rivers) {
+  _tarns(rivers, firstJoin) {
     const out = [], RING16 = RING;
     for (const R of rivers) {
-      const s0 = R.pts[0].s;
+      const s0 = R.pts[0].s, join = firstJoin.get(R) ?? Infinity;
       let best = null;
       for (let i = 0; i < R.pts.length - 6 && R.pts[i].s - s0 < 1200; i++) {
         const q = R.pts[i], nx = R.pts[i + 2], l = Math.hypot(nx.x - q.x, nx.z - q.z) || 1, dx = (nx.x - q.x) / l, dz = (nx.z - q.z) / l;
-        if (q.y < 200) break;
+        if (q.y < 200 || q.s >= join) break;
         const r = 30 + hash2(i, Math.floor(s0), this.s + 811) * 16, cx = q.x - dx * r * 1.15, cz = q.z - dz * r * 1.15;
         if (out.some(t => Math.hypot(t.x - cx, t.z - cz) < (t.r + r) * 2.6)) continue;
         // how much of a dam its rim would need (the outlet's side aside), and how deep a cirque behind it
@@ -748,8 +779,20 @@ export class Island {
   /** Water at (x, z): { kind: 'sea' | 'lake', level } or null on dry land (h: the ground there, if already known). */
   waterAt(x, z, h = this.height(x, z)) {
     if (h < this.p.seaLevel) return { kind: 'sea', level: this.p.seaLevel };
-    for (const k of this.lakes) if (!k.frozen && lakeQ(k, x, z) < 1.44 && h < k.level) return { kind: 'lake', level: k.level, id: k.id };   // a frozen tarn is walked on
-    const r = this.riverAt(x, z);
+    let r;
+    for (const k of this.lakes) {
+      if (k.frozen || h >= k.level) continue;   // a frozen tarn is walked on
+      const q = lakeQ(k,x,z);
+      if (q >= 1.44) continue;
+      // The shore apron overlaps the downstream channel. A level pool
+      // must not hold swimmers above an already descending reach.
+      if (k.pool && q >= 1) {
+        r ??= this.riverAt(x,z);
+        if (r && r.river === k.river && r.d < r.width/2 && r.level < k.level && h < r.level) break;
+      }
+      return { kind: 'lake', level: k.level, id: k.id };
+    }
+    r ??= this.riverAt(x, z);
     if (r && r.d < r.width / 2 && h < r.level) return { kind: 'river', level: r.level, id: r.river, flow: { x: r.dx, z: r.dz }, slope: r.slope };
     return null;
   }

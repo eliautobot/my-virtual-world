@@ -11,7 +11,7 @@ import { GU } from './scene.js';
 const CROWNS = 24;
 const PUFF_VERT = /* glsl */`
 attribute vec3 iP, iV;
-attribute vec4 iD;   // size (m), alpha, kind (0 a drop, 1 mist), seed
+attribute vec4 iD;   // size (m), alpha, kind (-1 close bead, 0 a drop, 1 mist), seed
 varying vec2 vQ;
 varying vec4 vD;
 void main() {
@@ -22,10 +22,12 @@ void main() {
   if (iD.z < 0.5) {   // a drop: along its motion on the screen, as long as it goes in a 30th of a second
     vec3 vv = mat3(viewMatrix) * iV; float sp = length(vv.xy);
     if (sp > 0.01) ax = vv.xy / sp;
-    len = s + min(sp * 0.022, 0.4);
+    // Swimmers are seen at arm's length. Limit their shutter streak
+    // to a fraction of a bead instead of stretching it into a dash.
+    len = s + (iD.z < -.5 ? min(sp*.004,s*.72) : min(sp*.022,.4));
   } else { float a = iD.w * 6.2832; ax = vec2(cos(a), sin(a)); }
   vec2 ay = vec2(ax.y, -ax.x);
-  mv.xy += ax * position.y * len + ay * position.x * s * (iD.z < 0.5 ? 0.55 : 1.0);   // (a drop: a thin streak)
+  mv.xy += ax * position.y * len + ay * position.x * s * (iD.z < -.5 ? .85 : iD.z < .5 ? .55 : 1.);   // (a drop: a thin streak)
   gl_Position = projectionMatrix * mv;
 }`;
 const PUFF_FRAG = /* glsl */`
@@ -39,7 +41,12 @@ void main() {
   if (d > 1.0) discard;
   vec3 lit = mix(vec3(0.17, 0.21, 0.27), vec3(0.93, 0.96, 1.0), uDay);
   float a;
-  if (vD.z < 0.5) a = (1.0 - smoothstep(0.3, 1.0, d)) * vD.y;
+  if (vD.z < -.5) {
+    float rim=smoothstep(.31,.78,d);
+    float glint=1.-smoothstep(.06,.57,length(vQ-vec2(-.29,.24)));
+    a=(.53+.23*rim+.58*glint)*(1.-smoothstep(.64,1.,d))*vD.y;
+    lit*=.68+.29*rim+.62*glint;
+  } else if (vD.z < 0.5) a = (1.0 - smoothstep(0.3, 1.0, d)) * vD.y;
   else {   // mist: a ragged cloud, thinner toward its edge
     float n = pN(vQ * 2.4 + vD.w * 31.0) * 0.6 + pN(vQ * 5.1 - vD.w * 17.0) * 0.4;
     a = (1.0 - smoothstep(0.15, 1.0, d + (n - 0.5) * 0.55)) * (0.5 + 0.5 * n) * vD.y;
@@ -119,7 +126,9 @@ class Spray {
     this.age[i] = 0; this.life[i] = life; this.floor[i] = floor; this.a0[i] = alpha; this.ring[i] = ring ? 1 : 0;
   }
   /** A drop at (x, y, z) flying off at (vx, vy, vz) m/s, size m across; it ends when it falls back to the water (floor). */
-  drop(x, y, z, vx, vy, vz, size = 0.05, life = 1.2, floor = y - 0.05, { alpha = 0.6, ring = false } = {}) { this._add(x, y, z, vx, vy, vz, size, life, 0, alpha, floor, ring); }
+  drop(x, y, z, vx, vy, vz, size = 0.05, life = 1.2, floor = y - 0.05, { alpha = 0.6, ring = false, bead = false } = {}) {
+    this._add(x, y, z, vx, vy, vz, size, life, bead ? -1 : 0, alpha, floor, ring);
+  }
   /** A puff of mist, size m across at first, drifting at (vx, vy, vz) and spreading. */
   mist(x, y, z, vx, vy, vz, size = 0.8, life = 1.2, alpha = 0.22) { this._add(x, y, z, vx, vy, vz, size, life, 1, alpha, -1e9, false); }
   /** A splash's crown at (x, y, z): r m round, rising h m, over life s. */

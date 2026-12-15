@@ -16,6 +16,10 @@ import { CATALOG, USES } from '/shared/catalog.js';
 import { PROP } from '/shared/anims.js';
 import { mayEnter } from '../ui/flats.js';
 import { buildGrid, lineFree, walkable, nearestFree, cellCenter, nearWall, wallBetween, furnitureOnly } from '/shared/navgrid.js';
+import { DiveHunt } from './dive-hunt.js';
+import { escapeCourse } from '../render/ocean-habitat.js';
+import { AIR_TIME, resetSwim, startDive, stroke, cycleRate, swimHeight, swimInput } from './swim-motion.js';
+import { bodyWater, braceAtRock, canStep, drift, floatLevel, rockFloor, swimDraft } from '../render/swimmer-contact.js';
 import { STEP, GRAVITY, JUMP_V, topUnder, tallUnder, PARK_EDGE, parkEdgeTop } from '/shared/standable.js';
 import { bridgePiers } from '/shared/island-roads.js';
 import { airPhase, landPhase, hipLift, LAND_T } from './jump-pose.js';
@@ -36,6 +40,7 @@ import { PF_OBSERVING, PF_USING } from '/shared/playerproto.js';
 import { PlayerNav, pushApart, RUN_SPEED } from '/shared/playernav.js';
 import { vehicleRig } from '../../../shared/vehicle-specs.js';
 import { serviceOf } from '../../../shared/robotaxi.js';
+import { carSpec } from '/shared/garage.js';
 import { carModelIndex } from '../render/car-variants.js';
 import { updateCockpitDisplay } from '../render/cockpit-display.js';
 import { Matrix4, Vector3 } from 'three';
@@ -106,6 +111,15 @@ let hash = null, B0 = null, promptT = 0, busy = false, saved = null, driveCam = 
 // touching", not a tap to switch on and another to switch off). The pointer holding each, so another finger lifting elsewhere
 // doesn't let go of it.
 const held = { brake: null, handbrake: null };
+let diveRequested = false;
+const swimTouch = { up:null, down:null };
+let nudge = 0, nudgeTime = 0;
+function releaseSwim() {
+  diveRequested = false;
+  swimTouch.up = swimTouch.down = null;
+  nudge = nudgeTime = 0;
+  E.btns?.querySelectorAll('[data-swim]').forEach(b => b.classList.remove('on'));
+}
 // The shared world (WP1.10): moves go to the server about 10 times a second; it corrects impossible ones.
 const NET = { seq: 0, at: 0, last: '', beatAt: 0 };
 let pnav = null;   // doorways, for the soft push (rebuilt after an edit)
@@ -141,15 +155,25 @@ export function init(a) {
   };
   P.warp = warp;
   P.sitAt = sitAt;
+  // A driver can enter the workshop with a thumb still on the stick.
+  // Don't let that throttle survive the modal or the drive-out button.
+  P.releaseDriveInput = () => {
+    keys.clear(); letGo(); joy.on = false; joy.x = joy.y = 0;
+    const knob = E.joy?.querySelector('i');
+    if (knob) knob.style.transform = '';
+  };
   P.drivingInput = () => {
     const el = document.activeElement, blocked = app.custOpen || busy || ['INPUT','TEXTAREA','SELECT'].includes(el?.tagName) || el?.isContentEditable;
     if (blocked || app.carOccupants?.movingThroughDoor?.()) return { throttle: 0, steer: 0, brake: 1, handbrake: false };
+    const pressure = app.garage?.brake;
+    if (pressure) return { throttle: 0, steer: 0, brake: pressure, handbrake: false };
     return { throttle: clamp(Number(keys.has('KeyW') || keys.has('ArrowUp')) - Number(keys.has('KeyS') || keys.has('ArrowDown')) - (joy.on ? joy.y : 0), -1, 1),
       steer: clamp(Number(keys.has('KeyA') || keys.has('ArrowLeft')) - Number(keys.has('KeyD') || keys.has('ArrowRight')) - (joy.on ? joy.x : 0), -1, 1),
       brake: keys.has('ShiftLeft') || keys.has('ShiftRight') || held.brake !== null ? 1 : 0, handbrake: keys.has('Space') || held.handbrake !== null };   // Shift brakes (as does S); with the throttle from a stop: a burnout
   };
   P.onVehicleEnter = (o = {}) => {   // a car, or an aircraft (player/flight.js: o.keys, its own help)
     if (!P.active) return;
+    resetWater();
     cam.cockpit=false; cam.cabinView=null; cam.setFP(false);   // first person is on foot only (its angle back before the walking camera is kept)
     driveCam ||= { dist: cam.goalDist, pitch: cam.goalPitch, yaw: cam.goalYaw, fov: cam.fovBase ?? app.stage.camera.fov, minDist: cam.minDist, minPitch: cam.minPitch, maxPitch: cam.maxPitch };
     DV.zoomPush = DV.cabinTilt = 0;
@@ -181,6 +205,7 @@ export function init(a) {
   };
   P.refreshVehicleHud = refreshVehicleHud;
   app.player = P;
+  app.diveHunt = new DiveHunt(app);
   buildHud(document.getElementById('ui'));
   rebuildHash();
   app.hooks.key.push(onKey);
@@ -188,7 +213,7 @@ export function init(a) {
   // Driving input leaves the moment the held-key set changes, not on the next frame.
   window.addEventListener('keydown', e => { if (!typing(e) && !e.ctrlKey && !e.metaKey) { keys.add(e.code); if (P.state === 'drive') app.driving?.sendInput(); } });
   window.addEventListener('keyup', e => { keys.delete(e.code); if (P.state === 'drive') app.driving?.sendInput(); });
-  window.addEventListener('blur', () => { keys.clear(); letGo(); });
+  window.addEventListener('blur', () => { keys.clear(); letGo(); releaseSwim(); joy.on = false; });
   bus.on('mode', (m, prev) => { if (m === 'play') enter(); else if (prev === 'play') leave(); });
   bus.on('world', ev => { grids.clear(); pnav = null; if (ev && ev.blds && ev.blds.size) { rebuildHash(); checkGone(ev.blds); } });
   bus.on('decor', () => rebuildHash());
@@ -232,6 +257,7 @@ function correct(m, notice) {
   if (m.placed && E.fade) { E.fade.classList.add('on'); setTimeout(() => E.fade.classList.remove('on'), 380); }   // (shown somewhere: a blink, not a jump)
   if (homeT) { clearTimeout(homeT); homeT = 0; setTimeout(() => { E.fade.classList.remove('on'); busy = false; }, 200); }
   if (!P.active) return;
+  resetWater();
   P.x = m.x; P.z = m.z; P.ctx = m.ctx; P.y = groundY(); P.vx = P.vz = 0; P.tween = null; P.air = false; P.vy = 0;
   if (Number.isFinite(m.y) && m.y > P.y) P.y = supportY(m.y + 0.05);   // standing on something
   if (P.state === 'use') { P.state = 'walk'; P.slot = null; }
@@ -251,7 +277,14 @@ function goHome() {
   setTimeout(() => app.net.send({ t: 'phome' }), 280);
 }
 /** Puts this page's player somewhere (admins: players.warp); used by tests and to help someone in person. */
+function resetWater() {
+  if(P.extra)P.extra.diveKit=undefined;
+  P.swim = P.wade = false; P.wet = null; resetSwim(P); releaseSwim();
+  swimCamera(false);
+  if (E.swim) refreshVehicleHud();
+}
 function warp(x, z, ctx = -1, yaw = null) {
+  resetWater();
   P.x = x; P.z = z; P.ctx = ctx; P.y = groundY(); P.vx = P.vz = 0; P.tween = null; P.air = false; P.vy = 0;
   if (Number.isFinite(yaw)) P.yaw = P.tyaw = yaw;
   if (networked()) app.net.send({ t: 'pwarp', x, z, ctx, yaw: P.yaw, seq: ++NET.seq });
@@ -372,15 +405,41 @@ function blocked(x, z) {
   if (P.ctx >= 0) { const B = bld(P.ctx >> 6); return B ? inBlocked(B, P.ctx & 63, x, z) : false; }
   return outBlocked(x, z);
 }
-function moveBy(dx, dz) {
+function stoneAt(x, z) {
+  return P.ctx === -1 && !nearCity(x, z) ? rockFloor(app.terrain, x, z) : -Infinity;
+}
+function vaultAt(x,z,margin) {
+  if (P.diving && P.wet?.kind === 'sea') return app.terrain.oceanAtlas?.section(x,z,margin);
+}
+function rockClear(x, z, pushing) {
+  const vault = vaultAt(x,z);
+  if (vault && P.y < vault.top-.14 && P.y+1.74 > vault.ceiling) {
+    // Follow a sloping roof or duck a little under a varying ceiling, but never cross a wall.
+    const here = vaultAt(P.x,P.z);
+    if (!here || (P.y >= here.top-.14 ? vault.top > P.y+.26 :
+        !Number.isFinite(vault.ceiling) || P.y+1.5 > vault.ceiling)) return false;
+  }
+  const top = stoneAt(x, z);
+  if (P.diving) {
+    const dx = Math.sin(P.yaw) * .56, dz = Math.cos(P.yaw) * .56;
+    const head = stoneAt(x + dx, z + dz);
+    if (head > P.y + .28 && head > stoneAt(P.x + dx, P.z + dz)) return false;
+  }
+  if (top <= P.y) return true;
+  // Do not let the walk-out-of-a-wall exception, crowd separation, or
+  // current alone carry a swimmer through a stone.
+  const into = pushing && (x - P.x) * P.vx + (z - P.z) * P.vz > 0;
+  return canStep(top, P.y, P.air ? 0 : STEP, !P.air && P.wet, P.swim, P.diving, into);
+}
+function moveBy(dx, dz, pushing = false) {
   const L = Math.hypot(dx, dz); if (L < 1e-5) return 0;
   const n = Math.ceil(L / SUB), sx = dx / n, sz = dz / n, stuck = blocked(P.x, P.z);
   let d = 0;
   for (let k = 0; k < n; k++) {
     // a player who starts inside an obstacle may walk out of it, but never through a wall
-    if ((stuck && !throughWall(P.x, P.z, P.x + sx, P.z + sz)) || !blocked(P.x + sx, P.z + sz)) { P.x += sx; P.z += sz; d += Math.hypot(sx, sz); }
-    else if (!blocked(P.x + sx, P.z)) { P.x += sx; d += Math.abs(sx); P.vz *= 0.6; }
-    else if (!blocked(P.x, P.z + sz)) { P.z += sz; d += Math.abs(sz); P.vx *= 0.6; }
+    if (((stuck && !throughWall(P.x, P.z, P.x + sx, P.z + sz)) || !blocked(P.x + sx, P.z + sz)) && rockClear(P.x + sx, P.z + sz, pushing)) { P.x += sx; P.z += sz; d += Math.hypot(sx, sz); }
+    else if (sx && !blocked(P.x + sx, P.z) && rockClear(P.x + sx, P.z, pushing)) { P.x += sx; d += Math.abs(sx); P.vz *= 0.6; }
+    else if (sz && !blocked(P.x, P.z + sz) && rockClear(P.x, P.z + sz, pushing)) { P.z += sz; d += Math.abs(sz); P.vx *= 0.6; }
     else { P.vx *= 0.3; P.vz *= 0.3; break; }
   }
   return d;
@@ -419,12 +478,23 @@ function supportY(feet = P.y) {
     }
     if (ds.length) top = Math.max(top, topUnder(ds, P.x, P.z, pad, max));
   }
-  return base + Math.max(0, top);
+  return Math.max(base + Math.max(0, top), stoneAt(P.x, P.z));
 }
 // Swimming (2026-10-05): deeper than SWIM_DEPTH the body floats — upright treading water when still (its neck
 // at the surface), prone doing the crawl when moving (its back at the surface) — or dives under; shallower it wades.
-const SWIM_DEPTH = 1.15, SWIM_OUT = 1.0, FLOAT_UP = 1.32, FLOAT_PRONE = 0.93, DIVE = 1.6, DIVE_MIN = 2.0, BREATH = 30;
-const SWIM = 1.25, SWIM_RUN = 2.0;
+const SWIM_DEPTH = 1.15, SWIM_OUT = 1.0;
+function swimCamera(on) {
+  if (!cam) return;
+  cam.surfaceSwim = !!P.swim && !on;
+  if (!!cam.swimView === on) return;
+  cam.swimView = on;
+  const limits = cam.fp ? cam.fpSave : cam;
+  if (limits) {
+    limits.minPitch = on ? -1.3 : saved?.minPitch ?? .12;
+    if (!cam.fp) cam.goalPitch = on ? 0 : Math.max(cam.goalPitch, limits.minPitch);
+    else limits.pitch = on ? .12 : Math.max(limits.pitch, limits.minPitch);
+  }
+}
 /** The water at the player's spot: { level, bed, kind } or null (indoors, dry, or the city). */
 // The bridges' piers (shared/island-roads.js bridgePiers, where render/island-roads.js draws them): walls to anyone
 // under the deck — swimmers and the camera.
@@ -432,15 +502,18 @@ let piersFor = null, piers = [];
 function bridgePiersNow() {
   const I = app.terrain?.ground?.island;
   if (!I?.roads) return [];
+  const layer = app.terrain.roadLayer;
+  if (layer?.roads === I.roads && layer.piers) return layer.piers;
   if (piersFor !== I.roads) { piersFor = I.roads; piers = bridgePiers(I.roads, (x, z) => I.baseHeight(x, z), (x, z) => x >= g.minX && x <= g.maxX && z >= g.minZ && z <= g.maxZ); }
   return piers;
 }
 /** Whether a body at (x, z) with its feet at y (radius pad) is inside a pier (below its top). */
 function inPier(x, z, y, pad) {
   for (const p of bridgePiersNow()) {
-    if (Math.abs(x - p.x) > p.hw + 4 || Math.abs(z - p.z) > p.hw + 4 || y > p.top - 0.3 || y < p.bottom - 3) continue;
+    if (Math.abs(x - p.x) > p.hw + 4 || Math.abs(z - p.z) > p.hw + 4) continue;
+    if (y > p.top - (p.kind === 'abutment' ? .3 : 0) || y < p.bottom) continue;
     const dx = x - p.x, dz = z - p.z, u = dx * p.nx + dz * p.nz, v = -dx * p.nz + dz * p.nx;
-    if (Math.abs(u) < p.hw + pad && Math.abs(v) < p.hd + pad) return true;
+    if (p.round ? dx * dx + dz * dz < (p.hw + pad) ** 2 : Math.abs(u) < p.hw + pad && Math.abs(v) < p.hd + pad) return true;
   }
   return false;
 }
@@ -461,6 +534,17 @@ function deckCamera() {
  *  stays in the room: under the ceiling, inside the outer walls, this side of any inner wall (camera.js distCap). */
 const _cl = { x: 0, z: 0 }, _cp = { x: 0, z: 0 };
 function roomCap(ox, sp, oz, dist) {
+  if (P.diving && !cam.fp && P.ctx === -1) {
+    const limit = Math.min(dist, 14);
+    for (let d = .55; d <= limit; d += .28) {
+      const x = P.x + ox*d, z = P.z + oz*d, y = P.y + .98 + sp*d;
+      const g = app.terrain.ground, under = g.under?.(x,z,y);
+      const vault = vaultAt(x,z,.22);
+      if (vault && y < vault.top+.15 && y > vault.ceiling-.2) return d-.28;
+      if (y < Math.max(under?.h ?? g.height(x,z),stoneAt(x,z)) + .24 || inPier(x,z,y,.2)) return d-.28;
+    }
+    return limit;
+  }
   if (P.ctx < 0 || cam.fp) return dist;
   const B = bld(P.ctx >> 6), f = P.ctx & 63;
   if (!B || B.type === 'park') return dist;
@@ -490,23 +574,39 @@ function deckHere(feet = P.y) { return decks.length && P.ctx < 0 ? deckUnder(dec
 function waterHere() {
   if (P.ctx >= 0 || !app.terrain?.ground || nearCity(P.x, P.z)) return null;
   if (deckHere() !== null) return null;   // on a deck, over the water
-  const u = underDeck(), w = u ? u.water : app.terrain.ground.water(P.x, P.z);
-  return w ? { level: w.level, bed: groundY(), kind: w.kind } : null;
+  const w = bodyWater(app.terrain, P.x, P.y, P.z);
+  return agents.swimmers?.water('local', P.x, P.y, P.z, w) ?? w;
 }
 /** One frame in the water; false when the body is not swimming (gravity and the ground take over). */
-function swimStep(dt, t) {
+function swimStep(dt, t, vy) {
   const w = P.wet = waterHere(), depth = w ? w.level - w.bed : 0, was = P.swim;
   P.wade = !!w && depth > 0.35;
-  if (P.air && w && depth > SWIM_DEPTH && P.y > w.level - FLOAT_UP) return false;   // still coming down into it
-  if (was && w && climbOut(w)) return false;   // up on to a floating dock, or up a pier's ladder
+  if (P.air && w && depth > SWIM_DEPTH && P.y > w.level - swimDraft(P.look.app, 0)) return false;   // still coming down into it
+  if (was && !P.diving && w && climbOut(w)) return false;   // up on to a floating dock, or up a pier's ladder
   P.swim = !!w && depth > (was ? SWIM_OUT : SWIM_DEPTH);
-  if (!P.swim) { if (was) { P.diving = false; refreshVehicleHud(); } return false; }
-  if (!was) { P.air = false; P.vy = 0; P.diving = false; refreshVehicleHud(); }
-  if (P.diving && (t - P.diveT > BREATH || depth < DIVE_MIN - 0.3)) { P.diving = false; refreshVehicleHud(); if (t - P.diveT > BREATH) app.toast('Up for air', '', 1500); }
-  P.swimMove = (P.swimMove || 0) + ((P.speed > 0.3 ? 1 : 0) - (P.swimMove || 0)) * Math.min(1, dt * 2.5);
-  const surface = w.level - (FLOAT_UP + (FLOAT_PRONE - FLOAT_UP) * P.swimMove);
-  const target = P.diving ? Math.max(w.bed - 0.55, w.level - FLOAT_PRONE - DIVE) : surface;
-  P.y += (target - P.y) * Math.min(1, dt * (P.diving ? 2 : 3.5));
+  if (!P.swim) {
+    if (was) { resetSwim(P); releaseSwim(); swimCamera(false); refreshVehicleHud(); }
+    return false;
+  }
+  if (!was) { P.air = false; P.vy = 0; resetSwim(P); refreshVehicleHud(); }
+  const kit=app.dives?.gear;
+  P.kitWater=w.kind;
+  if(P.kit!==kit){P.kit=kit;if(!P.diving)P.airLeft=kit?.air||AIR_TIME;}
+  if(!P.diving || !kit)P.hazard=0;
+  P.bracing = !P.diving && P.speed > .22 && braceAtRock(app.terrain, P.x, P.z, P.yaw, w.level);
+  const before = P.airLeft, level = floatLevel(app.terrain, P.x, P.z, w);
+  const vault = vaultAt(P.x,P.z);
+  P.refilling = P.diving && w.kind === 'sea' && !P.surfacing &&
+    app.terrain.oceanAtlas?.aerated(P.x,P.y+.98,P.z);
+  const water = !vault ? w : !vault.site.cave || P.y >= vault.top-.32 ? { ...w, top:Math.max(w.top,vault.top) } :
+    { ...w, ceiling:vault.ceiling };
+  swimHeight(P, water, level, swimDraft(P.look.app, 0)/1.32, vy, dt, t);
+  if (P.pressure && !P.warnedDepth) app.toast('Pressure limit · Returning to surface', '', 2500);
+  P.warnedDepth=P.pressure;
+  if (before > 0 && P.airLeft === 0) app.toast('Out of air · surfacing', '', 1800);
+  swimCamera(P.diving);
+  P.swimPhase = (P.swimPhase + dt * cycleRate(stroke(P), P.speed)) % 1;
+  updateSwimHud();
   return true;
 }
 /** A swimmer at a floating dock (its deck low over the water) climbs on to it; at a ladder, up it to the pier. */
@@ -515,7 +615,7 @@ function climbOut(w) {
   let top = low !== null && low <= w.level + 0.8 ? low : null;
   if (top === null) for (const L of ladders) if (Math.hypot(P.x - L.x, P.z - L.z) < 1.1) { top = L.top; break; }
   if (top === null) return false;
-  P.y = top; P.swim = false; P.diving = false; P.air = false; P.vy = 0; refreshVehicleHud();
+  P.y = top; P.air = false; P.vy = 0; resetWater();
   return true;
 }
 /** Gravity (2026-10-05, jumping without a physics engine): in the air the body rises and falls; on the ground it
@@ -546,8 +646,11 @@ function outdoorGround() {
 function eyes() {
   if (!P.active || P.state === 'drive' || app.driving?.id || app.driving?.observedDriver) return null;
   const use = P.state === 'use' ? P.useClip : -1;
-  let y = P.y + (use === CLIP.lie ? 0.5 : use >= 0 && SEATED_CLIPS.has(use) ? 1.18 : P.diving ? 0.45 : 1.62);   // (diving: lying along the water)
-  if (P.swim && P.wet) y = Math.min(y, P.wet.level + 0.2);
+  let y = P.y + (use === CLIP.lie ? 0.5 : use >= 0 && SEATED_CLIPS.has(use) ? 1.18 : P.diving ? .99 - .5 * Math.sin(P.swimTilt) : 1.62);   // (diving: lying along the water)
+  if (P.swim && P.wet) {
+    const surface = P.wet.surface ?? P.wet.level;
+    y = P.diving ? Math.min(y, surface - .045) : surface + .18;
+  }
   _eye.x = P.x - Math.sin(cam.yaw) * 0.05; _eye.y = y; _eye.z = P.z - Math.cos(cam.yaw) * 0.05;
   return _eye;
 }
@@ -579,7 +682,7 @@ function spawnPoint() {
 }
 function enter() {
   if (P.active) return;
-  app.stopFollow?.(); select(-1); selectBuilding(-1);
+  resetWater(); app.stopFollow?.(); select(-1); selectBuilding(-1);
   const me = networked() ? app.remote.me : null;
   // A signed-in player appears where it last stood (or at the spawn point), as the server says (I14.12).
   const sp = me ? { x: me.x, z: me.z, ctx: me.ctx, yaw: me.yaw || 0 } : spawnPoint();
@@ -589,7 +692,12 @@ function enter() {
   if (onRoof(P.ctx) && S.focus.b >= 0) setFocus(-1);
   if (S.focus.b >= 0) app.applyFocus();   // full walls and a ceiling in Play mode (main.js wallMode)
   saved = { minDist: cam.minDist, minPitch: cam.minPitch, maxPitch: cam.maxPitch };
-  cam.follow = () => ({ x: P.x, y: P.y + 1.1, z: P.z });
+  cam.follow = () => {
+    // In portrait keep the shoulder visible while leaving the centre clear.
+    const aiming = app.diveHunt?.armed && P.diving && !cam.fp;
+    const k = aiming ? .56 * Math.min(1, app.stage.camera.aspect) : 0;
+    return {x:P.x+k*Math.cos(cam.yaw),y:P.y+(aiming?1.24:P.diving?1:1.1),z:P.z-k*Math.sin(cam.yaw)};
+  };
   cam.panEnabled = false; cam.keysEnabled = false; cam.eReserved = true; cam.minDist = 3;
   cam.goalDist = me && me.cam ? me.cam.dist : 13; cam.goalPitch = me && me.cam ? me.cam.pitch : 0.62;
   cam.fpEye = eyes; cam.onFP = onFirstPerson; cam.distCap = roomCap;
@@ -618,7 +726,7 @@ function leave() {
     app.net.send({ t: 'pcam', dist: cam.goalDist, pitch: cam.goalPitch });
     app.net.send({ t: 'pobserve', on: true });   // the character waits here with an "observing" marker (I14.9)
   }
-  P.active = false;
+  resetWater(); P.active = false;
   closeElevator();
   E.fade.classList.remove('on'); busy = false;
   const k = agents.extra.indexOf(P.extra); if (k >= 0) agents.extra.splice(k, 1);
@@ -657,6 +765,29 @@ function letGo() {
   held.brake = held.handbrake = null;
   E.btns?.querySelector('[data-a="brake"]')?.classList.remove('on'); E.btns?.querySelector('[data-a="jump"]')?.classList.remove('on');
 }
+function toggleFloat() {
+  if (!P.swim) return;
+  if (P.diving) { P.surfacing = true; P.floating = true; }
+  else P.floating = !P.floating;
+}
+function updateSwimHud() {
+  const action=P.diving ? (!app.diveHunt.armed && app.diveHunt.netTarget?'Catch':'') : app.dives?'Dive gear':'';
+  E.kit.hidden=!(action && !P.surfacing);
+  if(E.kit.textContent!==action)E.kit.textContent=action;
+  const status = P.surfacing ? 'Surfacing' : P.diving ? P.depth.toFixed(1) + ' m' : P.floating ? 'Floating' :
+    P.bracing ? 'Climbing' : P.speed > 1.87 ? 'Fast swim' : P.speed > .22 ? 'Swimming' : 'Treading';
+  const readout = status + ' · Air ' + Math.ceil(P.airLeft) + 's';
+  if (E.gauge.textContent !== readout) E.gauge.textContent = readout;
+  E.swim.style.setProperty('--air', (100*P.airLeft/(P.kit?.air||AIR_TIME)).toFixed(1)+'%');
+  E.swim.classList.toggle('low', P.airLeft < 8);
+  E.btns.classList.toggle('submerged', P.diving);
+  E.btns.classList.toggle('interact', !!P.target);
+  E.swim.classList.toggle('prompting', !!P.target && !P.diving);
+  const float = E.btns.querySelector('[data-swim="float"]');
+  const label = P.diving ? 'Surface' : P.floating ? 'Tread' : 'Float';
+  if (float.textContent !== label) float.textContent = label;
+  float.classList.toggle('on', !!P.floating);
+}
 function refreshVehicleHud() {
   if (!E.btns || !E.hud) return;
   const driving = !!(app.driving?.id || app.driving?.observedDriver);
@@ -665,7 +796,12 @@ function refreshVehicleHud() {
   const observing = !!app.driving?.observedDriver;
   for (const b of E.btns.querySelectorAll('button')) b.disabled = observing;
   E.btns.querySelector('[data-a="e"]').textContent = driving ? 'Exit' : 'E';
-  jumpButton.textContent = driving ? 'Handbrake' : P.swim ? (P.diving ? '⤒' : '⤓') : '⤒'; jumpButton.title = driving ? 'Handbrake' : P.swim ? (P.diving ? 'Come up' : 'Dive') : 'Jump';
+  const wet = P.swim && !driving;
+  E.swim.classList.toggle('hidden', !wet);
+  E.btns.classList.toggle('swimming',wet);
+  E.joy.classList.toggle('swimming',wet);
+  for (const b of E.btns.querySelectorAll('[data-swim]')) b.classList.toggle('hidden',!wet);
+  jumpButton.textContent = driving ? 'Handbrake' : '⤒'; jumpButton.title = driving ? 'Handbrake' : 'Jump';
   if (!driving) letGo();
   jumpButton.classList.toggle('on', driving && held.handbrake !== null);
   // On foot the stick runs when pushed all the way, so the third button is Chat (like the sim's); driving, it is Brake.
@@ -673,9 +809,9 @@ function refreshVehicleHud() {
   brakeButton.classList.toggle('on', held.brake !== null);
   const cabin = cockpitAsset(), passenger = app.driving?.passenger && driving;
   E.btns.querySelector('[data-a="view"]').classList.toggle('hidden',!cabin);
-  jumpButton.classList.toggle('hidden',!!passenger);brakeButton.classList.toggle('hidden',!driving||!!passenger);
+  jumpButton.classList.toggle('hidden',!!passenger || wet);brakeButton.classList.toggle('hidden',!driving||!!passenger);
   const text = passenger ? 'Passenger · E or Exit to get out when stopped' : observing ? 'Your vehicle is controlled in another tab' : driving ? (isTouch() ? 'Stick: drive & steer · hold Brake / Handbrake · drag the world: look around · pinch: zoom' : 'W/S throttle, brake & reverse · A/D steer · Shift brake · Space handbrake · mouse: look · scroll: zoom · E exit when stopped')
-    : P.swim ? (isTouch() ? 'Drag the stick to swim · ⤓ dives' : `WASD swim · Shift faster · Space ${P.diving ? 'come up' : 'dive'} · Esc leave`)
+    : wet ? (isTouch() ? 'Steer with stick · drag to aim · slide between Dive and Rise · tap Surface' : 'WASD swim · Mouse aim · Shift fast · C dive · Space rise · F float / surface')
     : isTouch() ? 'Stick: walk (all the way: run) · drag the world: look · E: interact or talk · keep zooming in: first person' : 'Mouse look · WASD walk · Shift run · E interact · Space jump · Z/X/C emotes · scroll in: first person · Esc frees the cursor, again leaves';
   E.hud.querySelector('.keys').textContent = text + (cabin ? (isTouch() ? ' · View or pinch: cockpit / chase' : ' · C / B or zoom: cockpit / chase') : '');
 }
@@ -683,6 +819,8 @@ function updateDriving(dt, t) {
   const d = app.driving.driving || app.driving.observedDriver; if (!d) { P.vx = P.vz = 0; return; }
   if (!driveCam) P.onVehicleEnter();
   cam.driveZoom = driveZoom;
+  const cabin = cam.cockpit && cockpitAsset();
+  const tRoof = cabin?.kind === 'z32' || cabin?.gt;
   P.x = d.x; P.y = d.y; P.z = d.z; P.ctx = -1; P.yaw = P.tyaw = d.yaw + Math.PI / 2; P.speed = Math.abs(d.v);
   // what the driver did to the camera since the last frame: turned or tilted it (the mouse, a finger), zoomed it (the wheel, a pinch)
   const now = performance.now();
@@ -690,7 +828,7 @@ function updateDriving(dt, t) {
     const dy = cam.goalYaw - DV.set.yaw, dp = cam.goalPitch - DV.set.pitch, dz = DV.set.dist > 0 ? cam.goalDist / DV.set.dist : 1;
     if (Math.abs(dy) > 1e-5) { DV.yaw = cam.cockpit ? DV.yaw + dy : angDiff(0, DV.yaw + dy); DV.lookAt = now; }
     if (Math.abs(dp) > 1e-5) {
-      if (cam.cockpit) DV.cabinTilt = clamp(DV.cabinTilt + dp, -.2, .7);
+      if (cam.cockpit) DV.cabinTilt = clamp(DV.cabinTilt + dp, tRoof ? -1.34 : -.2, .7);
       else { DV.pitch = clamp(DV.set.pitch + dp, CHASE_VIEW.pitchMin, CHASE_VIEW.pitchMax); DV.dirty = true; }
       DV.lookAt = now;
     }
@@ -706,12 +844,11 @@ function updateDriving(dt, t) {
   const board=remaining>0&&DV.lookAt<0&&!cam.cockpit?Math.min(1,remaining/.62):0;
   const view=board?{...DV,yaw:-r.seats[r.n].side*board*1.12,zoom:(DV.zoom||1)*(1-.34*board)}:DV;
   const rig = vehicleRig(app.driving.rigs,d), chase = vehicleChaseCamera(d, rig?.halfLength || 2.3, S.world, view);
-  cam.minDist = 1.5; cam.minPitch = CHASE_VIEW.pitchMin; cam.maxPitch = CHASE_VIEW.pitchMax;
+  cam.minDist = 1.5; cam.minPitch = tRoof ? -1.09 : CHASE_VIEW.pitchMin; cam.maxPitch = CHASE_VIEW.pitchMax;
   cam.goalDist = chase.dist; cam.goalPitch = cam.cockpit ? .25 + DV.cabinTilt : chase.pitch;
   cam.goalYaw = cam.yaw + angDiff(cam.yaw, chase.yaw);
   DV.set = { yaw: cam.goalYaw, pitch: cam.goalPitch, dist: cam.goalDist };
   cam.follow = () => chase.focus;
-  const cabin=cam.cockpit && cockpitAsset();
   if(cabin){
     app.traffic.carMatrix(d,eyeMatrix);eyePos.fromArray(cabin.eye);
     eyeLook.fromArray(cabin.aim).sub(eyePos);
@@ -735,9 +872,13 @@ function updateDriving(dt, t) {
     }
     // The cabin faces +Z: screen right is -X, and looking right decreases camera yaw.
     // Limit the stored turn too, so a long drag can't wrap or leave a dead zone on return.
-    DV.yaw = clamp(DV.yaw, offset - 1.45, offset + 1.45);
+    // Allow a glance over the shoulder at the luggage shelf and up through
+    // the T-bar. The usual forward and downward view stays at the same pitch.
+    const turnLimit = tRoof ? 2.68 : 1.45;
+    DV.yaw = clamp(DV.yaw, offset - turnLimit, offset + turnLimit);
     const yaw = DV.yaw - offset + (reverse ? Math.PI : 0), len = eyeLook.z;
-    eyeLook.set(Math.sin(yaw)*len,eyeLook.y-DV.cabinTilt*len,Math.cos(yaw)*len).add(eyePos);
+    const tilt = tRoof && DV.cabinTilt < -.2 ? -.2 + Math.tan(DV.cabinTilt + .2) : DV.cabinTilt;
+    eyeLook.set(Math.sin(yaw)*len,eyeLook.y-tilt*len,Math.cos(yaw)*len).add(eyePos);
     eyePos.applyMatrix4(eyeMatrix);eyeLook.applyMatrix4(eyeMatrix);
     cam.cabinView={eye:eyePos,look:eyeLook};
   }else cam.cabinView=null;
@@ -749,7 +890,13 @@ function updateDriving(dt, t) {
 async function vehicleInteract(target) {
   if (!app.driving || busy) return;
   busy = true;
-  try { if (target.k === 'vehicle') await app.driving.enter(target.car); else await app.driving.exit(); }
+  try {
+    if (target.k !== 'vehicle') await app.driving.exit();
+    else if (app.driving.builds?.get(target.car.id)?.forSale) {
+      if (!app.garage?.available) return app.toast('Sign in with shopping access to browse lot cars.', 'warn');
+      await app.garage.open('dealer', target.car.id);
+    } else await app.driving.enter(target.car);
+  }
   catch (e) { app.toast(e.message || 'Vehicle action was not confirmed', 'bad', 4500); }
   finally { busy = false; promptT = 0; }
 }
@@ -772,34 +919,68 @@ function update(dt, t) {
     if (keys.has('KeyA') || keys.has('ArrowLeft')) ix -= 1;
     if (keys.has('KeyS') || keys.has('ArrowDown')) iz += 1;
     if (keys.has('KeyW') || keys.has('ArrowUp')) iz -= 1;
-    if (joy.on) { ix += joy.x; iz += joy.y; }
+    if (joy.on) {
+      // Small thumb tremors should not break a float or a hover.
+      const m = Math.hypot(joy.x, joy.y);
+      const gain = P.swim ? Math.max(0,m-.13)/(.87*Math.max(m,.001)) : 1;
+      ix += joy.x*gain; iz += joy.y*gain;
+    }
   }
   const mag = Math.min(1, Math.hypot(ix, iz));
   const running = keys.has('ShiftLeft') || keys.has('ShiftRight') || (joy.on && mag > 0.93);
   if (mag > 0.08) { if (P.state === 'use') standUp(); P.emote = null; }
-  let vx = 0, vz = 0;
-  if (mag > 0.08 && P.state !== 'use' && !P.tween) {
+  let vx = 0, vz = 0, vy = 0;
+  if (P.swim && P.wet && !P.tween && P.state !== 'use') {
+    // A very short tap still gives a small change in depth between frames.
+    const up = free && (keys.has('Space') || swimTouch.up !== null || (nudgeTime>0 && nudge>0));
+    const down = free && (keys.has('KeyC') || swimTouch.down !== null || (nudgeTime>0 && nudge<0));
+    nudgeTime = Math.max(0, nudgeTime - dt);
+    // Keep a quick tap between two frames. A held button keeps descending,
+    // but cannot start another dive immediately after a forced ascent.
+    if (diveRequested && free && !up) startDive(P,t);
+    diveRequested = false;
+    if (mag > .08 || down || up) P.floating = false;
+    const input = swimInput(ix,iz,cam.yaw,cam.pitch,Number(up)-Number(down),P.diving,running,joy.on);
+    const fins=P.kit?.boost||1;
+    vx = input.x*fins; vz = input.z*fins; vy = input.y*fins;
+    const towing=app.diveHunt.line.pull;
+    if(towing && !P.surfacing){vx+=towing.x;vz+=towing.z;vy+=towing.y;}
+    if(app.diveHunt.armed)P.tyaw=cam.yaw+Math.PI;
+    else if (mag > .08) P.tyaw = Math.atan2(vx,vz);
+  } else if (mag > 0.08 && P.state !== 'use' && !P.tween) {
     const n = Math.hypot(ix, iz), ux = ix / n, uz = iz / n, c = Math.cos(cam.yaw), s = Math.sin(cam.yaw);
-    const base = P.swim ? (running ? SWIM_RUN : SWIM) * (P.diving ? 0.85 : 1) : (running ? RUN : WALK) * (P.wade ? 0.6 : 1);   // wading: slower
+    const base = (running ? RUN : WALK) * (P.wade ? 0.6 : 1);   // wading: slower
     const dx = ux * c + uz * s, dz = -ux * s + uz * c, sp = base * (joy.on ? Math.max(0.4, mag) : 1);
     vx = dx * sp; vz = dz * sp; P.tyaw = Math.atan2(dx, dz);
   }
   if (cam.fp && P.state !== 'use' && !P.tween) P.tyaw = cam.goalYaw + Math.PI;   // first person: facing the way it looks
-  const k = 1 - Math.exp(-dt * 12);
+  const k = 1 - Math.exp(-dt * (P.swim ? 6.8 : 12));
   P.vx += (vx - P.vx) * k; P.vz += (vz - P.vz) * k;
   let moved = 0;
   if (P.tween) {
     const tw = P.tween, u = Math.min(1, (t - tw.t0) / tw.dur), e = u * u * (3 - 2 * u);
     P.x = tw.x0 + (tw.x1 - tw.x0) * e; P.z = tw.z0 + (tw.z1 - tw.z0) * e; P.y = tw.y0 + (tw.y1 - tw.y0) * e;
     if (u >= 1) P.tween = null;
-  } else if (P.state !== 'use' && Math.abs(P.vx) + Math.abs(P.vz) > 1e-3) moved = moveBy(P.vx * dt, P.vz * dt);
+  } else if (P.state !== 'use') {
+    const flow = (P.swim || P.wade || P.wet?.kind === 'sea') && !P.air && P.ctx === -1 && P.wet ?
+      drift(app.terrain, P.x, P.z, P.wet, t, P.swim, P.diving) : null;
+    const route = P.surfacing && escapeCourse(vaultAt(P.x,P.z),P.y);
+    if (route) {
+      P.vx = route.x; P.vz = route.z;
+      P.tyaw = Math.atan2(route.x,route.z);
+      moved = moveBy(route.x*dt, route.z*dt);
+    } else moved = moveBy((P.vx + (flow?.x || 0)) * dt, (P.vz + (flow?.z || 0)) * dt, mag > .08);
+    // Strokes are relative to the water. A drifting body still treads;
+    // a hard upstream stroke doesn't stop just because it barely advances.
+    if (P.swim) moved = Math.hypot(P.vx, P.vz) * dt;
+  }
   if (P.state !== 'use' && !P.tween) softPush(dt);
   P.dist += moved;
   P.speed += ((dt > 0 ? moved / dt : 0) - P.speed) * (1 - Math.exp(-dt * 10));
   if (P.state !== 'use') P.yaw += angDiff(P.yaw, P.tyaw) * (1 - Math.exp(-dt * 13));
   transitions();
-  if (P.state !== 'use' && !P.tween) { if (!swimStep(dt, t)) fall(dt, t); }
-  if (!cam.fp) deckCamera();
+  if (P.state !== 'use' && !P.tween) { if (!swimStep(dt, t, vy)) fall(dt, t); }
+  if (!cam.fp && !P.diving) deckCamera();
   pose(t);
   // first person: the own body is hidden from its own camera once the camera is nearly in the eyes (others still see it)
   // (at an arcade cabinet the camera is at its screen, inside the player's head: the body is hidden from it too; and at a
@@ -837,11 +1018,9 @@ function pose(t) {
   const landLen = P.speed > 0.5 ? LAND_T * 0.5 : LAND_T, tl = t - P.landT;
   let lift = 0;
   if (P.state === 'use') { clip = P.useClip; ph = t / Math.max(0.3, CLIP_DUR[clip]); prop = P.useProp; }
-  else if (P.swim) {   // swimming: treading water, the crawl, or under water (tools/chars/extra-clips.mjs)
+  else if (P.swim) {   // Surface and submerged motion share a continuous stroke phase.
     P.emote = null;
-    clip = P.diving ? CLIP.swim_under : P.speed > 0.3 ? CLIP.swim : CLIP.swim_idle;
-    const st = CLIP_STRIDE[clip];
-    ph = st > 0 && P.speed > 0.3 ? P.dist / st : t / Math.max(0.3, CLIP_DUR[clip] * (P.diving ? 2.5 : 1));
+    clip = CLIP[app.diveHunt.armed && P.diving && !P.surfacing?'swim_kick':stroke(P)]; ph = P.swimPhase;
   }
   else if (P.air) { clip = CLIP.jump; ph = airPhase(t - P.jumpT); lift = hipLift(ph); }
   else if (P.landT > P.jumpT && tl < landLen) { clip = CLIP.jump; ph = landPhase(tl / landLen); }
@@ -870,6 +1049,8 @@ function pose(t) {
   P.ph = ph;
   const w = Math.max(0, 1 - (t - P.fadeT) / 0.22);
   const X = P.extra;
+  X.diveKit=P.swim?app.dives?.id:undefined;
+  X.swimTilt = P.diving ? (app.diveHunt.armed?app.diveHunt.player.pose:P.swimTilt) : undefined;
   X.x = P.x; X.y = P.y - lift; X.z = P.z; X.yaw = P.yaw; X.clip = clip; X.ph = ph; X.pclip = P.pclip; X.pph = P.pph; X.w = w; X.prop = prop;
   X.flags = P.ctx >= 0 && !onRoof(P.ctx) ? 4 : 0;
   X.food = food; X.food2 = side; X.raw = raw; X.item = item;
@@ -890,7 +1071,18 @@ function findTarget() {
     E.prompt.innerHTML = '<kbd>E</kbd> ' + text; E.prompt.classList.remove('hidden'); return;
   }
   const car = P.state === 'walk' ? drive?.nearby(P) : null;
-  if (car) { E.prompt._h = null; P.target = { k: 'vehicle', car }; E.prompt.innerHTML = '<kbd>E</kbd> ' + (serviceOf(car)||car.driver?'Ride in ':'Drive ') + esc(app.traffic?.assets[carModelIndex(car)]?.cockpit?.name || drive.rigs[car.k]?.kind || 'vehicle'); E.prompt.classList.remove('hidden'); return; }
+  if (car) {
+    E.prompt._h = null;
+    P.target = { k: 'vehicle', car };
+    const build = drive.builds?.get(car.id);
+    const sale = build?.forSale && carSpec(build.model);
+    const model = app.traffic?.assets[carModelIndex(car)]?.cockpit?.name || drive.rigs[car.k]?.kind || 'vehicle';
+    E.prompt.innerHTML = '<kbd>E</kbd> ' + (sale
+      ? 'View ' + esc(sale.name) + ' · ' + sale.price / 100 + ' VC'
+      : (serviceOf(car) || car.driver ? 'Ride in ' : 'Drive ') + esc(model));
+    E.prompt.classList.remove('hidden');
+    return;
+  }
   let best = null, bd = 1e9;
   if (P.state === 'use') { best = { k: 'stand' }; }
   else if (!P.tween) {
@@ -1093,10 +1285,7 @@ async function talk(i) {
 function jump() {
   if (app.driving?.id) return;   // driving, the button is the Handbrake: held (buildHud), not a tap
   if (P.state === 'use' || P.tween || P.air || !E.elev.classList.contains('hidden')) return;
-  if (P.swim) {   // in deep water the jump key dives and comes back up
-    if (!P.diving && P.wet && P.wet.level - P.wet.bed < DIVE_MIN) { app.toast('Too shallow to dive here', '', 1500); return; }
-    P.diving = !P.diving; P.diveT = nowS(); refreshVehicleHud(); return;
-  }
+  if (P.swim) return;
   P.air = true; P.vy = JUMP_V; P.jumpT = nowS(); P.emote = null;
 }
 function emote(n) {
@@ -1160,6 +1349,8 @@ async function ride(f2) {
 function onKey(e) {
   if (!P.active) return false;
   const c = e.code;
+  if (P.swim && app.diveHunt.key(e))return true;
+  if (c === 'KeyJ' && app.garage?.available) { if (!e.repeat) app.garage.open(); return true; }
   if (c === 'KeyY' && app.taxi?.available) { if (!e.repeat) app.taxi.toggle(); return true; }
   if (c === 'Escape') {
     if (app.taxi?.dismiss()) return true;
@@ -1171,7 +1362,10 @@ function onKey(e) {
     else app.setMode('explore');
     return true;
   }
-  if (c === 'KeyE') { if (!e.repeat) interact(); return true; }
+  if (c === 'KeyE') {
+    if (!e.repeat && !(P.diving && app.diveHunt.catchNet())) interact();
+    return true;
+  }
   if (c === 'KeyO' && orderPlace()) { if (!e.repeat) order(); return true; }
   if (c === 'Space') { if (!app.driving?.id && !e.repeat) jump(); return true; }
   if (app.driving?.id) {
@@ -1187,6 +1381,16 @@ function onKey(e) {
     }
     return EAT_CODES.has(c) || ['KeyZ', 'KeyX'].includes(c);
   }
+  if (P.swim) {
+    if (c === 'KeyF') { if (!e.repeat) toggleFloat(); return true; }
+    if (c === 'KeyC') {
+      if (!e.repeat && !P.diving) {
+        if (P.wet.level - P.wet.bed < 1.65) app.toast('Too shallow to dive', '', 1300);
+        else diveRequested = true;
+      }
+      return true;
+    }
+  }
   if (c === 'KeyZ') { if (!e.repeat) emote('wave'); return true; }
   if (c === 'KeyX') { if (!e.repeat) emote('dance'); return true; }
   if (c === 'KeyC') { if (!e.repeat) emote('clap'); return true; }
@@ -1196,6 +1400,15 @@ function onKey(e) {
 function buildHud(root) {
   const keysHtml = 'Mouse look · <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> walk · <kbd>Shift</kbd> run · <kbd>E</kbd> interact · <kbd>Space</kbd> jump · <kbd>Z</kbd> wave · <kbd>X</kbd> dance · <kbd>C</kbd> clap · <kbd>Esc</kbd> frees the cursor, again leaves';
   E.hud = root.appendChild(h(`<div id="phud" class="hidden"><div class="prompt hidden"></div><div class="keys">${isTouch() ? 'Stick: walk (all the way: run) · drag the world: look · E: interact or talk' : keysHtml}</div></div>`));
+  E.swim = E.hud.appendChild(h('<div class="swim-meter hidden"><span></span><i></i><small class="ocean-log"></small></div>'));
+  E.gauge = E.swim.querySelector('span');
+  E.kit=E.swim.appendChild(h('<button class="dive-action" type="button" hidden></button>'));
+  E.kit.onpointerdown=e=>e.stopPropagation();
+  E.kit.onclick=e=>{
+    e.stopPropagation();
+    if(P.diving)app.diveHunt.catchNet();
+    else if(P.swim){cam.unlockMouse();app.fishStore?.open('dive');}
+  };
   E.prompt = E.hud.querySelector('.prompt');
   E.bar = root.appendChild(h('<div id="playbar" class="panel hidden"><span class="pn"></span><button class="btn small home" title="Go home: your flat, a building on your lot, or the starting point" aria-label="Go home">🏠<span class="pl"> Go home</span></button><button class="btn small primary order hidden" title="Order something to eat or drink here (O)" aria-label="Order">🧾<span class="pl"> Order</span></button><button class="btn small look" title="Change how you look" aria-label="My look">🎨<span class="pl"> My look</span></button><button class="btn small leave" title="Leave Play mode (Esc)" aria-label="Leave">✕<span class="pl"> Leave</span></button></div>'));
   E.pn = E.bar.querySelector('.pn');
@@ -1210,7 +1423,7 @@ function buildHud(root) {
   E.elevGrid.onclick = e => { const b = e.target.closest('[data-f]'); if (b) ride(+b.dataset.f); };
   E.fade = root.appendChild(h('<div id="fade"></div>'));
   E.joy = root.appendChild(h('<div id="joy" class="hidden"><i></i></div>'));
-  E.btns = root.appendChild(h('<div id="pbtns" class="hidden"><button class="btn" data-a="e" title="Interact">E</button><button class="btn" data-a="jump" title="Jump">⤒</button><button class="btn hidden" data-a="brake" title="Brake (hold; with the stick forward from a stop: burnout)">Brake</button><button class="btn hidden" data-a="view" title="Cockpit / chase camera">View</button><button class="btn chat" data-a="chat" title="Chats with your agents">💬</button></div>'));
+  E.btns = root.appendChild(h('<div id="pbtns" class="hidden"><button class="btn" data-a="e" title="Interact">E</button><button class="btn hidden" data-swim="up" aria-label="Swim up"><span aria-hidden="true">↑</span>Rise</button><button class="btn hidden" data-swim="down" aria-label="Dive"><span aria-hidden="true">↓</span>Dive</button><button class="btn hidden" data-swim="float">Float</button><button class="btn" data-a="jump" title="Jump">⤒</button><button class="btn hidden" data-a="brake" title="Brake (hold; with the stick forward from a stop: burnout)">Brake</button><button class="btn hidden" data-a="view" title="Cockpit / chase camera">View</button><button class="btn chat" data-a="chat" title="Chats with your agents">💬</button></div>'));
   const knob = E.joy.querySelector('i');
   const moveJoy = e => {
     const r = E.joy.getBoundingClientRect(), r0 = r.width / 2;
@@ -1224,10 +1437,17 @@ function buildHud(root) {
   const endJoy = e => { if (e.pointerId !== joy.id) return; joy.on = false; joy.x = joy.y = 0; knob.style.transform = ''; };
   E.joy.addEventListener('pointerup', endJoy);
   E.joy.addEventListener('pointercancel', endJoy);
+  E.joy.addEventListener('lostpointercapture', endJoy);
+  window.addEventListener('blur', () => { knob.style.transform = ''; });
   // Driving, Brake and Handbrake are on while a finger is on them and off the moment it lifts (the button keeps the finger
   // that pressed it, so a thumb sliding a little off it while braking still brakes).
   const hold = (k, b, e) => { held[k] = e.pointerId; try { b.setPointerCapture?.(e.pointerId); } catch { /* lifted already */ } b.classList.add('on'); app.driving?.sendInput?.(); };
   const release = e => {
+    for (const dir of ['up','down']) if (swimTouch[dir] === e.pointerId) {
+      swimTouch[dir] = null;
+      if (e.type !== 'pointerup') { nudgeTime = 0; diveRequested = false; }
+      E.btns.querySelector('[data-swim="'+dir+'"]').classList.remove('on');
+    }
     let changed = false;
     for (const k of ['brake', 'handbrake']) if (held[k] !== null && held[k] === e.pointerId) { held[k] = null; changed = true; }
     if (!changed) return;
@@ -1236,9 +1456,39 @@ function buildHud(root) {
     app.driving?.sendInput?.();
   };
   for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) E.btns.addEventListener(ev, release);
+  function setDepth(dir, pointerId) {
+    swimTouch[dir] = pointerId;
+    nudge = dir === 'up' ? 1 : -1;
+    nudgeTime = .16;
+    diveRequested = dir === 'down' && !P.diving;
+    E.btns.querySelector('[data-swim="'+dir+'"]').classList.add('on');
+  }
+  // Keep capture on the original button so a thumb can slide across
+  // the depth rocker without losing the other thumb's steering input.
+  E.btns.addEventListener('pointermove', e => {
+    if (!P.diving) return;
+    const from = swimTouch.down === e.pointerId ? 'down' : swimTouch.up === e.pointerId ? 'up' : null;
+    if (!from) return;
+    const to = from === 'up' ? 'down' : 'up';
+    const button = E.btns.querySelector('[data-swim="'+to+'"]');
+    const r = button.getBoundingClientRect();
+    if (e.clientX < r.left-9 || e.clientX > r.right+9 || e.clientY < r.top || e.clientY > r.bottom) return;
+    swimTouch[from]=null;
+    E.btns.querySelector('[data-swim="'+from+'"]').classList.remove('on');
+    setDepth(to,e.pointerId);
+  });
   E.btns.addEventListener('pointerdown', e => {
-    const b = e.target.closest('[data-a]'); if (!b) return;
+    const b = e.target.closest('[data-a],[data-swim]'); if (!b) return;
     e.preventDefault();
+    if (b.dataset.swim && P.swim) {
+      if (b.dataset.swim === 'float') { releaseSwim(); toggleFloat(); return; }
+      if (swimTouch.up !== null || swimTouch.down !== null) return;
+      if (b.dataset.swim === 'down' && P.wet.level-P.wet.bed < 1.65) {
+        app.toast('Too shallow to dive', '', 1300); return;
+      }
+      setDepth(b.dataset.swim,e.pointerId);
+      b.setPointerCapture?.(e.pointerId); return;
+    }
     if (b.dataset.a === 'e') interact();
     else if (b.dataset.a === 'jump') { if (app.driving?.id) hold('handbrake', b, e); else jump(); }
     else if (b.dataset.a === 'brake') { if (app.driving?.id) hold('brake', b, e); }

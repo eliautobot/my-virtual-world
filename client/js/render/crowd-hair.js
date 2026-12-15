@@ -8,9 +8,9 @@ import { groomMesh } from '../builder/groom-shade.js';
 function toCrowd(raw, man, style) {
   const n = raw.tone.length;
   const scaled = raw.position.map(v => v * man.scale);
-  const g = groomMesh({ ...raw, position: scaled });
+  const g = groomMesh({ ...raw, position: scaled }, man.scale);
   const col = new Uint8Array(n * 4), mask = new Uint8Array(n * 4);
-  const weights = new Uint8Array(n * 4), limb = new Float32Array(n * 2);
+  const weights = new Uint8Array(n * 4), limb = raw.aux || new Float32Array(n * 2);
   const [r, green, b] = man.tints.hair, dye = new T.Color();
   for (let i = 0; i < n; ++i) {
     const j = i * 4, x = raw.tone[i];
@@ -19,7 +19,7 @@ function toCrowd(raw, man, style) {
     weights[j + 1] = w1;
     weights[j + 2] = w2;
     mask[j] = 2; // hair
-    limb[i * 2 + 1] = 1;
+    if (!raw.aux) limb[i * 2 + 1] = 1;
     dye.setRGB(r * x, green * x * .99, b * x * .971).convertLinearToSRGB();
     col[j] = Math.min(255, Math.round(255 * dye.r));
     col[j + 1] = Math.min(255, Math.round(255 * dye.g));
@@ -30,10 +30,10 @@ function toCrowd(raw, man, style) {
   g.setAttribute('aW', new T.BufferAttribute(weights, 4, true));
   g.setAttribute('aCol', new T.BufferAttribute(col, 4, true));
   g.setAttribute('aMask', new T.BufferAttribute(mask, 4, true));
-  g.setAttribute('aLimb', new T.BufferAttribute(limb, 2));
+  if (!raw.aux) g.setAttribute('aLimb', new T.BufferAttribute(limb, 2));
   g.setAttribute('aInfo', new T.BufferAttribute(new Float32Array(n * 3), 3));
   g.setAttribute('aCov', new T.BufferAttribute(new Float32Array(n * 2), 2));
-  g.setAttribute('aDeep', new T.BufferAttribute(new Float32Array(n * 3), 3));
+  if (!raw.flow) g.setAttribute('aDeep', new T.BufferAttribute(new Float32Array(n * 3), 3));
   g.userData.groom = style;
   return g;
 }

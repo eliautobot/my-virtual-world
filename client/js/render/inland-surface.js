@@ -3,6 +3,7 @@
 // sliced between frames; all affected meshes and their filter publish together.
 import * as THREE from 'three';
 import {refineInlandGeometrySteps} from './inland-tessellation.js';
+import {fitPoolMesh} from './pool-outlet.js';
 import {inlandEdgeSpacing} from './inland-resolution.js';
 export class InlandSurface {
  constructor(fluid,field,riverMesh){
@@ -12,9 +13,24 @@ export class InlandSurface {
  }
  get geometry(){return this.primary?.geometry;}
  get triangles(){return this.stats.localTriangles;}
- add(mesh){if(!this.sources.has(mesh)){this.sources.set(mesh,{original:mesh.geometry,refined:null,key:null});this.sourceEpoch++;this.cancelPending();this.resolution.z=6;this.dirty=true;}}
+ add(mesh){
+  if(this.sources.has(mesh))return;
+  fitPoolMesh(mesh,this.fluid.index);
+  // Terrain workers send cloned lake records. Match by stable id so the
+  // solver sees exactly the polygon that will be drawn, including edits.
+  const {lake,rim}=mesh.userData;
+  if(rim){this.fluid.domain.rims.set(lake.id,rim);this.fluid.invalidate();}
+  this.sources.set(mesh,{original:mesh.geometry,refined:null,key:null});
+  this.sourceEpoch++;this.cancelPending();this.resolution.z=6;this.dirty=true;
+ }
  source(mesh){return this.sources.get(mesh)?.original||mesh.geometry;}
- remove(mesh){const q=this.sources.get(mesh);if(!q)return;mesh.geometry=q.original;q.refined?.dispose();this.sources.delete(mesh);this.sourceEpoch++;this.cancelPending();this.dirty=true;}
+ remove(mesh){
+  const q=this.sources.get(mesh);if(!q)return;
+  const {lake,rim}=mesh.userData;
+  if(rim&&this.fluid.domain.rims.get(lake.id)===rim){this.fluid.domain.rims.delete(lake.id);this.fluid.invalidate();}
+  mesh.geometry=q.original;q.refined?.dispose();this.sources.delete(mesh);
+  this.sourceEpoch++;this.cancelPending();this.dirty=true;
+ }
  key(mesh,q,rect,resolution){return[this.bedEpoch,rect.x,rect.z,rect.size,...resolution.toArray(),q.original.attributes.position.version,q.original.attributes.aBed?.version,...mesh.matrixWorld.elements].join(':');}
  start(){
   const f=this.fluid,rect={x:f.x,z:f.z,size:f.size},resolution=this.desired.clone(),bed=f.renderBedSnapshot(),items=[];

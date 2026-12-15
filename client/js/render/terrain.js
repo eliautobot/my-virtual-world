@@ -10,6 +10,9 @@ import { GU, wettable } from './scene.js';
 import { terrainChannel } from './terrain-channel.js';
 import { beginPool, selectRoot, finishPool } from './scatter-stream.js';
 import { Ocean, shoreFoam, underwater } from './water.js';
+import { OceanAtlas } from './ocean-habitat.js';
+import { bankStone } from './river-boulders.js';
+import { fitLakeRim } from './inland-domain.js';
 import { inlandWater } from './inland-water.js';
 import { InlandWaves } from './inland-waves.js';
 import { WaterDisturbances } from './water-disturbances.js';
@@ -35,7 +38,7 @@ import { hasCity } from '/shared/city.js';
 import { bus } from '../core/state.js';
 import { hullsUpdate } from './water-marks.js';
 import { toWorld } from '/shared/geom.js';
-import { CHUNK_M, tarnShore, lakeShore } from '/shared/terrain.js';
+import { CHUNK_M, tarnShore } from '/shared/terrain.js';
 import { ECO_MARGIN } from '/shared/biome.js';
 import { fadeable, FADE_S, FADE_GLSL, holeable, holeUniforms, HOLE_N } from './fade.js';
 
@@ -88,6 +91,7 @@ export class Terrain {
   constructor(stage, world, { quality = 'high', groundY = 0.15 } = {}) {
     this.stage = stage; this.world = world; this.cfg = Q[quality] || Q.high; this.quality = quality;
     this.params = world.terrain;
+    this.oceanAtlas = new OceanAtlas(this);
     this.group = new THREE.Group(); this.group.name = 'terrain';
     this.tiles = new Map();          // key → { mesh, scatter: [meshes], level, tx, tz, box }
     this.pending = new Map();        // key → requested
@@ -108,7 +112,7 @@ export class Terrain {
     // the ground's costliest detail drawn once into textures (render/ground-bake.js; render flag 'bake')
     if (rf('bake')) { try { this.bake = bakeGround(stage.renderer, quality === 'high' ? 1024 : 512); } catch (e) { console.warn('[mvw] ground bake failed; drawing it per pixel', e); this.bake = null; } }
     this.uw = (m, o) => underwater(m, world.terrain.seaLevel, o);
-    this.groundMat = map => this.uw(groundDetail(shoreFoam(wettable(new THREE.MeshStandardMaterial({ vertexColors: !map, roughness: 0.96, metalness: 0 }), { darken: 0.22, gloss: 0.35 }), world.terrain.seaLevel, this.uSurf, this.sea.u), { lite: quality !== 'high', standing: quality !== 'low', sea: world.terrain.seaLevel, map, bake: this.bake?.texture || null }));
+    this.groundMat = map => this.uw(groundDetail(shoreFoam(wettable(new THREE.MeshStandardMaterial({ vertexColors: !map, roughness: 0.96, metalness: 0 }), { darken: 0.22, gloss: 0.35 }), world.terrain.seaLevel, this.uSurf, this.sea.u), { lite: quality !== 'high', standing: quality !== 'low', sea: world.terrain.seaLevel, map, bake: this.bake?.texture || null }), { floor:true });
     // Several workers build tiles side by side (2026-10-03: crossing the map took seconds): as many as the device
     // has cores to spare, up to four. The first also answers depth maps and map pictures.
     // (?tw=n for a test)
@@ -124,7 +128,14 @@ export class Terrain {
     this.detailReady = [];
     this.disturbances=new WaterDisturbances({quality,level:world.terrain.seaLevel,
       levelAt:(x,z)=>this.ground?.water(x,z)?.level??null,
-      flowAt:(x,z,t)=>this.ground?.water(x,z)?.kind==='river'?this.rivers?.flowIndex.sample(x,z,t)?.current:null,
+      flowAt:(x,z,t)=>{
+        const w=this.ground?.water(x,z),r=this.rivers;
+        if(!r||!w||w.kind==='sea')return null;
+        const channel=r.flowIndex.sample(x,z,t);
+        if(channel&&Math.abs(channel.level-w.level)<1)return channel.current;
+        const q=r.fluid.sample(x,z,w.level);
+        return q?.weight?{x:q.u*q.weight,z:q.v*q.weight}:null;
+      },
       onImpulse:(x,z,level,options)=>this.ground?.water(x,z)?.kind!=='sea'&&this.rivers?.fluid.impulse(x,z,level,options)});
     this.buildOcean();
     this.mat = this.groundMat(null);
@@ -145,7 +156,7 @@ export class Terrain {
       }
       if (island.roads) {
         const { IslandRoadsLayer } = await import('./island-roads.js');
-        this.roadLayer = new IslandRoadsLayer(island.roads, { cityRect: this.hole, seabed: (x, z) => island.baseHeight(x, z), extraCuts: await this.cityCuts(), ground: (x, z) => this.pointHeight(x, z) });
+        this.roadLayer = new IslandRoadsLayer(island.roads, { cityRect: this.hole, seabed: (x, z) => island.baseHeight(x, z), waterDepth: (x,z) => island.waterDepth(x,z), extraCuts: await this.cityCuts(), ground: (x, z) => this.pointHeight(x, z) });
         this.group.add(this.roadLayer.group);
       }
       this.buildYards();
@@ -182,15 +193,17 @@ export class Terrain {
     // (a new dock's benches) — is laid again on it (2026-10-15, the product owner: a marina placed showed neither until
     // a reload)
     bus.emit('ground');
-    if (editChanges.some(e => e.kind !== 'plant' && e.kind !== 'clear')) {
+    const bedChanged = editChanges.some(e => e.kind !== 'plant' && e.kind !== 'clear') || isleChanges.length > 0;
+    if (bedChanged) {
       // Re-sample the edited bed even if the viewer hasn't moved since the stroke.
       this.depthAt = this.depthAtN = null;
       this.rivers?.refreshBed?.(island, editChanges);
       this.setLakes(island.lakes, editChanges);
     }
-    if (changed.length) {
+    if (changed.length || bedChanged) {
+      if (!bedChanged) this.rivers?.fluid.invalidate(island.withoutBridges());
       if (this.roadLayer) { this.group.remove(this.roadLayer.group); this.roadLayer.dispose(); this.roadLayer = null; }
-      if (island.roads) { const { IslandRoadsLayer } = await import('./island-roads.js'); this.roadLayer = new IslandRoadsLayer(island.roads, { cityRect: this.hole, seabed: (x, z) => island.baseHeight(x, z), extraCuts: await this.cityCuts(), ground: (x, z) => this.pointHeight(x, z) }); this.group.add(this.roadLayer.group); }
+      if (island.roads) { const { IslandRoadsLayer } = await import('./island-roads.js'); this.roadLayer = new IslandRoadsLayer(island.roads, { cityRect: this.hole, seabed: (x, z) => island.baseHeight(x, z), waterDepth: (x,z) => island.waterDepth(x,z), extraCuts: await this.cityCuts(), ground: (x, z) => this.pointHeight(x, z) }); this.group.add(this.roadLayer.group); }
     }
     // Tiles touching what changed (road corridors, junction pads and grading blend; building pads) are rebuilt.
     const pad = 60, boxes = [];
@@ -302,13 +315,26 @@ export class Terrain {
     } else {
       // Sim's clearance contracts as the orbit closes in; Play keeps 2.5 m. A held shot (PC, arcade,
       // catch) always glides to its own clearance.
-      const clearance = THREE.MathUtils.lerp(cc?.clearance ?? 2.5, 0.35, held);
+      // At swimming distance the walking clearance could lift the
+      // camera enough to hide the player behind a phone's controls.
+      const clearance = THREE.MathUtils.lerp(cc?.surfaceSwim ? 1.32 : cc?.clearance ?? 2.5, 0.35, held);
       h = this.surfaceAt(p.x, p.z) + clearance * (1 - fp);
+    }
+    if (cc?.swimView) {
+      const under = this.ground.under?.(p.x,p.z,p.y);
+      h = (under?.h ?? this.ground.height(p.x,p.z)) + .21;
+      const water = under ? under.water : this.ground.water(p.x,p.z);
+      const level = water?.kind === 'sea' ? this.sea.coast?.surfaceAt(p.x,p.z,water.level) ?? water.level : water?.level;
+      if (!held && water && cc.aim.y < level - .2 && p.y > level - .18) {
+        p.y = level - .18;
+        if (!fp) camera.lookAt(cc.aim);
+        camera.updateMatrixWorld();
+      }
     }
     if (p.y < h) {
       p.y = h;
       // A lift after the orbit was aimed used to push its subject out of frame.
-      if (cc?.freeOrbit && !held) camera.lookAt(cc.aim);
+      if ((cc?.freeOrbit || (cc?.swimView || cc?.surfaceSwim) && !fp) && !held) camera.lookAt(cc.aim);
       camera.updateMatrixWorld();
     }
   }
@@ -355,13 +381,11 @@ export class Terrain {
       }
       // rings round the middle out past the wandering shore (shared/terrain.js lakeShore), each vertex knowing how far
       // its bed lies under the water (aBed: the ground's height less the water's, negative under water)
-      const R = k.r * (k.tarn ? 1.38 : 1.32), NR = Math.max(10, Math.round(R / 5)), NS = 72, pos = [], edge = [], bed = [], uv = [], idx = [];
+      const rim = fitLakeRim(k, island);
+      const R = k.r * (k.tarn ? 1.38 : 1.32), NR = Math.max(10, Math.round(R / (k.pool ? 2 : 5))), NS = rim.length, pos = [], edge = [], bed = [], uv = [], idx = [];
       pos.push(0, 0, 0); edge.push(0); uv.push(0, 0); bed.push(island.height(k.x, k.z) - k.level);
-      const oa = k.outlet ? Math.atan2(k.outlet.z - k.z, k.outlet.x - k.x) : null;
       for (let i = 1; i <= NR; i++) for (let j = 0; j < NS; j++) {
-        const a = j / NS * Math.PI * 2, f = i / NR;
-        let ext = R * lakeShore(k, a);
-        if (oa !== null) { let da = Math.abs(a - oa); if (da > Math.PI) da = 2 * Math.PI - da; if (da < 0.5) ext = Math.min(ext, k.r * (1.17 + (1.38 - 1.17) * (da / 0.5) ** 2)); }   // a tarn's outlet
+        const a = j / NS * Math.PI * 2, f = i / NR, ext = rim[j];
         const x = Math.cos(a) * ext * f, z = Math.sin(a) * ext * f;
         pos.push(x, 0, z); edge.push(f); uv.push(x / 6, z / 6); bed.push(island.height(k.x + x, k.z + z) - k.level);
       }
@@ -373,7 +397,7 @@ export class Terrain {
       geo.setAttribute('normal', new THREE.Float32BufferAttribute(new Float32Array(pos.length).map((_, q) => (q % 3 === 1 ? 1 : 0)), 3));
       geo.setAttribute('aEdge', new THREE.Float32BufferAttribute(edge, 1)); geo.setAttribute('aBed', new THREE.Float32BufferAttribute(bed, 1));
       geo.setIndex(idx); geo.computeBoundingSphere();
-      const m = new THREE.Mesh(geo, this.lakeMat); m.position.set(k.x, k.level, k.z); m.renderOrder = 1; m.receiveShadow = true; m.userData.r = k.r; m.userData.lake = k;
+      const m = new THREE.Mesh(geo, this.lakeMat); m.position.set(k.x, k.level, k.z); m.renderOrder = 1; m.receiveShadow = true; m.userData.r = k.r; m.userData.lake = k; m.userData.rim = rim;
       m.onBeforeRender = hullsUpdate;   // (the boats' hulls it keeps out of)
       this.group.add(m); this.lakes.push(m);this.rivers?.surface?.add(m);
     }
@@ -451,7 +475,7 @@ export class Terrain {
       // grass and petals are lit from the sky on both faces (no dark undersides)
       if (grass || canopy) { const pc = m.onBeforeCompile; m.onBeforeCompile = (sh, r) => { pc(sh, r); sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\n  normal = normalize(vNormal);'); }; }
       m.customProgramCacheKey = () => `nature-v2-${!!canopy}-${horizon}-${reach}-${this.quality}-${stalk}-${sway}-${grass}-${snowy}${reef ? '-reef' : ''}`;
-      return this.uw(reef ? m : wettable(m, { darken: snowy ? 0.32 : 0.14, gloss: snowy ? 0.6 : 0.32 }), reef ? { clarity: 1.15 } : undefined);   // (the reefs' corals keep more of their colours under the water)
+      return this.uw(reef ? m : wettable(m, { darken: snowy ? 0.32 : 0.14, gloss: snowy ? 0.6 : 0.32 }), reef ? { clarity: 2.25, coral:true } : undefined);   // (the reefs' corals keep more of their colours under the water)
     };
     const palms = natural({ sway: 'palm', canopy: palmMap() });
     const layered = natural({ sway: 1, canopy: canopyMap() });
@@ -484,6 +508,8 @@ export class Terrain {
     this.kinds = {
       tree: wood('tree', 0.42), tree2: wood('tree2', 0.22), birch: wood('birch', 0.16),
       conifer: wood('conifer', 0.60), bush: wood('bush', 0.4),
+      waterStone: { near: bankStone(0), far: bankStone(0,true), lodR: 90, mat: still, share: 0.06 },
+      waterSlab: { near: bankStone(1), far: bankStone(1,true), lodR: 90, mat: still, share: 0.06 },
       rock: { near: M.rock.near, far: M.rock.far, lodR: 65, mat: still, share: 0.15 },
       grass: { hero: meadowPlant('grass'), heroR: high ? 18 : 11, near: M.grass.near, mat: grassy, grass: true, share: 1 },
       flower: { hero: meadowPlant('flower'), heroR: high ? 20 : 12, near: M.flower.near, mat: grassy, grass: true, share: 0.35 },
@@ -545,7 +571,7 @@ export class Terrain {
           matrices: im.instanceMatrix.array, colors: im.instanceColor.array,
           tier: (K.pools?.length || 0) + 1, ends: attrs.aEnd?.array, births: attrs.aBorn.array, frost: attrs.aFrost?.array, used: 0,
         };
-        if (['rock','boulder','pebbles'].includes(kind)) { im.userData.waterObstacle = true; im.userData.waterGeometry = K.near; }
+        if (['rock','boulder','pebbles','waterStone','waterSlab'].includes(kind)) { im.userData.waterObstacle = true; im.userData.waterGeometry = K.near; }
         this.group.add(im); this.pools.push(pool);
         (K.pools ??= []).push(pool);
         K[band + 'Pool'] = pool;
@@ -964,8 +990,13 @@ export class Terrain {
     this.disturbances.update(this.stage.camera,GU.uTime.value);
     this.inlandWaves.focus=this.rivers?.fluid.focusLake||null;
     this.inlandWaves.update(this.weather || {}, GU.uTime.value);
+    if (this.sea.coast) {
+      const layer = this.roadLayer;
+      this.sea.coast.bridges = layer?.group.visible ? layer.bridges : null;
+      this.sea.coast.seaLevel = this.params.seaLevel;
+    }
     this.sea.update(cam, this.weather);
-    this.rivers?.update(cam);
+    this.rivers?.update(cam,camera);
     if(this.stage.inlandOptics)this.stage.inlandOptics.enabled=!!this.rivers?.fluid.active;
     // the sea floor's depth around the camera, for the waves (rebuilt when the camera has moved a quarter of it)
     const DS = 2048, dc = this.depthAt;   // 2 km across: the surf shows a good way off (2026-10-03)

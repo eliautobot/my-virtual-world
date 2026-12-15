@@ -35,7 +35,9 @@ test('All five utility models leave their own bumper gap and chase uses the truc
  const view=vehicleChaseCamera(car,2.3,{buildings:[]});
  assert.ok(Math.abs(view.dist-Math.hypot(8.2+2.85,2.65))<1e-6);
 });
-for (const [name,id,k,seats,wheelbase] of [['cybertruck',906,2,5,3.635],['z32',903,0,2,2.45]]) {
+for (const [name,id,k,seats,wheelbase] of [['cybertruck',906,2,5,3.635],['z32',903,0,2,2.45],
+  ['nsx',8746,0,2,2.53],['gtr',8750,0,2,2.78],['f40',8754,0,2,2.45],['gt3',8758,0,2,2.457],
+  ['f8',8762,0,2,2.65],['p930',8766,0,2,2.272],['rx7',8770,0,2,2.425]]) {
   test(name+': saved model, real driving authority and exact passenger limit',async()=>{
     const f=await make({arena:true,cars:[{id,k,x:0,y:0,z:0,yaw:0,col:0xb3202a,mode:2,v:0,s:0}]});
     try {

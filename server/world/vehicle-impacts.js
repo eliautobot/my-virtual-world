@@ -252,6 +252,7 @@ export class ImpactRelay {
   push(c, s, b, vx, vz, ux, uz, now) {
     const m = this.m;
     if (
+      b.stockKey || // on the dealer's wheel stops until purchase
       b.driver ||
       b.mode === 1 ||
       m.body(b) ||

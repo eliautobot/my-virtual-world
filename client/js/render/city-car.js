@@ -188,7 +188,7 @@ function bodyLines(d) {
   return { belt, gx, roof, sideTop, window, width, spread, levels, hip, skin, rearEdge, middle, leading };
 }
 
-function sidesAndDoors(m, loft, d, b, s) {
+function sidesAndDoors(m, loft, d, b, s, privateCar) {
   const { patch, box, pen, steps, bar } = m;
   const { width, skin, hip, levels, spread, rearEdge, middle, leading } = b;
   const [front, rear] = d.axles,
@@ -259,7 +259,7 @@ function sidesAndDoors(m, loft, d, b, s) {
         c
       );
     }
-    if (cab) taxiDoor(m, s, skin, station, aft);
+    if (cab && !privateCar) taxiDoor(m, s, skin, station, aft);
   }
   pen.joint = 0;
   const path = [
@@ -491,7 +491,7 @@ function boxEnd({ patch }, d, b, dir, s) {
 }
 const beltEnd = (d, dir) => Math.abs(d.axles[dir > 0 ? 0 : 1]) + d.wheelLip;
 
-function distant({ pen, patch, steps, box }, d, b, face) {
+function distant({ pen, patch, steps, box }, d, b, face, privateCar) {
   pen.bucket = 'far';
   pen.joint = d === regent ? 1 : 0;
   const tint = pen.joint;
@@ -533,24 +533,32 @@ function distant({ pen, patch, steps, box }, d, b, face) {
         patch([a, c], arc, (r, t) => at(d.side + 0.044, r, t), color, s < 0);
     }
   }
-  if (d === regent) box(0, 1.402, -0.295, 0.469, 0.092, 0.193, 0xffedbd);
+  if (d === regent && !privateCar) box(0, 1.402, -0.295, 0.469, 0.092, 0.193, 0xffedbd);
 }
-export function buildCityCar(kind) {
+export function buildCityCar(kind, privateCar = false) {
   const d = kind === 'taxi' ? regent : pico,
     m = createCarMesh(),
     loft = tooling(m);
   const b = bodyLines(d),
     face = cityEnds(d, b);
   for (const s of sides) {
-    sidesAndDoors(m, loft, d, b, s);
+    sidesAndDoors(m, loft, d, b, s, privateCar);
     const edge = canopy(m, loft, d, b, s);
     for (const dir of sides) ends(m, d, b, face, edge, dir, s);
   }
   const lamps = cityLamps(m, d, face);
-  if (d === regent) taxiSign(m);
+  if (d === regent && !privateCar) taxiSign(m);
   const cabin = cityCabin(m, d);
   streetWheel(m, d.R, 0.104, kind);
-  distant(m, d, b, face);
+  distant(m, d, b, face, privateCar);
+  if (privateCar) {
+    // Paint and far shell were authored in taxi yellow.
+    for (const key of ['paint','far']) {
+      m.pen.bucket=key;
+      const {c,j}=m.stream();
+      for(let i=0;i<j.length;i++) if(key==='paint'||!j[i]) c.fill(1,i*3,i*3+3);
+    }
+  }
   return finishCoach(m, {
     type: d.type,
     label: d.name,
@@ -561,7 +569,7 @@ export function buildCityCar(kind) {
     size: [d.L, d.W, d.H],
     lamps,
     cabin,
-    fixed: d === regent,
+    fixed: d === regent && !privateCar,
     beamLength: Math.max(7, d.L * 1.8),
   });
 }

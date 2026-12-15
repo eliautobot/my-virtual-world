@@ -15,7 +15,12 @@ export class InlandCapture {
   updateInlandOpticsUniforms(this.uniforms,{valid:false,camera:c,quality:this.quality});
   const begin=performance.now(),target=a.sceneTarget||a.composer?.readBuffer,size=r.getDrawingBufferSize(this.size);
   const {width:w,height:h}=inlandCaptureSize(target?.width??size.x,target?.height??size.y,this.quality);
-  if(!this.target)this.target=new THREE.WebGLRenderTarget(w,h,{type:a.hdr?THREE.HalfFloatType:THREE.UnsignedByteType,depthTexture:new THREE.DepthTexture(w,h,THREE.UnsignedIntType),samples:0});
+  // One shared colour pyramid for reflected ray footprints. Depth stays
+  // nearest-only, and Low does not trace local reflections.
+  const mip=this.quality!=='low';
+  if(!this.target)this.target=new THREE.WebGLRenderTarget(w,h,{
+    generateMipmaps:mip,minFilter:mip?THREE.LinearMipmapLinearFilter:THREE.LinearFilter,
+    type:a.hdr?THREE.HalfFloatType:THREE.UnsignedByteType,depthTexture:new THREE.DepthTexture(w,h,THREE.UnsignedIntType),samples:0});
   else if(this.target.width!==w||this.target.height!==h)this.target.setSize(w,h);
   const cutouts=new Set(),hidden=new Set(),oldTarget=r.getRenderTarget(),auto=r.shadowMap.autoUpdate,clear=r.autoClear,preview=a.skyU?.uCloud?.value;
   a.scene.traverseVisible(o=>{const materials=Array.isArray(o.material)?o.material:[o.material];for(const m of materials)if(m?.visible){if(m.transparent){hidden.add(m);m.visible=false;}else if(m.alphaTest>0||m.alphaHash)cutouts.add(m);}});
@@ -27,7 +32,9 @@ export class InlandCapture {
   }finally{
    for(const m of hidden)m.visible=true;r.setRenderTarget(oldTarget);r.shadowMap.autoUpdate=auto;r.autoClear=clear;if(a.skyU)a.skyU.uCloud.value=preview;
   }
-  this.stats={captures:this.stats.captures+1,draws:r.info.render.calls-calls,bytes:w*h*(a.hdr?12:8),cpuMs:performance.now()-begin,width:w,height:h,passes:1,capturedCutoutMaterials:cutouts.size};
+  let texels=w*h;
+  if(mip)for(let x=w,y=h;x>1||y>1;){x=Math.max(1,x>>1);y=Math.max(1,y>>1);texels+=x*y;}
+  this.stats={captures:this.stats.captures+1,draws:r.info.render.calls-calls,bytes:w*h*4+texels*(a.hdr?8:4),cpuMs:performance.now()-begin,width:w,height:h,passes:1,capturedCutoutMaterials:cutouts.size};
  }
  dispose(){this.target?.dispose();this.target=null;updateInlandOpticsUniforms(this.uniforms,{valid:false,camera:this.stage.camera,quality:this.quality});}
 }

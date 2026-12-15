@@ -10,7 +10,7 @@ make new ones on any AI model, with your own keys. Everything runs in the browse
 
 ![The starting city from above](docs/images/city.jpg)
 
-> **Version 4.3.0** brings smoother city updates with fewer server pauses, and chat windows that scroll back through earlier messages.
+> **Version 4.4.0** adds [personal garages, 18 vehicles and Body Shops](docs/features/garage.md), agent purchases, updated characters and more realistic water.
 > Upgrading from 3.x? [Back up first and switch to the version 4 image](docs/INSTALL.md#updating).
 > See the [full release notes](CHANGELOG.md).
 

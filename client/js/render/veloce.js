@@ -849,7 +849,7 @@ export function buildVeloce() {
     lamps,
     wheels: axles.flatMap((z) => sides.map((s) => ({ centre: [s * track, radius, z], radius }))),
     lampCounts: parts[1].counts,
-    beam: createVehicleBeamGeometry(lamps.front, 8.1, lamps.rear),
+    beam: createVehicleBeamGeometry(lamps),
     beamLength: 8.1,
     scale: 1,
     triangles: (parts.reduce((n, p) => n + p.geometry.index.count, 0) + 4 * wheel.geometry.index.count) / 3,

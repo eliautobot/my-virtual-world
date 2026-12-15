@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { followPlan, footing, strideMotion } from '../client/js/render/fauna-travel.js';
+import { eagleFlight, followPlan, footing, strideMotion } from '../client/js/render/fauna-travel.js';
 import { outgoingWeight } from '../client/js/render/fauna-motion.js';
 import { steer } from '../client/js/render/fauna-encounters.js';
 import { fitStride, groundRig, tuck } from '../client/js/render/fauna-stride.js';
@@ -177,5 +177,31 @@ test('waterfowl turn along the bank instead of reversing or staying frozen in an
       }
     }
     assert.ok(travelled > 1, id);
+  }
+});
+
+test('eagle circles clear a cliff without inheriting its steps, and resample after a terrain edit', () => {
+  const { height, speed } = json('shared/world-config/species/eagle.json');
+  for (const fps of [24, 60]) for (const radius of [90, 117.49, 160]) {
+    let probes = 0;
+    const m = { r: [0, 0, 0, .62] }, anchor = { x: 2, z: 5 };
+    const cliff = (x, z) => { probes++; return x > 0 && z > 0 ? 510 : 125; };
+    let last, pitch;
+    for (let i = 0; i <= Math.ceil(2 * Math.PI * radius / speed * fps); i++) {
+      const t = i / fps + 1780000000;
+      eagleFlight(m, anchor, radius, height, speed, t, cliff, -2);
+      assert.ok(m.y >= 510 + height[0] && m.y <= 510 + height[1]);
+      if (i) {
+        const climb = (m.y - last) * fps;
+        assert.ok(Math.abs(climb) < 2.5);
+        assert.ok(Math.abs(m.pitch - pitch) < .012 / fps);
+        assert.ok(Math.abs(speed * Math.tan(m.pitch) - climb) < .004);
+      }
+      last = m.y; pitch = m.pitch;
+    }
+    assert.equal(probes, 32);
+    m.ridge = null;
+    eagleFlight(m, anchor, radius, height, speed, 30, () => 20, 0);
+    assert.ok(m.y <= 20 + height[1]);
   }
 });

@@ -15,7 +15,7 @@ const parked = c => ({ id:c.id, x:c.x, z:c.z, model:serviceOf(c).n });
 const stops = new WeakMap();
 
 // Keep the middle of a pickup clear of junctions and leave room for the ramp.
-function kerb(net, p, reach, clear = () => true) {
+export function kerb(net, p, reach, clear = () => true) {
   const r = net.nearest(p.x,p.z,reach);
   if (!r) return null;
   const g = net.geometry(r.id), dir = r.offset < 0 ? -1 : 1;

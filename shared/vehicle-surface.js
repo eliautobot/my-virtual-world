@@ -151,6 +151,11 @@ export function wheelResistance(v, surfaces, dt) {
       if (loose) resistance *= transfer.loose;
       cache[i].grip = loose ? s.grip + (1 - s.grip) * transfer.bite : s.grip;
     }
+    if (v.handling?.trail && ['mud','sand','grass','dirt','snow'].includes(s.kind)) {
+      const grip=transfer?cache[i].grip:s.grip;
+      cache[i].grip=grip+(1-grip)*.21;
+      resistance*=.83;
+    }
     loss += resistance;
   }
   if (loss && speed > 0.015) {

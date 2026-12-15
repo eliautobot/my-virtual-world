@@ -20,14 +20,18 @@
 // together, four players at most. A crew member walks the deck and fishes (bdeck: where they stand, what they do), carried
 // along with the boat; steps off alongside a dock or the shore (bexit) or leaves (bleave: back on the dock by its slip);
 // all of them ashore with their skipper when the boat goes in. Kept across a restart as the skipper is.
-import { boatSlips, moduleDecks, deckUnder } from '../../shared/world-modules.js';
-import { BOATS, maxBoatSpeed, deckFloor } from '../../shared/boat-model.js';
+// bexit {id, dive:true} keeps the reservation and switches to free swimming; bboard {id, reboard:true}
+// returns a nearby swimmer to the same role. The server owns the boat while its skipper is in the water.
+import { boatSlips, moduleDecks, moduleLadders, deckUnder } from '../../shared/world-modules.js';
+import { BOATS, maxBoatSpeed, deckFloor, hullPoints } from '../../shared/boat-model.js';
+import { BOARD_SPEED as STOP, canClimb, hullDistance } from '../../shared/boat-boarding.js';
+import { WORLD_HALF } from '../../shared/island-chain.js';
 
 const BOARD_RANGE = 7.5;        // m from the boat's middle (from the walkway at its stern, or a dock alongside)
 const NEAR = 3000;              // m: boats this far from a viewer are sent with their poses
 const PARK_MS = 5 * 60e3;       // a boat left away from its slip waits this long for its skipper
 const HOME_RANGE = 14;          // m: left this close to its slip, it goes straight back in
-const STOP = 1.5;               // m/s: slow enough to step off
+const DIVE_DEPTH = 1.7;         // m: enough room for the swimmer even at the trough of a wave
 const RESUME_MS = 10 * 60e3;    // a skipper away when the server restarted: its boat waits this long for it, out where it was
 const SAVE_MS = 5000;           // the boats out are saved at most this often (and when the server stops)
 const RESTORE_MAX_MS = 60 * 60e3;   // a save older than this (the server long down): the boats are back in their slips
@@ -69,7 +73,7 @@ export class Harbour {
       const home = { x: s.x, y: s.y, z: s.z, yaw: s.yaw, deck: s.deck };
       const b = this.all.get(s.id);
       if (b) { b.home = home; if (b.mode === 'slip') b.pose = this.slipPose(b); continue; }
-      const n = { id: s.id, type: s.kind, module: s.module, home, mode: 'slip', skipper: null, skipperName: '', pose: null, at: 0, returnAt: 0 };
+      const n = { id: s.id, type: s.kind, module: s.module, home, mode: 'slip', divers: new Set(), skipper: null, skipperName: '', pose: null, at: 0, returnAt: 0 };
       n.pose = this.slipPose(n);
       this.all.set(s.id, n);
     }
@@ -78,7 +82,7 @@ export class Harbour {
   }
   slipPose(b) { return { x: b.home.x, y: b.home.y, z: b.home.z, h: b.home.yaw, p: 0, r: 0, v: 0, l: 0 }; }
   place(b) { return b.pose || this.slipPose(b); }
-  decksNow() { const W = this.world(); if (this.decksOf !== W.worldModules) { this.decksOf = W.worldModules; this.decks = moduleDecks(W); } return this.decks; }
+  decksNow() { const W = this.world(); if (this.decksOf !== W.worldModules) { this.decksOf = W.worldModules; this.decks = moduleDecks(W); this.ladders = moduleLadders(W); } return this.decks; }
   /** Where the skipper stands at the helm (shared/boat-model.js BOATS helm) — or at a point H of the deck — for a pose. */
   helmOf(b, pose, H = BOATS[b.type].helm) {
     const c = Math.cos(pose.h), s = Math.sin(pose.h);
@@ -105,7 +109,8 @@ export class Harbour {
     const no = text => this.send(ws, { t: 'bstate', ok: false, text });
     if (!p || !P.canPlay(ws)) return no('Enter Play mode to take a boat');
     if (p.vehicleId || p.aircraftId) return no('Leave the vehicle first');
-    if (p.boatId) return no('You are in a boat already');
+    if (m.reboard === true) return this.reboard(ws, p, m.id);
+    if (p.boatId || this.boatOf(p.id)) return no('You have a place on a boat already');
     if (p.ctx !== -1) return no('Walk down to the boat first');
     const b = this.all.get(String(m.id || ''));
     if (!b) return no('That boat is not here any more');
@@ -121,6 +126,7 @@ export class Harbour {
   pose(ws, m) {
     const p = ws.pid != null ? this.players.byId.get(ws.pid) : null, b = p ? this.bySkipper.get(p.id) : null;
     if (!b) { if (p) this.gone(ws, p); return; }
+    if (p.boatId !== b.id || b.divers.has(p.id)) return;   // a late pose must never take the helm from the harbour
     const x = num(m.x), y = num(m.y), z = num(m.z), h = num(m.h), pi = num(m.p), ro = num(m.r);
     if (![x, y, z, h].every(Number.isFinite)) return;
     const now = this.now(), last = b.pose;
@@ -149,10 +155,101 @@ export class Harbour {
     if (b.guests?.size) for (const [id, g] of b.guests) { const q = this.players.byId.get(id); if (q && q.boatId === b.id) this.placeGuest(b, q, g.dk); }
     this.ver++;
   }
+  // ---------------------------------------------------------------- over the side
+  // The reservation (boatOf) lasts for the trip. Only p.boatId keeps a player on deck:
+  // clear it for ordinary, server-checked swimming. No client coordinates are trusted here.
+  dive(ws, p, id) {
+    const b = p && this.boatOf(p.id), no = text => this.send(ws, { t: 'bstate', ok: false, text });
+    if (!b || !this.players.canPlay(ws) || b.id !== id || p.boatId !== id || b.divers.has(p.id) ||
+        p.vehicleId || p.aircraftId || b.mode !== 'out') return no('Board the boat first');
+    if (Math.abs(b.pose.v) > STOP) return no('Wait for the boat to stop before jumping in');
+    const point = this.splashPoint(b, p);
+    if (!point) return no('No clear, deep water beside the boat');
+    if (p.id === b.skipper) {
+      b.pose = { ...b.pose, v: 0, l: 0 };
+      b.at = this.now(); b.ts = null; b.dk = null;
+    }
+    b.divers.add(p.id);
+    Object.assign(p, point, { boatId: null, ctx: -1, clip: 0, dirty: true, lastAt: this.now() });
+    p.ver++; this.ver++;
+    this.players.toAccount(p.id, { ...this.stateFor(p.id), resumed: false });
+  }
+  splashPoint(b, p) {
+    const S = BOATS[b.type], pose = b.pose, decks = this.decksNow();
+    const [x0, , z0] = (p?.id === b.skipper ? b.dk : b.guests?.get(p?.id)?.dk)?.at || S.helm;
+    const first = x0 > 0 ? 1 : -1;
+    for (const side of [first, -first]) for (const along of [z0, 0, -S.L * 0.3, S.L * 0.3]) {
+      const { x, z } = this.helmOf(b, pose, [side * (S.B / 2 + 1.45), 0, along]);
+      const w = this.waterAt(x, z);
+      if (!Number.isFinite(w?.level) || !(w.level - this.groundAt(x, z) >= DIVE_DEPTH) ||
+          this.ladders?.some(L => Math.hypot(x - L.x, z - L.z) < 1.55) ||
+          Math.abs(pose.y - w.level) > 3 || deckUnder(decks, x, z, w.level, 3) != null ||
+          (this.players.nav && !this.players.nav.ok(x, z, -1))) continue;
+      if ([...this.all.values()].some(o => o !== b && hullDistance(o.type, o.pose, { x, z }) < 0.65)) continue;
+      if ([...b.divers].some(id => {
+        const swimmer = this.players.byId.get(id);
+        return swimmer && Math.hypot(x - swimmer.x, z - swimmer.z) < 0.9;
+      })) continue;
+      return { x, y: w.level - 1.32, z, yaw: pose.h + side * Math.PI / 2 };
+    }
+    return null;
+  }
+  reboard(ws, p, id) {
+    const b = this.boatOf(p.id), no = text => this.send(ws, { t: 'bstate', ok: false, text });
+    if (!b || b.id !== id || !b.divers.has(p.id) || b.mode !== 'out' || p.boatId) return no('No place reserved on that boat');
+    const w = this.waterAt(b.pose.x, b.pose.z);
+    if (!w || !canClimb(b.type, b.pose, p, w.level)) return no('Surface beside the boat and wait for it to stop');
+    b.divers.delete(p.id);
+    p.boatId = b.id;
+    if (p.id === b.skipper) {
+      b.at = this.now(); b.ts = null;
+      this.placeGuest(b, p, this.deckOf(b, null));
+    } else {
+      const g = b.guests.get(p.id);
+      g.dk = { ...g.dk, clip: 0 };
+      this.placeGuest(b, p, g.dk);
+    }
+    this.ver++;
+    this.players.toAccount(p.id, { ...this.stateFor(p.id), reboard: true, resumed: false });
+  }
+  /** The harbour has the helm while the skipper swims. A gentle current, slower than a
+   * swimmer; never integrate a long stall through a dock, a beach or the world edge. */
+  drift(b, now) {
+    const q = b.pose, S = BOATS[b.type], dt = Math.min(1, (now - b.at) / 1000);
+    if (!(dt > 0)) return;
+    b.at = now;
+    const w = this.waterAt(q.x, q.z);
+    if (!Number.isFinite(w?.level)) return;
+    const k = Math.exp(-dt * 2);
+    const pose = { ...q, y: w.level + (q.y - w.level) * k, p: q.p * k, r: q.r * k };
+    if (!q.an) {
+      const h = 0.9 + 0.35 * Math.sin(now / 30000), speed = S.L > 6 ? 0.34 : 0.24;
+      const x = q.x + Math.sin(h) * speed * dt, z = q.z + Math.cos(h) * speed * dt;
+      const decks = this.decksNow();
+      const clear = ([px, pz]) => {
+        if (Math.max(Math.abs(px), Math.abs(pz)) >= WORLD_HALF - 250) return false;
+        const water = this.waterAt(px, pz);
+        return water?.level === w.level && water.level - this.groundAt(px, pz) > S.draft + 0.15 &&
+          deckUnder(decks, px, pz, w.level, 3) == null;
+      };
+      if ([[x, z], ...hullPoints({ S, x, z, heading: q.h })].every(clear)) Object.assign(pose, { x, z });
+    }
+    // Settle the last powered pose instead of freezing a boat halfway up a wave.
+    for (const key of ['y', 'p', 'r']) if (Math.abs(pose[key] - q[key]) < 0.0001) pose[key] = q[key];
+    if (['x', 'y', 'z', 'p', 'r'].every(key => pose[key] === q[key])) return;
+    b.pose = pose;
+    for (const [id, g] of b.guests || []) {
+      const p = this.players.byId.get(id);
+      if (p?.boatId === b.id) this.placeGuest(b, p, g.dk);
+    }
+    this.ver++;
+  }
   /** Off the boat: stopped, alongside a dock or the shore — on to its deck or the dry land beside the boat. */
-  exit(ws) {
+  exit(ws, m = {}) {
     const p = ws.pid != null ? this.players.byId.get(ws.pid) : null;
-    if (p && this.byGuest.has(p.id)) return this.guestExit(ws, p);
+    if (m.dive === true) return this.dive(ws, p, m.id);
+    if (!p?.boatId) return;   // while swimming: climb back aboard first, or leave the trip
+    if (this.byGuest.has(p.id)) return this.guestExit(ws, p);
     const b = p ? this.bySkipper.get(p.id) : null;
     if (!b) return;
     const pose = b.pose;
@@ -184,12 +281,12 @@ export class Harbour {
   /** Room aboard b for one more: its anglers less its players and the companions aboard; four players at most. */
   roomOn(b) {
     let comp = 0; try { comp = this.crewCount(b.id) || 0; } catch { comp = 0; }
-    const players = this.playersOn(b).length;
+    const players = this.playersOn(b).length + (b.guestsWaiting?.length || 0);
     return players < MAX_PLAYERS && players + comp < BOATS[b.type].anglers;
   }
   /** A fishing spot of b for a new crew member: one nobody of its crew of players stands at, the bow and sides first. */
   guestSpot(b) {
-    const S = BOATS[b.type], taken = new Set([...(b.guests?.values() || [])].map(g => g.spot));
+    const S = BOATS[b.type], taken = new Set([...(b.guests?.values() || []), ...(b.guestsWaiting || [])].map(g => g.spot));
     const order = S.deck.spots.map((sp, k) => k).sort((x, y) => (S.deck.spots[x].name === 'stern') - (S.deck.spots[y].name === 'stern'));
     return order.find(k => !taken.has(k)) ?? 0;
   }
@@ -202,7 +299,7 @@ export class Harbour {
     const no = text => this.send(ws, { t: 'bstate', ok: false, text });
     if (!p || !P.canPlay(ws)) return no('Enter Play mode to go aboard');
     if (p.vehicleId || p.aircraftId) return no('Leave the vehicle first');
-    if (p.boatId) return no('You are in a boat already');
+    if (p.boatId || this.boatOf(p.id)) return no('You have a place on a boat already');
     const b = this.all.get(String(m.id || ''));
     const why = this.cantJoin(b, p);
     if (why) return no(why);
@@ -234,7 +331,7 @@ export class Harbour {
     if (!p) return;
     if (!m.yes) { this.players.toAccount(who, { t: 'bstate', ok: false, text: `${b.skipperName || 'The skipper'} said not this time` }); return; }
     if (this.now() - ask.at > ASK_MS) { this.players.toAccount(who, { t: 'bstate', ok: false, text: 'That took too long — ask again' }); return; }
-    const why = p.boatId ? 'You are in a boat already' : this.cantJoin(b, p);
+    const why = p.boatId || this.boatOf(p.id) || p.vehicleId || p.aircraftId ? 'Leave your current ride first' : this.cantJoin(b, p);
     if (why) { this.players.toAccount(who, { t: 'bstate', ok: false, text: why }); return; }
     this.aboard(b, p, null);
   }
@@ -245,9 +342,10 @@ export class Harbour {
     const dk = o.dk || { at: [sp.x, sp.y, sp.z], yaw: sp.yaw, clip: 0 };
     b.guests.set(p.id, { name: String(p.name || '').slice(0, 40), spot, dk });
     this.byGuest.set(p.id, b); this.asks.delete(p.id);
-    p.boatId = b.id; p.clip = 0; this.placeGuest(b, p, dk);
+    if (b.divers.has(p.id)) this.resumeSwimmer(p);
+    else { p.boatId = b.id; p.clip = 0; this.placeGuest(b, p, dk); }
     this.ver++;
-    const msg = this.guestState(b, p.id, o.resumed);
+    const msg = this.swimState(b, p.id, this.guestState(b, p.id, o.resumed));
     if (ws) this.send(ws, msg); else this.players.toAccount(p.id, msg);
     if (!o.resumed) this.players.toAccount(b.skipper, { t: 'bcrew', text: `${p.name || 'Someone'} came aboard`, crew: this.crewList(b) });
     try { this.onCrew?.(b); } catch (e) { this.log?.warn?.('[boats] the crew changed:', e.message); }
@@ -258,7 +356,7 @@ export class Harbour {
     return { t: 'bstate', ok: true, guest: true, id: b.id, type: b.type, pose: b.pose, home: b.home, module: b.module, skipper: b.skipper, skipperName: b.skipperName, spot: g?.spot ?? 0, dk: g?.dk || null, crew: this.crewList(b), ...(resumed ? { resumed: true } : {}) };
   }
   crewList(b) { return this.playersOn(b).map(id => ({ id, name: id === b.skipper ? b.skipperName : b.guests?.get(id)?.name || '', skipper: id === b.skipper })); }
-  /** Where crew member p stands now (the boat's pose and their place on its deck). */
+  /** Where player p stands now (the boat's pose and their place on its deck). */
   placeGuest(b, p, dk) {
     const hm = this.helmOf(b, b.pose, dk.at);
     p.x = hm.x; p.y = hm.y; p.z = hm.z; p.yaw = b.pose.h + (dk.yaw || 0); p.clip = dk.clip || 0; p.ctx = -1; p.lastAt = this.now(); p.ver++; p.dirty = true;
@@ -267,6 +365,7 @@ export class Harbour {
   deck(ws, m) {
     const p = ws.pid != null ? this.players.byId.get(ws.pid) : null, b = p ? this.byGuest.get(p.id) : null;
     if (!b) { if (p && !this.bySkipper.has(p.id)) this.gone(ws, p); return; }
+    if (p.boatId !== b.id || b.divers.has(p.id)) return;
     const g = b.guests.get(p.id), dk = this.deckOf(b, m.dk);
     g.dk = dk; this.placeGuest(b, p, dk);
   }
@@ -287,7 +386,9 @@ export class Harbour {
   guestOff(b, id, point, text) {
     b.guests?.delete(id); this.byGuest.delete(id);
     const p = this.players.byId.get(id);
-    if (p && p.boatId === b.id) {
+    const swimming = b.divers.delete(id);
+    if (swimming && !p && point) this.players.placeSaved?.(id, point);
+    if (p && (p.boatId === b.id || swimming)) {
       p.boatId = null; p.clip = 0;
       if (point) { p.x = point.x; p.y = point.y; p.z = point.z; p.ctx = -1; }
       p.ver++; p.dirty = true; p.lastAt = this.now();
@@ -329,8 +430,9 @@ export class Harbour {
       if (b.mode === 'slip') continue;
       let crew = [];
       try { crew = b.skipper != null ? (b.crewWaiting || this.crewOf(b.id) || []) : []; } catch { crew = []; }
-      const guests = b.skipper != null ? (b.guestsWaiting || [...(b.guests || new Map())].map(([account, g]) => ({ account, name: g.name, spot: g.spot, dk: g.dk }))) : [];
-      out.push({ id: b.id, type: b.type, mode: b.mode, pose: b.pose, skipper: b.skipper, skipperName: b.skipperName, returnAt: b.returnAt || 0,
+      const guests = [...(b.guestsWaiting || [])];
+      if (b.skipper != null) for (const [account, g] of b.guests || []) guests.push({ account, ...g });
+      out.push({ id: b.id, type: b.type, mode: b.mode, pose: b.pose, skipper: b.skipper, skipperName: b.skipperName, returnAt: b.returnAt || 0, divers: [...b.divers],
         crew: crew.filter(c => Number.isInteger(c?.agent) && Number.isInteger(c?.spot)).slice(0, 8).map(c => ({ agent: c.agent, spot: c.spot })),
         guests: guests.filter(g => Number.isInteger(g?.account) && Number.isInteger(g?.spot)).slice(0, MAX_PLAYERS - 1).map(g => ({ account: g.account, name: String(g.name || '').slice(0, 40), spot: g.spot, dk: g.dk || null })) });
     }
@@ -364,6 +466,8 @@ export class Harbour {
         Object.assign(b, { mode: 'out', skipper: x.skipper, skipperName: String(x.skipperName || '').slice(0, 40), returnAt: 0, resumeUntil: now + RESUME_MS,
           crewWaiting: Array.isArray(x.crew) ? x.crew.filter(c => Number.isInteger(c?.agent) && Number.isInteger(c?.spot)).slice(0, 8) : [],
           guestsWaiting: Array.isArray(x.guests) ? x.guests.filter(g => Number.isInteger(g?.account) && g.account !== x.skipper && Number.isInteger(g?.spot)).slice(0, MAX_PLAYERS - 1) : [] });
+        const reserved = [b.skipper, ...b.guestsWaiting.map(g => g.account)];
+        b.divers = new Set(reserved.filter(id => Array.isArray(x.divers) && x.divers.includes(id)));
         this.bySkipper.set(x.skipper, b);
       } else { b.mode = 'moored'; b.skipper = null; b.skipperName = ''; b.returnAt = now + Math.max(60e3, Math.min(PARK_MS, (Number(x.returnAt) || 0) - at)); }
       n++;
@@ -387,13 +491,21 @@ export class Harbour {
     }
     const b = this.bySkipper.get(id);
     if (!b || !b.resumeUntil || !p) return null;
-    p.boatId = b.id; p.clip = 0;
-    const hm = this.helmOf(b, b.pose); p.x = hm.x; p.y = hm.y; p.z = hm.z; p.ctx = -1; p.yaw = b.pose.h; p.ver++; p.dirty = true; p.lastAt = this.now();
+    if (b.divers.has(id)) this.resumeSwimmer(p);
+    else { p.boatId = b.id; this.placeGuest(b, p, this.deckOf(b, null)); }
     const crew = b.crewWaiting || [];
     b.resumeUntil = 0; b.crewWaiting = null; b.at = this.now(); b.ts = null;
     this.ver++;
     try { this.onResume?.(b, crew); } catch (e) { this.log?.warn?.('[boats] the crew back aboard:', e.message); }
     return b;
+  }
+  // Reloaded players start at ground height. In deep water that's the seabed;
+  // return them to the surface at their own saved position, never to the helm.
+  resumeSwimmer(p) {
+    p.boatId = null;
+    const w = p.ctx === -1 && this.waterAt(p.x, p.z);
+    if (w && w.level - this.groundAt(p.x, p.z) > 1.15 && deckUnder(this.decksNow(), p.x, p.z, w.level, 3) == null) p.y = w.level - 1.32;
+    p.ver++; p.dirty = true; p.lastAt = this.now();
   }
   /** Whether agent id was aboard a boat kept for its skipper after a restart (it goes back aboard when they are back). */
   crewWaitingFor(agentId) { for (const b of this.all.values()) if (b.crewWaiting?.some(c => c.agent === Number(agentId))) return b; return null; }
@@ -401,17 +513,18 @@ export class Harbour {
   release(b, point, text) {
     // (its crew of players ashore with it: stepping off alongside together, or back on the dock by its slip)
     for (const id of [...(b.guests?.keys() || [])]) this.guestOff(b, id, point || this.besideSlip(b), point ? `${b.skipperName || 'The skipper'} brought her in — you stepped ashore` : `${b.skipperName || 'The skipper'} left the boat — the harbour launch took you back to the dock`);
-    b.guestsWaiting = null;
+    for (const g of b.guestsWaiting || []) if (b.divers.has(g.account)) this.players.placeSaved?.(g.account, point || this.besideSlip(b));
+    b.guestsWaiting = null; b.divers.clear();
     const p = this.players.byId.get(b.skipper);
     this.bySkipper.delete(b.skipper);
-    b.skipper = null; b.skipperName = '';
+    b.skipper = null; b.skipperName = ''; b.dk = null;
     if (!p) return;
     p.boatId = null; p.clip = 0;
     if (point) { p.x = point.x; p.y = point.y; p.z = point.z; p.ctx = -1; }
     p.ver++; p.dirty = true; p.lastAt = this.now();
     this.players.toAccount(p.id, { t: 'pmoved', x: p.x, y: p.y, z: p.z, ctx: -1, yaw: p.yaw, seq: p.seq, text, boat: 'out', home: true });
   }
-  home(b) { b.mode = 'slip'; b.pose = this.slipPose(b); b.returnAt = 0; }
+  home(b) { b.divers.clear(); b.dk = null; b.mode = 'slip'; b.pose = this.slipPose(b); b.returnAt = 0; }
   /**
    * A player gone. Their page closed (keep: the last tab, past the reload grace — players.js remove): the boat waits out
    * where it is for them, its crew aboard, as across a restart (RESUME_MS; back: resume) — never sent home with their
@@ -424,6 +537,7 @@ export class Harbour {
     if (g) {   // (one of a boat's crew: off it — kept for them to come back aboard, while the boat is out)
       const w = g.guests?.get(id), at = this.besideSlip(g);
       if (keep && w && g.skipper != null) { (g.guestsWaiting ||= []).push({ account: id, name: w.name, spot: w.spot, dk: w.dk }); g.guestsWaiting = g.guestsWaiting.slice(-(MAX_PLAYERS - 1)); }
+      if (!keep) g.divers.delete(id);
       g.guests?.delete(id); this.byGuest.delete(id); this.ver++;
       if (g.skipper != null) this.players.toAccount(g.skipper, { t: 'bcrew', text: `${w?.name || 'Your crew'} is away for a moment`, crew: this.crewList(g) });
       try { this.onCrew?.(g); } catch { /* the crew's own */ }
@@ -467,6 +581,15 @@ export class Harbour {
   tick(clients) {
     const now = this.now();
     for (const b of this.all.values()) if (b.mode === 'moored' && b.skipper == null && b.returnAt && now > b.returnAt) { this.home(b); this.ver++; }
+    // Players.remove handles those on deck. Swimmers leave as ordinary players;
+    // notice a disconnect after their usual grace without overwriting their saved swim.
+    for (const b of this.all.values()) if (b.divers.size) {
+      for (const id of b.divers) {
+        if (id === b.skipper && b.resumeUntil) continue;
+        if (!this.players.byId.has(id) && this.boatOf(id) === b) this.forgetAccount(id, { keep: true });
+      }
+      if (b.divers.has(b.skipper) && !b.resumeUntil) this.drift(b, now);
+    }
     // (a skipper not back after the restart in time: its boat home, its crew with it)
     for (const b of this.all.values()) if (b.resumeUntil && now > b.resumeUntil) {
       const at = this.besideSlip(b);
@@ -481,7 +604,9 @@ export class Harbour {
     for (const [id, a] of this.asks) if (now - a.at > ASK_MS) { this.asks.delete(id); this.players.toAccount(id, { t: 'bstate', ok: false, text: 'No answer from the skipper — try again in a moment' }); }
     if (this.ver !== this.savedVer && now - this.savedAt >= SAVE_MS) this.save(now);
     const away = [...this.all.values()].filter(b => b.mode !== 'slip');
-    if (this.ver === this.sentVer && now - this.lastFull < 2000) return;
+    // Even at anchor with no bpose packets, companions swimming alongside and
+    // guests walking the deck still need the usual five updates a second.
+    if (this.ver === this.sentVer && now - this.lastFull < 2000 && !away.some(b => b.divers.has(b.skipper) && !b.resumeUntil)) return;
     this.sentVer = this.ver; this.lastFull = now;
     const ids = away.map(b => b.id);
     let crew = [];
@@ -489,19 +614,19 @@ export class Harbour {
     for (const ws of clients || []) {
       if (ws.readyState !== 1) continue;
       const vx = ws.view?.x, vz = ws.view?.z, me = ws.pid;
-      const nearBoats = away.filter(b => b.skipper !== me && (!Number.isFinite(vx) || Math.hypot(b.pose.x - vx, b.pose.z - vz) < NEAR));
-      const near = nearBoats.map(b => [b.id, b.type, b.mode === 'out' ? 1 : 0, b.pose.x, b.pose.y, b.pose.z, b.pose.h, b.pose.p, b.pose.r, b.pose.v, b.pose.l, b.skipperName]);
+      const nearBoats = away.filter(b => b.divers.has(me) || (b.skipper !== me && (!Number.isFinite(vx) || Math.hypot(b.pose.x - vx, b.pose.z - vz) < NEAR)));
+      const near = nearBoats.map(b => [b.id, b.type, b.mode === 'out' ? 1 : 0, b.pose.x, b.pose.y, b.pose.z, b.pose.h, b.pose.p, b.pose.r, b.pose.v, b.pose.l, b.skipperName, b.pose.an || 0]);
       // (the companions on the boats drawn here and on this page's own: render/boat-crew.js)
       const drawn = crew.length ? new Set([...nearBoats.map(b => b.id), this.boatOf(me)?.id]) : null;
-      const rows = drawn ? crew.filter(r => drawn.has(r[0])) : [];
+      const rows = drawn ? crew.filter(r => r[6] ? (r[6].owner===me || !Number.isFinite(vx) || Math.hypot(r[6].x-vx,r[6].z-vz)<NEAR) : drawn.has(r[0])) : [];
       // (the players aboard the boats drawn here — the skipper, the crew — where they stand on each deck: drawn on it, riding
       //  it, not trailing it by the stream's delay — client player/remote.js)
       const aboard = [], mine = me != null ? this.boatOf(me) : null;
       for (const b of mine && !nearBoats.includes(mine) ? [...nearBoats, mine] : nearBoats) {
         if (b.mode !== 'out' || b.skipper == null || b.resumeUntil) continue;
         const sk = b.dk || { at: BOATS[b.type].helm, yaw: 0 };
-        aboard.push([b.id, b.skipper, ...sk.at, sk.yaw || 0]);
-        for (const [id, g] of b.guests || []) aboard.push([b.id, id, ...g.dk.at, g.dk.yaw || 0]);
+        if (!b.divers.has(b.skipper)) aboard.push([b.id, b.skipper, ...sk.at, sk.yaw || 0]);
+        for (const [id, g] of b.guests || []) if (!b.divers.has(id)) aboard.push([b.id, id, ...g.dk.at, g.dk.yaw || 0]);
       }
       ws.send(JSON.stringify({ t: 'harbour', away: ids, near, ...(rows.length ? { crew: rows } : {}), ...(aboard.length ? { aboard } : {}) }));
     }
@@ -509,8 +634,15 @@ export class Harbour {
   send(ws, obj) { if (ws.readyState === 1) ws.send(JSON.stringify(obj)); }
   /** What a newly connected page needs (its own boat, if out: after a reload it is back at the helm). */
   stateFor(accountId) {
-    const g = this.byGuest.get(accountId);
-    if (g) return this.guestState(g, accountId, true);   // (one of a boat's crew: back aboard it)
-    const b = this.bySkipper.get(accountId); return b ? { t: 'bstate', ok: true, id: b.id, type: b.type, pose: b.pose, home: b.home, module: b.module, resumed: true, crew: this.crewList(b) } : null;
+    const b = this.boatOf(accountId);
+    if (!b) return null;
+    const state = accountId !== b.skipper ? this.guestState(b, accountId, true) :
+      { t: 'bstate', ok: true, id: b.id, type: b.type, pose: b.pose, home: b.home, module: b.module, resumed: true, crew: this.crewList(b) };
+    return this.swimState(b, accountId, state);
+  }
+  swimState(b, id, state) {
+    if (!b.divers.has(id)) return state;
+    const p = this.players.byId.get(id);
+    return { ...state, dive: true, point: p && { x: p.x, y: p.y, z: p.z, yaw: p.yaw, ctx: p.ctx } };
   }
 }

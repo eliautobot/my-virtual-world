@@ -275,7 +275,7 @@ function reefAt(x, z, dep) {
 // is refined; the client keeps those already standing and fades in only the rest (render/terrain.js fillKind).
 const treeLevel = h => (h < 1 / 16 ? 3 : h < 1 / 4 ? 2 : 1);
 function buildScatter(x0, z0, S, H, B, d, extraTrees = null, T = null, distant = false, thin = 1) {
-  const KINDS = ['ears', 'maize', 'sunflower', 'cabbage', 'lavender', 'tulip', 'tree', 'tree2', 'birch', 'conifer', 'bush', 'rock', 'grass', 'flower', 'fern', 'reed', 'lily', 'seagrass', 'boulder', 'pebbles', ...REEF_KINDS, 'palm'], step = 6.1;
+  const KINDS = ['ears', 'maize', 'sunflower', 'cabbage', 'lavender', 'tulip', 'tree', 'tree2', 'birch', 'conifer', 'bush', 'rock', 'grass', 'flower', 'fern', 'reed', 'lily', 'seagrass', 'boulder', 'pebbles', 'waterStone', 'waterSlab', ...REEF_KINDS, 'palm'], step = 6.1;
   const lists = Object.fromEntries(KINDS.map(k => [k, []])), cols = Object.fromEntries(KINDS.map(k => [k, []])), levs = Object.fromEntries(KINDS.map(k => [k, []]));
   const TREES = new Set(['tree', 'tree2', 'birch', 'conifer']);
   let cell = 0.5;   // (the hash of the grid cell, or hedgerow tree, being placed: its tree level)
@@ -284,6 +284,9 @@ function buildScatter(x0, z0, S, H, B, d, extraTrees = null, T = null, distant =
     // without emitting palm data on distant tiles outside the scatter pools.
     const tree = TREES.has(k) || (k === 'palm' && canopyOnly), lv = tree ? treeLevel(cell) : 0;
     if (distant && (!tree || lv < thin)) return;
+    // Anchor the toe on both the displayed terrain and the canonical
+    // collision bed. Coarser mobile triangles can bridge a bank hollow.
+    if(k==='waterStone'||k==='waterSlab')y=Math.min(y,island.height(x0+lx,z0+lz)-.19*sc);
     lists[k].push(x0 + lx, y, z0 + lz, yaw, sc); cols[k].push(c[0], c[1], c[2]); levs[k].push(lv);
   };
   const leafTint = t => [0.82 + t * 0.3, 0.88 + t * 0.22, 0.82 + (1 - t) * 0.28], stoneTint = t => [0.85 + t * 0.3, 0.85 + t * 0.28, 0.83 + t * 0.26];
@@ -327,7 +330,7 @@ function buildScatter(x0, z0, S, H, B, d, extraTrees = null, T = null, distant =
       if (!island.waterAt(x, z, h)) habAt('rock', x, h, z, hk);
       // Satellite chips on a shared base can hang out in space on a cliff.
       // Sink a single ledge into the surface and vary its bedding angle.
-      if (r < 0.04) {
+      if (r < 0.04 && ny > .52 && !island.riverAt(x,z)) {
         const size = 0.62 + jx * 1.58;
         put('boulder', lx, h - 0.34 * size, lz, jz * 6.283, size, stoneTint(jz));
       }
@@ -485,12 +488,15 @@ function buildScatter(x0, z0, S, H, B, d, extraTrees = null, T = null, distant =
         const side = hashf(si, k, 1509) < 0.5 ? -1 : 1, o = side * w / 2 * (0.5 + hashf(si, k, 1503) * 0.8), x = cx - dz * o, z = cz + dx * o, u = hashf(si, k, 1505);
         if (inT(x, z) && !onRoad(x, z) && !inPool(x, z) && !inFall(x, z)) {
           const g = hAt(x - x0, z - z0), tint = stoneTint(hashf(si, k, 1507));
+          if(g>lvl+1.5) continue;
           if (u < 0.5) put('pebbles', x - x0, g - 0.04, z - z0, hr * 40, 0.7 + u * 0.9, tint);
-          else if (u < 0.86) put('rock', x - x0, g - 0.12, z - z0, hr * 40, 0.4 + (u - 0.5) * 2.2, tint);
-          else put('boulder', x - x0, g - 0.45, z - z0, hr * 40, 1.3 + (u - 0.86) * 8, tint);
+          else if (u < 0.86) put('waterStone', x - x0, g - 0.12, z - z0, hr * 40, 0.4 + (u - 0.5) * 2.2, tint);
+          else put('waterSlab', x - x0, g - 0.49, z - z0, hr * 40, 1.3 + (u - 0.86) * 8, tint);
         }
       }
-      if (slope < 0.012 && !onSteps) for (const side of [-1, 1]) {
+      // The carved channel runs out under the ocean. Its submerged
+      // centreline is not a freshwater bank for emergent reeds.
+      if (slope < 0.012 && !onSteps && !(R.mouth === 'sea' && lvl <= P.seaLevel)) for (const side of [-1, 1]) {
         if (hashf(si, k + side, 1511) > 0.55) continue;
         const o = side * (w / 2 - 0.2 + hashf(si, k + side, 1513) * 1.6), x = cx - dz * o, z = cz + dx * o;
         if (inT(x, z) && !onRoad(x, z) && !belowFall(x, z)) put('reed', x - x0, Math.max(lvl - 0.25, hAt(x - x0, z - z0)) - 0.05, z - z0, hashf(si, side, 1515) * 6.283, 0.7 + hashf(si, side, 1517) * 0.5, [0.9 + hashf(si, side, 1519) * 0.2, 0.95, 0.85]);
@@ -512,15 +518,15 @@ function buildScatter(x0, z0, S, H, B, d, extraTrees = null, T = null, distant =
         const o = c * a.w / 2, x = a.x - uz * o + ux * (hashf(si, k, 1573) - 0.5), z = a.z + ux * o + uz * (hashf(si, k, 1573) - 0.5);
         if (!inT(x, z) || onRoad(x, z)) continue;
         const size = Math.min(Math.abs(o) - a.w * .23, (Math.abs(c) > 1 ? 1.3 : .7) + hashf(si, k, 1575));
-        put('boulder', x - x0, hAt(x - x0, z - z0) - size * .25, z - z0, hr * 40, size, stoneTint(hashf(si, k, 1577) * 0.5).map(v => v * 0.7));
+        put('waterSlab', x - x0, hAt(x - x0, z - z0) - size * .38, z - z0, hr * 40, size, stoneTint(hashf(si, k, 1577) * 0.5).map(v => v * 0.7));
       }
       for (let t = 0; t < L; t += 1.1) {
         const si = Math.floor(a.s * 3 + t * 3), hr = hashf(si, k, 1561); if (hr > 0.85) continue;
         const side = hashf(si, k, 1563) < 0.5 ? -1 : 1, o = side * (a.w / 2 * (.94 + hashf(si, k, 1565) * .88)), x = a.x + ux * t - uz * o, z = a.z + uz * t + ux * o, u = hashf(si, k, 1567);
         if (!inT(x, z) || onRoad(x, z)) continue;
         const g = hAt(x - x0, z - z0), tint = stoneTint(hashf(si, k, 1569) * 0.5).map(v => v * 0.7);
-        if (u < 0.42) put('boulder', x - x0, g - 0.4, z - z0, hr * 40, Math.min(Math.abs(o) - a.w * .23, 1.1 + u * 3.6), tint);
-        else if (u < 0.85) put('rock', x - x0, g - 0.12, z - z0, hr * 40, 0.65 + (u - 0.42) * 2, tint);
+        if (u < 0.42) put('waterSlab', x - x0, g - 0.54, z - z0, hr * 40, Math.min(Math.abs(o) - a.w * .23, 1.1 + u * 3.6), tint);
+        else if (u < 0.85) put('waterStone', x - x0, g - 0.12, z - z0, hr * 40, 0.65 + (u - 0.42) * 2, tint);
         else put('pebbles', x - x0, g - 0.04, z - z0, hr * 40, 1 + u, tint);
       }
     }
@@ -535,10 +541,15 @@ function buildScatter(x0, z0, S, H, B, d, extraTrees = null, T = null, distant =
         const hq = hashf(q, Math.floor(K.x), 1541); if (hq > 0.62) continue;
         const a = q / n * TAU_W + hashf(q, 2, 1543) * 0.1, rr = K.r * lakeShore(K, a) * (0.88 + hashf(q, 3, 1545) * 0.3), x = K.x + Math.cos(a) * rr, z = K.z + Math.sin(a) * rr;
         if (!inT(x, z) || onRoad(x, z) || inFall(x, z)) continue;
-        const h = hAt(x - x0, z - z0); if (h > K.level + 2.5) continue;
-        const u = hashf(q, 5, 1547), tint = stoneTint(0.15 + hashf(q, 7, 1549) * 0.25).map(v => v * 0.62), y = Math.max(h, K.level - 1.2);   // (wet: dark)
-        if (u < 0.45) put('boulder', x - x0, y - 0.5, z - z0, hq * 40, 1.4 + u * 5, tint);
-        else if (u < 0.85) put('rock', x - x0, y - 0.15, z - z0, hq * 40, 0.8 + (u - 0.45) * 3, tint);
+        const h = hAt(x - x0, z - z0);
+        // Keep a clear thalweg into the next reach. Clusters rest on the
+        // actual bed, never on an invisible support in deep water.
+        if (h>K.level+1.45 || h<K.level-1.55 || gNoise(x*.08,z*.08)<.36) continue;
+        const reach=island.riverAt(x,z);
+        if(reach && reach.d<reach.width*.5+1.4) continue;
+        const u = hashf(q, 5, 1547), tint = stoneTint(0.15 + hashf(q, 7, 1549) * 0.25).map(v => v * 0.62), y = h;   // (wet: dark)
+        if (u < 0.45) put('waterSlab', x - x0, y - 0.5, z - z0, hq * 40, 1.12 + u * 3.4, tint);
+        else if (u < 0.85) put('waterStone', x - x0, y - 0.15, z - z0, hq * 40, 0.8 + (u - 0.45) * 3, tint);
         else put('pebbles', x - x0, y - 0.04, z - z0, hq * 40, 1 + u, tint);
       }
       continue;
@@ -555,7 +566,7 @@ function buildScatter(x0, z0, S, H, B, d, extraTrees = null, T = null, distant =
       const h = hAt(x-x0, z-z0);
       if (h < K.level - (K.frozen ? 0 : 0.29) || h > K.level + 1.25 || island.riverAt(x, z)) continue;
       const large = hashf(q, 12, 1559) < (K.frozen ? 0.61 : 0.28);
-      put(large ? 'rock' : 'pebbles', x-x0, h - (large ? 0.14 : 0.04), z-z0, a*7.2, 0.56 + j * 0.75, stoneTint(j));
+      put(large ? 'waterStone' : 'pebbles', x-x0, h - (large ? 0.14 : 0.04), z-z0, a*7.2, 0.56 + j * 0.75, stoneTint(j));
     }
     if (K.frozen) continue;
     const n = Math.floor(TAU_W * K.r / 1.1);

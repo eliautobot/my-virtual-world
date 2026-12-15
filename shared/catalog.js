@@ -520,6 +520,17 @@ export const CATALOG = {
   debate_table: { name: 'Library Table', cat: 'Debate', h: 0.7, rect: [-0.72, -0.42, 0.72, 0.42], slots: [] },
   debate_lamp: { name: 'Standard Lamp', cat: 'Debate', h: 1.65, rect: [-0.2, -0.2, 0.2, 0.2], slots: [] },
   debate_rug: { name: 'Persian Rug', cat: 'Debate', h: 0.02, rect: [-1.65, -1.15, 1.65, 1.15], block: false, slots: [] },
+  // Fixed volumes for the architecture drawn by render/showroom.js.
+  motor_desk: { name:'Sales console', cat:'Structure', h:1.97,rect:[-2.1,-.54,2.1,.54],fixed:true,salon:true,doors:[],slots:[] },
+  motor_stage: { name:'Vehicle turntable',cat:'Structure', h:2,rect:[-3.22,-3.22,3.22,3.22],fixed:true,salon:true,doors:[],slots:[] },
+  motor_exhibit: { name:'Showroom car',cat:'Structure',h:1.7,rect:[-1.04,-2.45,1.04,2.45],fixed:true,salon:true,doors:[],slots:[] },
+  motor_truck: { name:'Showroom pickup',cat:'Structure',h:1.86,rect:[-1.08,-2.88,1.08,2.88],fixed:true,salon:true,doors:[],slots:[] },
+  // Fixed stations in the connected parts store, after all existing native ids.
+  parts_counter: {name:'Parts counter',cat:'Structure',h:1.53,rect:[-2.64,-.77,2.64,.77],fixed:true,salon:true,doors:[],slots:[]},
+  parts_boost: {name:'Boost display',cat:'Structure',h:2.25,rect:[-2.45,-1.55,2.45,1.55],fixed:true,salon:true,doors:[],slots:[]},
+  parts_bench: {name:'Component display',cat:'Structure',h:1.94,rect:[-1.94,-1.03,1.94,1.03],fixed:true,salon:true,doors:[],slots:[]},
+  parts_rack: {name:'Parts rack',cat:'Structure',h:2.17,rect:[-2.25,-.96,2.25,.96],fixed:true,salon:true,doors:[],slots:[]},
+  parts_wall: {name:'Parts shelves',cat:'Structure',h:2.7,rect:[-10,-.49,10,.49],fixed:true,salon:true,doors:[],slots:[]},
 };
 // the Amazon furniture library (shared/abo-items.js), after MVW's own pieces: their types ('a:<id>') after MVW's in TYPE_LIST
 Object.assign(CATALOG, ABO_ITEMS);

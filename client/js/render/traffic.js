@@ -2,11 +2,11 @@
 // Street traffic: client-side cars in right-hand lanes that obey the shared deterministic signal timing, so they are
 // always stopped during the pedestrian scramble the server schedules crossings into. Straight-through lanes that
 // wrap at the city edge, car following, stop lines, yellow-light logic, density by time of day. Decoration only.
+import { roadGlow } from './underglow.js';
 import * as THREE from 'three';
 import { S, bus } from '../core/state.js';
-import { sigLight, GROUND_Y } from '/shared/constants.js';
+import { sigLight } from '/shared/constants.js';
 import { ROAD_TOP } from './island-roads.js';
-import { blockAt } from '/shared/city.js';
 import { groundVehicleWheel } from '/shared/vehicle-presentation.js';
 import { makeFurnMat } from './mats.js';
 import { FB } from './furniture.js';
@@ -19,6 +19,7 @@ import { createVehicleAsset } from './vehicle-assets.js';
 import { cityLanes } from '/shared/vehicle-traffic.js';
 import { BodyDamage } from './vehicle-damage.js';
 import { GU, uploadUsed } from './scene.js';
+import { standIns } from './warm.js';
 import { Headlight, makeVehicleLampMaterial, makeVehicleBeamMaterial, wheelSpinAngle, composeVehicleWheelMatrix } from './vehicle-effects.js';
 
 const KINDS = [
@@ -30,6 +31,8 @@ const KINDS = [
   { n: 'bus', L: 11.6, W: 2.55, H: 3.15, p: 5, v: 9.5 },
 ];
 const PSUM = KINDS.reduce((a, k) => a + k.p, 0);
+import { Z32Cabin } from './z32-cockpit.js';
+import { PrivateFleet } from './garage-car.js';
 import { taxiAssets, TaxiModels } from './taxi-models.js';
 import { serviceOf } from '../../../shared/robotaxi.js';
 const MODELS = [...KINDS, ...extraModels];
@@ -37,7 +40,7 @@ const BODY = ['#f2f1ee', '#1b1d21', '#9aa0a8', '#b3202a', '#1f4e8c', '#2f6b4f', 
 const BUS = ['#e8e8e8', '#2a6fb0', '#c0392b'];
 const MIN_GAP = 2.4;
 const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _p = new THREE.Vector3(), _s = new THREE.Vector3(), _up = new THREE.Vector3(0, 1, 0);
-const _netColor = new THREE.Color(), _beamPose = new THREE.Matrix4(), _beamQ = new THREE.Quaternion();
+const _netColor = new THREE.Color();
 const _bridge = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI / 2);
 const _view = new THREE.Matrix4(), _frustum = new THREE.Frustum(), _shadowFrustum = new THREE.Frustum(), _vehicleBounds = new THREE.Sphere(), _wheelPose = new THREE.Matrix4();
 const _tilt = new THREE.Quaternion(), _roll = new THREE.Quaternion(), _zAxis = new THREE.Vector3(0, 0, 1), _xAxis = new THREE.Vector3(1, 0, 0);
@@ -131,9 +134,11 @@ export class Traffic {
       roadShadows(im, app.stage.q.shadows);
       im.instanceMatrix.setUsage(THREE.DynamicDrawUsage); this.group.add(im); return im;
     });
+    this.precision = this.assets.map((a, k) => a.precision?.bind(this.batches[k].map(p => p.mesh), null, this.wheelMeshes[k]));
     this.beamMeshes = this.assets.map((asset, kind) => {
+      if (!asset.beam) return null;
       const im = new THREE.InstancedMesh(asset.beam, makeVehicleBeamMaterial(GU.uNight), this.max);
-      im.name = `traffic:${MODELS[kind].n}:headlight-road-pools`; im.userData.vehicleRole = 'beams';
+      im.name = `traffic:${MODELS[kind].n}:lens-haloes`; im.userData.vehicleRole = 'beams';
       im.userData.vehicleSource = asset.provenance; im.count = 0; im.frustumCulled = false;
       im.renderOrder = 1; im.visible = false; im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       this.group.add(im); return im;
@@ -145,6 +150,8 @@ export class Traffic {
     });
     this.assets.push(...taxiAssets);
     this.taxis=new TaxiModels(this.group);
+    this.z32Cabin = new Z32Cabin(this.group, GU.uNight);
+    this.privateCars=new PrivateFleet(this.group,app.stage.q.shadows,GU.uNight);
     this.lanes = [];
     const g = this.g;
     this.city = cityLanes(S.world.grid);   // the avenue's lanes and stop bars once the city is widened (shared/vehicle-traffic.js)
@@ -205,6 +212,8 @@ export class Traffic {
   renderNetwork() {
     const now = performance.now();
     this.taxis.begin();
+    this.privateCars.begin(this.app.driving.builds);
+    this.z32Cabin.begin();
     this.cargoDoors.begin(now);
     this.transitDoors.begin(now);
     const source = this.app.driving, camera = this.app.stage.camera, counts = Array(MODELS.length).fill(0);
@@ -221,6 +230,7 @@ export class Traffic {
       // Display → Traffic: fewer (or no) passing cars on this screen; parked and driven cars always show
       if (c.mode === 0 && c.id !== source.id && (show === 'off' || (show === 'light' && c.id % 2))) continue;
       const k = carModelIndex(c), taxi=serviceOf(c);
+      // Keep the night margin: a car just out of view can still light the road.
       _vehicleBounds.center.set(c.x, c.y + (taxi||MODELS[k]).H / 2, c.z); _vehicleBounds.radius = this.assets[k].radius + (GU.uNight.value > .01 ? this.assets[k].beamLength : 2);
       if (c.id !== source.id && !_frustum.intersectsSphere(_vehicleBounds) && !(hasShadow && _shadowFrustum.intersectsSphere(_vehicleBounds))) continue;
       const distant = distantBody(source.byId.get(c.id), _vehicleBounds.center.distanceToSquared(camera.position), simple ? 32 : 54, c.id === source.id);
@@ -233,50 +243,82 @@ export class Traffic {
       }
       const far = this.distant[k];
       const idx = counts[k]; if (idx + (far?.count || 0) >= this.max) continue;
-      if (far && distant) {
+      // A draft is visible to this driver only. Everyone else continues
+      // to render the authoritative build until checkout commits.
+      const preview=this.app.garage?.preview;
+      const record=preview?.id===c.id?preview:source.builds?.get(c.id);
+      if (far && distant && !(record && k===4)) {
         this.carMatrix(c, _m);
         far.setMatrixAt(far.count, _m);
         far.setColorAt(far.count++, _netColor.setHex(k === 4 ? 0xffffff : c.col));
         continue;
       }
-      counts[k]++;
+      const custom=record&&this.privateCars.show(record);
+      if(!custom)counts[k]++;
       const outside = terrain && (c.x < g.minX || c.x > g.maxX || c.z < g.minZ || c.z > g.maxZ);
       // beyond the city the roads are drawn a little above the graded ground everything runs on: wheels on the road.
       // A car the physics drives (a player's, or one a player used) has its wheels' contacts: each is lifted where it
       // touches a drawn road (and the body by their mean), so its tyres meet the road as drawn and stay on the ground
       // off it (the product owner 2026-10-21: an activated car's wheels sank into the drawn roads' pavement)
       const marks = source.impacts?.marks.get(c.id);
-      if (marks) this.damage[k].write(idx, marks, now * .001);
-      const lift = this.carMatrix(c, _m);
+      if (marks&&!custom) this.damage[k].write(idx, marks, now * .001);
+      this.carMatrix(c, _m);
       this.projector.offer(this.assets[k], _m, c.id === source.id);
       const boarding = this.app.carOccupants?.doors.get(c.id);
       const open = k === 5 ? this.transitDoors.sample(this.app, c, _m) :
         k === 3 ? this.cargoDoors.sample(this.app, c, _m, boarding) : boarding;
-      for (const part of this.batches[k]) {
+      if(custom) {
+        custom.pose(_m,open,c.steering||0,c.id,marks,now*.001);
+        if (custom.underglow) roadGlow.offer(custom.underglow, _m, _vehicleBounds.center.distanceToSquared(camera.position));
+      }
+      else for (const part of this.batches[k]) {
         part.mesh.setMatrixAt(idx, _m);
         this.articulations[k]?.write(part.mesh, idx, open, -(c.steering || 0)*1.5, c.id);
         if (part.tint) part.mesh.setColorAt(idx, _netColor.setHex(c.col));
       }
       const a = this.assets[k];
+      // Public instances are ordered nearest first; upgrade the shared batch
+      // once per kind. A titled car or a sales display has its own fitted trim.
+      if (custom || !idx) (custom ? custom.precision : this.precision[k])?.update(_vehicleBounds.center.distanceToSquared(camera.position));
+      // The driver/passenger is sorted first. Otherwise allow one parked
+      // or passing car at arm's length, never one full interior per car.
+      if ((a.cockpit?.kind === 'z32' || a.cockpit?.gt) && (source.id === c.id || _vehicleBounds.center.distanceToSquared(camera.position) < 15)) {
+        this.z32Cabin.offer(a, custom ? custom.detail : this.batches[k][1].mesh, custom ? 0 : idx, _m, c,
+          source.id === c.id ? (source.drive ? source.drive.rpm/source.drive.m.redline : this.app.vehicleSound?.mine?.rpm) : undefined);
+      }
       const plain = simple && c.id !== source.id && Math.hypot(c.x - camera.position.x, c.z - camera.position.z) > 60;   // Display → Vehicle detail: far wheels neither turn nor follow the ground
       for (let w = 0; w < 4; w++) {
-        if (plain) { composeVehicleWheelMatrix(_m, a.wheels[w].centre, 0, _wheelPose, 0, a.wheel.radius + .06 - c.wheels[w].suspensionLength); this.wheelMeshes[k].setMatrixAt(idx * 4 + w, _wheelPose); continue; }
+        if (plain&&!custom) { composeVehicleWheelMatrix(_m, a.wheels[w].centre, 0, _wheelPose, 0, a.wheel.radius + .06 - c.wheels[w].suspensionLength); this.wheelMeshes[k].setMatrixAt(idx * 4 + w, _wheelPose); continue; }
         const state = c.wheels[w], steering = a.wheels[w].centre[2] > 0 ? c.steering : 0;
         composeVehicleWheelMatrix(_m, a.wheels[w].centre, state.spin, _wheelPose, steering, a.wheel.radius + .06 - state.suspensionLength);
         const wheelBox = a.wheel.geometry.boundingBox;
         groundVehicleWheel(_wheelPose, outside ? this.liftedWheel(state, w) : state, a.wheel.radius, Math.max(Math.abs(wheelBox.min.x), Math.abs(wheelBox.max.x)));
-        this.wheelMeshes[k].setMatrixAt(idx * 4 + w, _wheelPose);
+        if(custom)custom.wheels.setMatrixAt(w,_wheelPose);
+        else this.wheelMeshes[k].setMatrixAt(idx * 4 + w, _wheelPose);
       }
-      _p.set(c.x, outside ? c.y + lift : blockAt(this.g, c.x, c.z) ? GROUND_Y : 0, c.z); _beamQ.setFromAxisAngle(_up, c.yaw + Math.PI / 2); _beamPose.compose(_p, _beamQ, _s);
-      this.beamMeshes[k].setMatrixAt(idx, a.motion ? _m : _beamPose); this.visibleCars.push({ id: c.id, k, idx });
+      if(custom){
+        custom.wheels.instanceMatrix.needsUpdate=true;
+        this.visibleCars.push({id:c.id,k,idx:-1});
+        continue;
+      }
+      this.beamMeshes[k]?.setMatrixAt(idx, _m);
+      this.visibleCars.push({ id: c.id, k, idx });
     }
     this.taxis.end();
     for (const im of this.distant) if (im) {
-      uploadUsed(im.instanceMatrix, im.count); uploadUsed(im.instanceColor, im.count);
+      im.visible = im.count > 0; uploadUsed(im.instanceMatrix, im.count); uploadUsed(im.instanceColor, im.count);
     }
-    this.batches.forEach((parts, k) => parts.forEach(({mesh: im}) => { im.count = counts[k]; uploadUsed(im.instanceMatrix, im.count); uploadUsed(im.instanceColor, im.count); }));
-    this.wheelMeshes.forEach((im, k) => { im.count = counts[k] * 4; uploadUsed(im.instanceMatrix, im.count); });
-    this.beamMeshes.forEach((im, k) => { im.count = counts[k]; im.visible = GU.uNight.value > .01; if (im.visible) uploadUsed(im.instanceMatrix, im.count); });
+    this.batches.forEach((parts, k) => parts.forEach(({mesh: im}) => { im.count = counts[k]; im.visible = im.count > 0; uploadUsed(im.instanceMatrix, im.count); uploadUsed(im.instanceColor, im.count); }));
+    this.wheelMeshes.forEach((im, k) => { im.count = counts[k] * 4; im.visible = im.count > 0; uploadUsed(im.instanceMatrix, im.count); });
+    this.updateBeamMeshes(counts);
+  }
+  updateBeamMeshes(counts) {
+    this.beamMeshes.forEach((im, k) => {
+      if (!im) return;
+      im.count = counts[k];
+      im.visible = im.count > 0 && GU.uNight.value > .01;
+      if (im.visible) uploadUsed(im.instanceMatrix, im.count);
+    });
   }
   /** Where car c (a networked one: app.driving's draw state) is drawn: its body's matrix into `out` (the asset's frame:
    *  +Z forward, origin on the ground under its middle). Beyond the city it is lifted onto the drawn roads (wheelLifts)
@@ -317,6 +359,7 @@ export class Traffic {
     return o;
   }
   update(dt) {
+    roadGlow.clear(GU.uNight.value);
     this.projector.begin(GU.uNight.value, this.app.stage.camera.position);
     if (this.app.driving?.ready) { this.networked = true; this.renderNetwork(); return; }
     if (this.networked) return; // hold the last confirmed fleet during an outage; never replace it with local guesses
@@ -373,17 +416,25 @@ export class Traffic {
           this.wheelMeshes[c.k].setMatrixAt(idx * 4 + w, _wheelPose);
         }
         this.projector.offer(asset, _m);
-        this.beamMeshes[c.k].setMatrixAt(idx, _m);
+        this.beamMeshes[c.k]?.setMatrixAt(idx, _m);
       }
     }
-    this.batches.forEach((parts, k) => parts.forEach(({ mesh: im }) => { im.count = cnt[k]; uploadUsed(im.instanceMatrix, im.count); uploadUsed(im.instanceColor, im.count); }));
-    this.wheelMeshes.forEach((im, k) => { im.count = cnt[k] * 4; uploadUsed(im.instanceMatrix, im.count); });
-    this.beamMeshes.forEach((im, k) => { im.count = cnt[k]; im.visible = GU.uNight.value > 0.01; if (im.visible) uploadUsed(im.instanceMatrix, im.count); });
+    this.batches.forEach((parts, k) => parts.forEach(({ mesh: im }) => { im.count = cnt[k]; im.visible = im.count > 0; uploadUsed(im.instanceMatrix, im.count); uploadUsed(im.instanceColor, im.count); }));
+    this.wheelMeshes.forEach((im, k) => { im.count = cnt[k] * 4; im.visible = im.count > 0; uploadUsed(im.instanceMatrix, im.count); });
+    this.updateBeamMeshes(cnt);
   }
 }
 
 export function init(app) {
   const tr = app.traffic = new Traffic(app);
   app.stage.scene.add(tr.group);
+  bus.on('render:prepare', out => {
+    // The articulated door shaders have their own shadow variants; the
+    // first bus or taxi in the camera's shadow range isn't always at spawn.
+    for (const parts of tr.batches) for (const { mesh } of parts) {
+      if (!mesh.castShadow || !mesh.customDepthMaterial) continue;
+      standIns(mesh.material, { geo: mesh.geometry, instanced: true, colors: !!mesh.instanceColor, depth: mesh.customDepthMaterial }, out);
+    }
+  });
   bus.on('frame', dt => tr.update(dt));
 }

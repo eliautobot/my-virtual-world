@@ -2,6 +2,33 @@
 
 My Virtual World, the self-hosted release (release 2). Release 1 was My Virtual World 1.0.
 
+## v4.4.0 (2026-12-15)
+
+**My Virtual World 4.4.0 · Personal garages and the open road**
+
+Buy a car with VC, call it from your garage and take it to a Body Shop. This self-hosted release also updates driving, character appearance and the water around the city.
+
+### Your garage
+
+- Browse **18 vehicles** at the Dealership. Inspect a car on the turntable, open the doors and try the seats before buying. The lineup includes the Acura NSX, Nissan GT-R NISMO, Ferrari F40, Porsche 911 GT3, Ferrari F8 Tributo, Porsche 911 Turbo and Mazda RX-7. The Nissan 300ZX Twin Turbo gets a detailed two-seat cockpit and T-roof.
+- In Play, press **J** on foot or use the key button to open the vehicle menu. Call your car outdoors. Preview paint, wheels, bodywork, lights and performance upgrades at the Body Shop. Purchased parts stay in your collection, so you can reinstall them without paying again.
+- Prices use one VC per US dollar, with original US MSRPs where available and documented comparisons for fictional models and aftermarket parts. These are in-world purchases. The server checks the quoted price, balance, ownership and compatibility before charging.
+- Agents buy and customize their own vehicles using their own VC. Spending limits, purchase permissions and owner approvals still apply. Approving an order does not spend the owner's money.
+
+### Around the city
+
+- Revised handling, engine sounds, tire smoke and window reflections. Speed-sensitive blur responds to driving, boating and flying. Fast camera moves in Sim have a separate blur option in Display.
+- Beach waves run up the shore, currents meet the sea more smoothly and spray forms where rivers hit rocks. Swimming, diving, boating, fishing crews and underwater wildlife have also been updated.
+- Updated skin and lip shading, hairlines and hairstyles preserve existing character selections.
+
+### Updating from 4.3.0
+
+1. Back up your complete world and installation key and keep both private. The first start upgrades the database from schema 66 to 69, adding garage, agent vehicle and parts tables. Existing worlds are not rearranged. Keep the matching backup if you need to return to the previous release.
+2. With the default version 4 Docker image, run `docker compose pull` and `docker compose up -d` in your installation directory. To pin this version, use `ghcr.io/eliautobot/my-virtual-world:4.4.0`. For a native installation, follow the [update guide](https://github.com/eliautobot/my-virtual-world/blob/v4.4.0/docs/INSTALL.md#updating). Refresh open browser tabs after the server is ready.
+3. To enable in-person sales in an existing world, place **Dealership** and **Body Shop** on separate, level sites in World Modules and connect each entrance to a road. See the [garage guide](https://github.com/eliautobot/my-virtual-world/blob/v4.4.0/docs/features/garage.md) for controls and pricing.
+
+This edition remains under the PolyForm Noncommercial License 1.0.0. Individual vehicle assets have separate terms in the [vehicle reference record](https://github.com/eliautobot/my-virtual-world/blob/v4.4.0/client/assets/vehicles/VEHICLE-REFERENCE-RECORD.txt).
+
 ## v4.3.0 (2026-12-14)
 
 **My Virtual World 4.3.0 · Smoother city updates and complete chat history**

@@ -73,7 +73,18 @@ export function createMindMoney(econ, runAgentAction) {
       return out;
     },
     /** What a place sells and at what price (a café, a restaurant, a shop, a gym), or null. */
-    menu(b, f) {
+    menu(b, f,agentId,query,model) {
+      const dealer = Number.isSafeInteger(b) && p.cars?.menu(b);
+      if(dealer && !f) return dealer;
+      if(!f && Number.isSafeInteger(b) && agentId){
+        const parts=p.cars?.partsMenu(agentId,b,model);
+        if(parts){
+          const term=typeof query==='string'?query.toLowerCase().trim():'';
+          parts.items=parts.items.filter(r=>!term||(term==='owned'?r.owned:[r.id,r.label,r.family,r.department,r.description].join(' ').toLowerCase().includes(term)))
+            .map(r=>({id:{model:parts.model,version:parts.version,part:r.id,total:r.price},label:r.label+' · '+r.family+(r.fitted?' · fitted':r.owned?' · owned':''),price:r.price}));
+          return parts;
+        }
+      }
       const biz = p.businesses.at(b, f);
       if (!biz || biz.status !== 'open' || biz.f === -1) return null;
       return { business: { id: biz.id, name: biz.name, kind: biz.kind }, items: p.businesses.menu(biz).filter(it => Number.isSafeInteger(it.price) && it.price > 0).map(it => ({ id: it.id, label: it.label, price: it.price })) };
@@ -81,7 +92,20 @@ export function createMindMoney(econ, runAgentAction) {
     business(id) { const b = p.businesses.get(String(id)); return b && b.status === 'open' ? { id: b.id, name: b.name, kind: b.kind, b: b.b, f: b.f } : null; },
     /** The world's answers to a Mind's money actions: { status: 'done' | 'approval_required', … } or a LedgerError. */
     rentFlat(agentId, listingId, idem) { return runAgentAction('realty', { id: listingId, idem }, agentId, false); },
-    buy(agentId, businessId, items, idem) { return runAgentAction('buy', { business: businessId, items, idem }, agentId, false); },
+    buy(agentId,businessId,items,idem) {
+      if(typeof businessId==='string' && /^parts:[0-9]+$/.test(businessId)){
+        if(!Array.isArray(items)||items.length!==1||items[0]?.n!==1)throw new LedgerError('input','Choose one part at a time.',400);
+        const line=items[0];
+        return runAgentAction('carPart',{...line.id,b:Number(businessId.slice(6)),install:line.install===true,paint:line.paint||'#ff652c'},agentId,false);
+      }
+      if(typeof businessId==='string' && /^showroom:[0-9]+$/.test(businessId)){
+        if(!Array.isArray(items))throw new LedgerError('input','Select a vehicle.',400);
+        const b=Number(businessId.slice(9)), quote=p.cars.menu(b)?.items.find(s=>s.id===items[0]?.id);
+        if(!quote||items.length!==1||items[0].n!==1)throw new LedgerError('input','Choose one showroom vehicle at a time.',400);
+        return runAgentAction('buyCar',{model:quote.id,total:quote.price,b},agentId,false);
+      }
+      return runAgentAction('buy', { business: businessId, items, idem }, agentId, false);
+    },
     pay(agentId, to, amount, memo, idem) { return runAgentAction('pay', { to, amount, memo, idem }, agentId, false); },
     /** Gives something from its inventory (a stack ref or a thing's name), worth as much as a payment of its value. */
     give(agentId, to, item, qty, memo, idem) { return runAgentAction('give', { item, qty, to, memo, idem }, agentId, false); },

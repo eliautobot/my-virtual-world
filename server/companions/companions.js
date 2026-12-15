@@ -248,6 +248,12 @@ export class Companions {
       case 'dismiss': return this.dismiss(P, a, i, via);
       case 'sit': case 'eat': return this.sit(P, a, i, action, via, Array.isArray(b.items) ? b.items : b.item ? [b.item] : null);
       case 'stand': return this.stand(P, a, i, via);
+      case 'dive': case 'hunt': case 'swimonly': case 'dive_net': case 'dive_up': case 'dive_cut': case 'buy_dive': case 'reboard': {
+        if (!this.agents.isOwner(P, a)) throw new CompanionError(403, 'owner', 'Only the owner can direct a fishing dive');
+        const r = this.aboard?.command?.(P, a, action, via, this.ctxOf);
+        if (!r?.ok) throw new CompanionError(409, 'dive', r?.text || 'Underwater fishing is not available here');
+        return r;
+      }
       default: throw new CompanionError(400, 'bad_action', 'action is follow, come, stay, go, meetup, ride, sit, eat, stand or dismiss');
     }
   }
@@ -282,7 +288,7 @@ export class Companions {
     const S = this.seats, sim = this.sim;
     if (!S || !sim) return;
     const want = [];
-    for (const a of sim.agents) if (a?.ride && !a.ride.boat && !a.ride.aircraft) want.push({ kind: 'resident', id: a.i, car: a.ride.vid });   // (aboard a boat or an aircraft: no car seat — server/play/fishing-crew.js, flight-crew.js)
+    for (const a of sim.agents) if (a?.ride && !a.ride.boat && !a.ride.aircraft && !a.ride.swim) want.push({ kind: 'resident', id: a.i, car: a.ride.vid });   // (aboard a boat or an aircraft: no car seat — server/play/fishing-crew.js, flight-crew.js)
     for (const w of S.sync(want)) { const a = sim.agents[w.id], e = evalPlan(a.plan, sim.now()); sim.brain.alight(a, e.x, e.z); this.stats.alighted++; }
   }
 
@@ -834,6 +840,7 @@ export class Companions {
         }
         // (fishing with its owner: on board, a rod out, the rod away — server/play/fishing-crew.js, through the interaction
         //  registry's fishing source; what it did, or why it could not)
+        case 'dive': case 'hunt': case 'swimonly': case 'dive_net': case 'dive_up': case 'dive_cut': case 'buy_dive': case 'reboard':
         case 'fish': case 'unfish': case 'board': case 'buybait': return this.aboard?.command?.(P, a, cmd.action, via, this.ctxOf) || null;
         // (playing them at the other end of a table for two, and stopping — server/play/versus.js, through the registry's
         //  versus source; "let's play" with no such table near is not this: its brain reads it)
@@ -1228,7 +1235,8 @@ export class Companions {
     let leader = null, L = null;
     if (o.lead?.kind === 'player') { L = this.playerLead(o.lead.id, a); leader = { kind: 'player', id: o.lead.id, name: o.lead.id === o.by ? (o.byName || 'you') : L?.name || 'a player', away: !!L?.gone, parked: !!L?.waiting }; }
     else if (o.lead?.kind === 'person') { const p = sim.people[o.lead.i], lr = this.agentRecOf(o.lead.i); leader = { kind: 'agent', i: o.lead.i, name: p?.name || '', agent: lr?.id ?? null }; }
-    const state = a.ride ? 'riding' : o.kind === 'follow' ? (away ? 'away' : L?.gone || L?.waiting ? 'waiting' : 'following') : o.kind === 'hold' ? (o.group ? 'meetup' : 'waiting') : 'going';
+    const dive = this.aboard?.dives?.active.get(rec.id);
+    const state = dive ? 'diving' : a.ride ? 'riding' : o.kind === 'follow' ? (away ? 'away' : L?.gone || L?.waiting ? 'waiting' : 'following') : o.kind === 'hold' ? (o.group ? 'meetup' : 'waiting') : 'going';
     const e = a.plan ? evalPlan(a.plan, sim.now()) : null;
     // (a follower still on its way to its leader — out of a building, across the street: "on the way", not "with you")
     const Lp = o.kind === 'follow' && !a.ride && !away && e ? (L || (o.lead?.kind === 'person' ? sim.brain.leadAt(a, o, sim.now()) : null)) : null;
@@ -1244,13 +1252,14 @@ export class Companions {
       agent: rec.id, i: a.i, name: rec.name, emoji: rec.emoji || '', kind: o.kind, state, coming, talking, leader, group: o.group || null, goal: o.goal || null, with: mates,
       place: o.spot?.place || (o.venue ? sim.brain.placeName(o.venue.b, o.venue.f) : null) || act?.place || null,
       // (a talk's own words are the one it talks with's — "Talking with you" —: someone else walked up, it says who)
-      doing: arcade?.doing || sitting || (act?.kind === 'talk' && !talking && act.withName ? `Talking with ${act.withName}` : act?.label || ''), icon: act?.icon || '', by: o.by ?? null, via: o.via || null, since: o.at ? Math.round((sim.now() - o.at) * 1000) : 0,
+      ...(dive ? { dive: { mode: dive.mode, boat: !!dive.boat, spear: dive.spear, depth: Math.round(dive.depth) } } : {}),
+      doing: (dive && a.ride?.label) || arcade?.doing || sitting || (act?.kind === 'talk' && !talking && act.withName ? `Talking with ${act.withName}` : act?.label || ''), icon: act?.icon || '', by: o.by ?? null, via: o.via || null, since: o.at ? Math.round((sim.now() - o.at) * 1000) : 0,
       // (sitting with its leader: on what, since when (ms seated), eating or not — the Companions bar and the senses)
       seat: seated ? { words: s.words, use: s.use, item: s.item, since: Math.max(0, Math.round((now - (s.since || now)) * 1000)), mode: s.mode, eating, auto: !!s.auto, venue: s.venue || null } : null,
       // (using something beside its leader: what, where, what it is doing there — "Playing arcade", the senses' too)
       using: using ? { words: s.words, use: s.useName, item: s.item, label: act?.label || '', since: Math.max(0, Math.round((now - (s.since || now)) * 1000)), venue: s.venue || null, paid: s.paid ? { total: s.paid.total } : null } : null,
       pos: e ? { x: Math.round(e.x * 10) / 10, z: Math.round(e.z * 10) / 10, ctx: e.ctx } : null,
-      ...(a.ride?.boat && !a.ride.leaving ? { boat: a.ride.use === 'fish' ? 'fishing' : 'aboard' } : {}),   // (aboard its leader's boat, fishing or not: server/play/fishing-crew.js)
+      ...(!dive && a.ride?.boat && !a.ride.leaving ? { boat: a.ride.use === 'fish' ? 'fishing' : 'aboard' } : {}),   // (aboard its leader's boat, fishing or not: server/play/fishing-crew.js)
       ...(arcade ? { arcade: { playing: arcade.playing, game: arcade.game, title: arcade.title, icon: arcade.icon, score: arcade.score } } : {}),   // (an arcade game: server/play/arcade-crew.js)
       ...(() => { for (const h of this.busy) { try { const b = h.busyWith?.(a); if (b) return { busy: b }; } catch { /* a module's trouble isn't the view's */ } } return {}; })(),   // (busy at a play module: what, in words)
       // (in its owner's aircraft, or flying a ring course itself: server/play/flight-crew.js view)

@@ -7,12 +7,14 @@
 // its own length and weight, kept apart and shown grouped), trade (may be given or traded; default yes), desc, sold (the
 // line of a venue's menu it is when bought there to take home: server/economy/policy.js menus) }.
 import { SPECIES, FINDS, RARITY } from './fish-species.js';
-import { LURES, RODS, REELS, LINES, LEADER, HOOKS } from './fishing-gear.js';
+import { LURES, RODS, REELS, LINES, LEADER, HOOKS, TIDEGLASS } from './fishing-gear.js';
 import { FOOD } from './food.js';
+import { DIVE_SPECIES } from './dive-catch.js';
 
 /** The categories, in the order the inventory shows them. */
 export const ITEM_CATS = Object.freeze([
   { id: 'fish', label: 'Fish', icon: '🐟' },
+  { id: 'dive', label: 'Dive catches', icon: '🤿' },
   { id: 'bait', label: 'Bait & lures', icon: '🪱' },
   { id: 'tackle', label: 'Tackle', icon: '🎣' },
   { id: 'food', label: 'Food & drink', icon: '🍔' },
@@ -96,7 +98,12 @@ registerItems([
   ...SPECIES.map(s => ({ id: `fish:${s.id}`, name: s.name, icon: fishIcon(s), cat: 'fish', value: vcOf(s.val), rarity: s.rarity, unique: true, stack: 1, desc: `${s.water === 'sea' ? 'A sea fish' : 'A lake fish'}${s.legend ? ' — a legend' : ''}.` })),
   ...FINDS.map(f => ({ id: `find:${f.id}`, name: f.name, icon: f.icon, cat: f.kind === 'junk' ? 'junk' : 'treasure', value: vcOf(f.val), rarity: f.kind === 'junk' ? 'common' : f.kind === 'coins' ? 'rare' : 'uncommon', stack: f.kind === 'junk' ? 99 : 20, desc: f.kind === 'junk' ? 'Up from the bottom. The dock store takes it off your hands.' : 'Up from the bottom.' })),
   ...LURES.map(l => ({ id: `lure:${l.id}`, name: l.name, icon: l.icon, cat: 'bait', value: Math.round(l.price * 100 / l.pack), stack: 999, desc: l.blurb })),
-  ...[...RODS, ...REELS, ...LINES, ...HOOKS, LEADER].map(g => ({ id: `gear:${g.id}`, name: g.name, icon: g.id.startsWith('reel') ? '⚙️' : g.id.startsWith('hook') ? '🪝' : '🎣', cat: 'tackle', value: vcOf(g.price || 0), rarity: g.tier >= 5 ? 'legendary' : g.tier >= 4 ? 'epic' : g.tier >= 3 ? 'rare' : g.tier >= 2 ? 'uncommon' : 'common', stack: 9, desc: g.blurb })),
+  ...[...RODS, ...REELS, ...LINES, ...HOOKS, LEADER, TIDEGLASS].map(g => ({ id: `gear:${g.id}`, name: g.name, icon: g.id.startsWith('reel') ? '⚙️' : g.id.startsWith('hook') ? '🪝' : '🎣', cat: 'tackle', value: vcOf(g.price || 0), rarity: g.tier >= 5 ? 'legendary' : g.tier >= 4 ? 'epic' : g.tier >= 3 ? 'rare' : g.tier >= 2 ? 'uncommon' : 'common', stack: 9, desc: g.blurb })),
+  // One stack per species; no market value, trading, crafting or trip credit.
+  ...DIVE_SPECIES.map(s => ({
+    id: `dive:${s.id}`, name: s.name, icon: s.heavy ? '🤿' : s.water === 'sea' ? '🐠' : '🐟',
+    cat: 'dive', value: 0, trade: false, desc: 'Caught on a dive. A keepsake, not for sale or trade.',
+  })),
   // food and drink: the cafés' and restaurants' menu items (to take away)
   ...FOOD.map(f => ({ id: `food:${f.id}`, name: f.name, icon: f.icon || '🍽️', cat: 'food', value: f.price || 0, stack: 99, desc: f.course === 'drink' ? 'A drink.' : 'Something to eat.' })),
   // the shops' goods (sold: the shops' menu lines, what someone takes home from the checkout)

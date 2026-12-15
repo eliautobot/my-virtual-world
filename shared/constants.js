@@ -38,7 +38,7 @@ export const baseOf = B => (B && B.base) || 0;
  *  module's: shared/world-modules.js terminalSpec, B.shell 'custom'), its own height to the top of its roof (B.top). */
 export const bodyH = B => (B ? (B.top > 0 ? B.top : B.floors * FLOOR_H) : 0);
 /** Height of floor f of building B (its base included). */
-export function floorAt(B, f) { return (f === ROOF ? GROUND_Y + bodyH(B) : floorY(f)) + baseOf(B); }
+export function floorAt(B, f) { return (f === ROOF ? GROUND_Y + bodyH(B) : floorY(f) + ((B?.salon || B?.partsHall) && f>0 ? B.hallH-FLOOR_H : 0)) + baseOf(B); }
 export function smooth(t) { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); }
 
 // ---- Traffic signals: deterministic from sim time, so server + every client agree ----

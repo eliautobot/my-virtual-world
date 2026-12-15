@@ -28,7 +28,7 @@ are cleared so observers do not extrapolate a parked vehicle upward.
 
 ## Designs and references
 
-Production cars are visual references. Eight vehicles are fully procedural; the Veloce combines a licensed concept shell with new procedural parts. No production-car models, images, badges or logos ship.
+These nine designs use the visual references below. For model sources and terms, see the vehicle record in the Veloce section.
 
 | Name | Body and design reference | Cockpit |
 | --- | --- | --- |
@@ -140,10 +140,7 @@ Production cars are visual references. Eight vehicles are fully procedural; the 
 
 ## Veloce: shell and cockpit
 
-The Veloce is an original, unbranded design built around **adapted geometry**, not a production-car model or a reskin
-of the previous procedural car. The source is [Car Concept](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CarConcept)
-by Eric Chadwick, © 2024 Darmstadt Graphics Group GmbH, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
-See [Third-party notices](../../THIRD-PARTY-NOTICES.md#creative-assets) for attribution, modifications and the license.
+The Veloce pairs a concept shell with custom glazing, trim and a new cockpit. See the [Vehicle reference record](../../client/assets/vehicles/VEHICLE-REFERENCE-RECORD.txt).
 
 - The baked shell is a half mesh. One-time decoding reflects the second side, reversing triangle winding and changing door IDs. Its
   proportions, arches and rear panel follow a new metre-space cage. The closed model measures 4.50 × 1.79 × 1.26 m;
@@ -158,7 +155,7 @@ See [Third-party notices](../../THIRD-PARTY-NOTICES.md#creative-assets) for attr
   has steering authority. The mirrors, paddle switches and passenger-side trim are visual details, not additional controls or cameras.
 - `car-models.js` selects this design instead of the generic profile generator. Both paths use `car-mesh.js` to write indexed
   buffers. The Veloce costs 26,518 triangles (22,957 submitted vertices) in four near draws, or 464 triangles in one far draw,
-  before light effects. The new JavaScript shell is 83,866 bytes (52,959 with gzip on Node 24); no GLB, decoder dependency,
+  before light effects. The shell ships as a JavaScript module; no GLB, decoder dependency,
   external request, additional light or per-frame mesh construction. The analytic lacquer and windscreen shader uses existing
   lighting, not an extra reflection pass.
 
@@ -186,7 +183,7 @@ changing the deformation or simplification budget. Repeat the checks below with 
 - Four-door bodies have independent hinges. Both seats on each side of the sports cars use one long door: rear passengers approach the aft end of that opening, and the largest requested opening on that side wins. The window, handle, outer panel and interior trim move together. Steering follows the wheels. `car-motion.js` shares indexed vertex buffers and applies transforms in visible and shadow passes.
 - Each near model is cached once and uses four instanced batches including rolling wheels, plus a shared night effect. Close geometry is capped by tests at 27,500 triangles and 28,000 vertices including four wheels. Beyond 54 m (32 m for simplified network traffic) one opaque instance (440 triangles for City Transit, 464 for Veloce, 472 for Pico, 484 for Regent, 528 for Apex GT and Courier, 552 for Summit, 572 for Atlas, 576 for Meridian GT) replaces these batches. The local car retains full detail. Body reflections use the existing lighting uniforms, not extra render targets.
 - `car-occupants.js` and `car-boarding.js` present confirmed occupancy changes, including companions and the existing resident boarding/parking waits. Walking, reaching and seated clips blend along a door path. This is presentation, not new collision bodies or reservations on the server: motion is shortened when a vehicle departs, and the door sweep is not collision-tested against scenery. A resumed moving car shows seated occupants, not a replay of their arrival.
-- The close projector uses a small generated optical profile and the actual car transform. One shadow-free spotlight follows the local car or the closest rendered car within 32 metres. Other near cars have lens emission, depth-tested glow and soft road spill. Far cars keep lens emission. No per-car light objects or reflection passes.
+- The close projector uses a small generated optical profile and the actual car transform. One shadow-free spotlight follows the local car or the closest rendered car within 32 metres. Only that projector lights the road. Other near cars retain emissive lenses and depth-tested glow at the lamps, without flat gradients on the pavement. Far cars keep lens emission. No per-car light objects or reflection passes.
 
 ## Verification
 

@@ -1,6 +1,7 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
 // Connection-bound driving presentation. With browser physics (decision A20) this browser simulates its own car and
 // sends poses the server validates and relays; otherwise the server simulates it from this browser's controls.
+import {createDrive, driveModel, advanceDrive, wheelDemand} from './powertrain.js';
 import {initTaxi} from './taxi.js';
 import {serviceOf} from '../../../shared/robotaxi.js';
 import {bus,S} from '../core/state.js';
@@ -20,7 +21,7 @@ import {TireTerrain} from '../render/tyre-terrain.js';
 import {TyreSmoke} from '../render/tyre-smoke.js';
 /** Tyre marks on the island's roads lie on the drawn surface, like the cars (render/traffic.js), not ROAD_TOP under it
  *  where the wheels' physics runs (2026-10-05: no marks on the 2-lane roads). The reference module stays as it is. */
-function liftedMarks(marks,app,terrain){const smoke=new TyreSmoke(app.stage.scene),up=marks.updateVehicle.bind(marks),tick=marks.update.bind(marks);let last=null;
+function liftedMarks(marks,app,terrain){const smoke=new TyreSmoke(app.stage.scene,app.stage),up=marks.updateVehicle.bind(marks),tick=marks.update.bind(marks);let last=null;
  marks.updateVehicle=(id,wheels,now,yaw)=>{
   const kinds=terrain.wheels(id,wheels,now);
   const W=wheels.map((w,i)=>{
@@ -51,6 +52,7 @@ export class VehicleClient {
  }
  state(m){if(Number.isInteger(m.version)&&m.version<=this.version)return;if(Number.isInteger(m.version))this.version=m.version;const old=this.id,wasPassenger=this.passenger;this.passenger=!!m.passenger;this.id=m.id||null;
   if(old&&!wasPassenger&&!this.id&&m.point){const r=this.byId.get(old);if(r){r.latest.driver=0;r.latest.mode=2;r.draw.driver=0;r.draw.mode=2;for(const sample of r.samples){sample.driver=0;sample.mode=2;}}} // confirmed release overrides older buffered occupancy, not the pose
+  if(this.id!==old)this.drive=null;
   if(this.id!==old||m.status==='resumed'){this.seq=0;this.inputKey='';this.lastInput=0;this.ownDelay.reset();}
   if(this.id!==old||m.status==='resumed'){this.stopSim();if(this.id&&!this.passenger)this.startSim();}
   if(this.id!==old){if(this.id)this.app.player?.onVehicleEnter?.(this.passenger?{keys:'Passenger · E to leave when stopped'}:{});else this.app.player?.onVehicleExit?.(m.point);}this.app.player?.refreshVehicleHud?.();
@@ -66,8 +68,22 @@ export class VehicleClient {
  blocked(p,x,z){for(const r of this.byId.values()){const c=r.draw||r.latest,rig=vehicleRig(this.rigs,c);if(!rig||Math.abs(p.y-c.y)>1.6)continue;const next=vehicleEnvelopeDistance({x,z},c,rig),before=vehicleEnvelopeDistance(p,c,rig);if(next<.26&&!(before<.26&&next>before+1e-5))return true;}return false;}
  enter(c){return this.command(serviceOf(c)||c.driver?'ride':'enter',c.id);}
  exit(){return this.command('exit',this.id);}
- nearby(p){if(!this.ready||this.id||!p.active||p.ctx!==-1)return null;let best=null,d=1e9;for(const r of this.byId.values()){const c=r.draw||r.latest,rig=vehicleRig(this.rigs,c);if(!rig||(serviceOf(c)&&r.latest.seq!==1)||Math.abs(c.v)>VEHICLE_ENTRY_SPEED||Math.abs(p.y-c.y)>1.6)continue;const n=vehicleEnvelopeDistance(p,c,rig);if(n<VEHICLE_ENTRY_RANGE&&n<d){d=n;best=c;}}return best;}
- sendInput(force=false){if(this.passenger||!this.id||!this.app.net.connected||this.simState==='on')return;const p=this.app.player,input=p?.active&&!document.hidden&&!this.pending?p.drivingInput?.():null,controls=input||{throttle:0,steer:0,brake:1,handbrake:false},key=`${controls.throttle},${controls.steer},${controls.brake},${controls.handbrake}`,now=performance.now();if(!force&&key===this.inputKey&&now-this.lastInput<50)return;this.inputKey=key;this.lastInput=now;this.app.net.send({t:'vinput',seq:++this.seq&65535,...controls});}
+ nearby(p){if(!this.ready||this.id||!p.active||p.ctx!==-1)return null;let best=null,d=1e9;for(const r of this.byId.values()){const c=r.draw||r.latest,rig=vehicleRig(this.rigs,c);if(!rig||(!c.driver&&!this.builds?.get(c.id)?.forSale&&this.builds?.get(c.id)?.mine===false)||(serviceOf(c)&&r.latest.seq!==1)||Math.abs(c.v)>VEHICLE_ENTRY_SPEED||Math.abs(p.y-c.y)>1.6)continue;const n=vehicleEnvelopeDistance(p,c,rig);if(n<VEHICLE_ENTRY_RANGE&&n<d){d=n;best=c;}}return best;}
+ // The same gearbox feeds the local solver and the server fallback, even
+ // with audio disabled. Passengers reconstruct revs from the pose stream.
+ tickDrive(gap) {
+  const c = this.driving;
+  if (!c) { this.drive = null; return; }
+  const record = this.builds?.get(this.id), model = driveModel(c, record);
+  if (!this.drive || this.drive.model !== model || this.drive.key !== record?.key || this.drive.id !== this.id) {
+   this.drive = Object.assign(createDrive(model, record?.build), { id:this.id, key:record?.key });
+  }
+  const p = this.app.player;
+  const input = this.passenger ? null : p?.active && !document.hidden && !this.blurred && !this.pending
+   ? p.drivingInput?.() || BRAKE : BRAKE;
+  advanceDrive(this.drive, this.simState === 'on' ? this.sim.cur.v : c.v || 0, input, gap/1000);
+ }
+ sendInput(force=false){if(this.passenger||!this.id||!this.app.net.connected||this.simState==='on')return;const p=this.app.player,input=p?.active&&!document.hidden&&!this.blurred&&!this.pending?p.drivingInput?.():null,controls=wheelDemand(this.drive,input)||BRAKE,key=`${controls.throttle},${controls.steer},${controls.brake},${controls.handbrake}`,now=performance.now();if(!force&&key===this.inputKey&&now-this.lastInput<50)return;this.inputKey=key;this.lastInput=now;this.app.net.send({t:'vinput',seq:++this.seq&65535,...controls});}
  neutral(){if(!this.passenger&&this.id&&this.app.net.connected){this.inputKey='';this.app.net.send({t:'vinput',seq:++this.seq&65535,throttle:0,steer:0,brake:1,handbrake:false});}}
  /** Longest wait between full car frames over the last 5 s (including one still open), in ms, and whether the server
   *  itself sent late (its own timestamps show the gap) or the frames were held up on the way or on this device. */
@@ -78,6 +94,7 @@ export class VehicleClient {
  // frame: the car shook (2026-10-04: "jittery when there's a lot of things in the scene").
  update(frameNow){const wall=Number.isFinite(frameNow)?frameNow:performance.now(),desired=this.streamNow(),gap=this.lastWall===null?0:wall-this.lastWall;this.lastWall=wall;
   if(this.presentationTime===null||gap>500)this.presentationTime=desired;else{const next=this.presentationTime+gap;this.presentationTime=Math.max(this.presentationTime,next+Math.max(-1,Math.min(1,desired-next)));}
+  this.tickDrive(gap);
   const local=this.stepSim(gap);
   const newest=this.id?this.byId.get(this.id)?.samples.at(-1)?.time:undefined,own=this.ownDelay.frame(newest===undefined?NaN:this.presentationTime-newest,gap),others=this.otherDelay.frame(this.fullTime===null?NaN:this.presentationTime-this.fullTime,gap);const ct=this.app.cam?.target,far=Math.max(120,(this.app.cam?.dist||0)*1.5),fr=this.frameN=(this.frameN||0)+1;for(const r of this.byId.values()){if(local&&r.latest.id===this.id){this.marks.updateVehicle(r.draw.id,r.draw.wheels,wall/1000,r.draw.yaw);continue;}
    if(ct&&r.latest.id!==this.id&&(Math.abs(r.draw.x-ct.x)>far||Math.abs(r.draw.z-ct.z)>far)&&(fr+r.latest.id)%3)continue;   // far cars (a few pixels) every 3rd frame
@@ -91,7 +108,7 @@ export class VehicleClient {
  requestSim(){this.simState='requested';this.retryAt=performance.now()+3000;this.app.net.send({t:'vphysics',mode:'client',id:this.id});}
  stopSim(){this.hits.length=0;if(this.sim)this.sim.onImpact=null;this.sim?.clearCar();this.sim=null;this.simFor=null;this.simState='off';this.people=null;}
  physics(m){if(!this.sim||m.id!==this.id||this.simFor!==this.id)return;
-  if(m.mode==='client'){const s=unpackPose(m.state);if(!s)return;this.sim.legacyHost=!m.roadSetup;
+  if(m.mode==='client'){const s=unpackPose(m.state);if(!s)return;this.sim.legacyHost=!m.roadSetup;this.sim.build=m.build;
    if(this.sim.statics.legacy!==!m.impacts)this.sim.rebuildStatics(S.world,!m.impacts);
    this.impacts.syncSim(this.sim);
    this.hits.length=0;
@@ -105,7 +122,7 @@ export class VehicleClient {
   if(this.sim&&this.simFor===this.id&&this.app.net.connected&&!document.hidden&&this.app.player?.active&&!this.pending&&now>this.retryAt&&(this.simState==='off'||this.simState==='requested'))this.requestSim();
   if(this.simState!=='on'||!this.sim||this.simFor!==this.id)return false;
   const p=this.app.player,input=p?.active&&!document.hidden&&!this.blurred&&!this.pending?p.drivingInput?.():null;
-  this.sim.advance(gapMs/1000,input||BRAKE,sim=>this.syncObstacles(sim));
+  this.sim.advance(gapMs/1000,wheelDemand(this.drive,input)||BRAKE,sim=>this.syncObstacles(sim));
   const r=this.byId.get(this.id);if(r)this.sim.draw(r.draw);
   if(this.sim.steps-this.sentSteps>=2&&this.app.net.connected){this.sentSteps=this.sim.steps;this.stats.poses++;
    const pose={t:'vpose',s:++this.poseSeq&65535,ts:this.poseTime(),...packPose(this.sim.cur)};
@@ -133,6 +150,13 @@ export function init(app){const v=app.driving=new VehicleClient(app);initTaxi(ap
  bus.on('msg:vstreet',m=>v.impacts.streetState(m.rows));
  bus.on('msg:vimpact',m=>v.impacts.receive(m));
  bus.on('msg:vfurrows',m=>v.terrainFX.wear.receive(m,performance.now()/1000));
+ v.builds=new Map();
+ bus.on('msg:garage_fleet',m=>{
+  for(const c of m.cars)if(c.repair && c.repair!==v.builds.get(c.id)?.repair)v.impacts.marks.delete(c.id);
+  v.builds=new Map(m.cars.map(c=>[c.id,{...c,key:JSON.stringify(c.build)}]));
+  v.garageReady=true;v.driveIn=!!m.driveIn;
+ });
+ bus.on('net',up=>{if(!up){v.builds.clear();v.garageReady=false;v.driveIn=false;}});
  bus.on('vehicles:frame',b=>v.receive(b));bus.on('msg:vphysics',m=>v.physics(m));bus.on('msg:vcorrect',m=>v.correct(m));bus.on('world',()=>{if(S.world)worldChanged(S.world);v.impacts.syncSim(v.sim);});bus.on('mode',m=>{if(m==='play')preloadDriving(S.world);});if(app.player?.active)preloadDriving(S.world);bus.on('msg:drive_result',m=>v.result(m));bus.on('msg:drive_status',m=>v.result(m));bus.on('msg:drive_state',m=>v.state(m));bus.on('preframe',(dt,now)=>v.update(now));
  const sync=()=>app.net.send({t:'vresync',protocol:3,radius:streamRadius(app)});bus.on('net',up=>{if(!up)v.reset();else{v.version=-1;sync();}});if(app.net.connected)sync();
  window.addEventListener('blur',()=>{v.blurred=true;v.neutral();});for(const name of ['focus','keydown','pointerdown'])window.addEventListener(name,()=>{v.blurred=false;},true);document.addEventListener('visibilitychange',()=>{v.presentationTime=null;if(document.hidden)v.neutral();});

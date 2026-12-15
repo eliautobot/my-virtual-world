@@ -120,8 +120,12 @@ export function dressPrefetch(world, q = 'high', max = 240) {
       idle(() => { const r = goodsModel(file, () => { active--; load(); }); if (r.state !== 'loading') { active--; load(); } });
     }
   };
-  const count = () => {   // (the floors' pools, 60 floors at a time)
-    for (const end = Math.min(floors.length, k + 60); k < end; k++) {
+  // Even one large shop can exhaust a short idle period. Always make
+  // progress on timeout but bound work even with a coarse device clock.
+  const count = deadline => {
+    const first = k, until = performance.now() + 2;
+    for (; k < floors.length && k < first + 12; k++) {
+      if (k !== first && (performance.now() >= until || deadline?.timeRemaining?.() < 1)) break;
       const [B, f, L] = floors[k], ctx = dressContext(B, f, L); if (!ctx) continue;
       for (const ts of Object.values(dressPools(ctx, floorSeed(B, f, L), q))) for (const t of ts) { const file = onFile(t, 'd'); if (file) n.set(file, (n.get(file) || 0) + 1); }
     }

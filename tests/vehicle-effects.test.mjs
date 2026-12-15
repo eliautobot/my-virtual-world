@@ -61,16 +61,36 @@ test('wheel centre stays attached to body and positive-X rotation rolls +Z corre
  }
 });
 
-test('headlight road pools are bounded, forward facing, depth-tested and night-only without per-car lights', () => {
- for(const k of kinds){const a=createVehicleAsset(k),p=a.beam.attributes.position;
-  assert.equal(a.beam.index.count,a.motion?36:12);assert.equal(p.count,a.motion?24:8);
-  assert.ok(a.beamLength>=7&&a.beamLength<=12);
-  for(let i=0;i<8;i++){near(p.getY(i),.018);assert.ok(p.getZ(i)>0);}
- }
- const night={value:0},m=makeVehicleBeamMaterial(night);
- assert.equal(m.uniforms.uVehicleNight,night);assert.equal(m.depthTest,true);assert.equal(m.depthWrite,false);
- assert.equal(m.blending,THREE.AdditiveBlending);assert.ok(m.fragmentShader.includes('uVehicleNight'));
- assert.ok(m.fragmentShader.includes('pow(max(0.0, 1.0 - clamp('), 'UV edge overshoot cannot feed NaN into bloom');
+test('night glows stay on the lenses, never on the road, across the whole fleet', () => {
+  for (const kind of kinds) {
+    const asset = createVehicleAsset(kind);
+    if (kind.n === 'bus') {
+      assert.equal(asset.beam, null, 'transit keeps its lit lenses without an empty road batch');
+      continue;
+    }
+    const { position, uv } = asset.beam.attributes;
+    assert.equal(position.count, 16, kind.n);
+    assert.equal(asset.beam.index.count, 24, kind.n);
+    // Every quad is upright and centred on one actual lens. A flat forward
+    // gradient would extend along Z and would not match any of these four.
+    for (const [i, [x, y, z]] of [...asset.lamps.front, ...asset.lamps.rear].entries()) {
+      const first = i * 4, front = i < 2;
+      near((position.getX(first) + position.getX(first + 2)) / 2, x);
+      near((position.getY(first) + position.getY(first + 2)) / 2, y);
+      for (let j = first; j < first + 4; j++) {
+        near(position.getZ(j), z + (front ? .063 : -.063));
+        assert.ok(position.getY(j) > 0);
+        assert.equal(uv.getY(j) > 3.5, !front);
+      }
+    }
+  }
+  const night = { value: 0 }, m = makeVehicleBeamMaterial(night);
+  assert.equal(m.uniforms.uVehicleNight, night);
+  assert.equal(m.depthTest, true);
+  assert.equal(m.depthWrite, false);
+  assert.equal(m.blending, THREE.AdditiveBlending);
+  assert.match(m.fragmentShader, /halo\s*\*\s*aim\s*\*\s*uVehicleNight/);
+  m.dispose();
 });
 
 test('one near projector prioritizes the driven car, lights real objects, and turns off by day',()=>{

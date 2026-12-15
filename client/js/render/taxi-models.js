@@ -1,5 +1,6 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
 import * as T from 'three';
+import { taxiGlass } from './cabin-glass.js';
 import { roadShadows } from './vehicle-light.js';
 import { SERVICES } from '../../../shared/robotaxi.js';
 
@@ -14,7 +15,7 @@ export const taxiAssets=SERVICES.map((s,i)=>({
 }));
 const library=new Map(), Z=new T.Vector3(0,0,1), extra=new T.Quaternion();
 const bytes=b=>Uint8Array.from(atob(b),c=>c.charCodeAt(0));
-function part(decoder,[far,id,mat,pivot,n,l,a,b]) {
+function part(decoder,[far,id,mat,pivot,n,l,a,b],van) {
   const v=new Uint8Array(12*n), d=new DataView(v.buffer), indices=new Uint16Array(l);
   decoder.decodeVertexBuffer(v,n,12,bytes(a));
   decoder.decodeIndexBuffer(new Uint8Array(indices.buffer),l,2,bytes(b));
@@ -32,6 +33,7 @@ function part(decoder,[far,id,mat,pivot,n,l,a,b]) {
   const props={vertexColors:true,side:T.DoubleSide}, glass=mat==='glass';
   const material=mat==='light'?new T.MeshBasicMaterial(props):new T.MeshStandardMaterial({...props,
     metalness:glass?.1:.27,roughness:glass?.17:.4,transparent:glass,depthWrite:!glass,opacity:glass?.46:1});
+  if(glass && !far) taxiGlass(material,van,pivot);
   const mesh=new T.Mesh(g,material); mesh.name=id; mesh.position.fromArray(pivot);
   mesh.userData.pivot=pivot;
   if (!glass && mat!=='light' && !far) roadShadows(mesh,true);
@@ -45,7 +47,7 @@ function get(name) {
       name==='robovan'?import('./robovan-mesh.js'):import('./cybercab-mesh.js')]).then(async ([{MeshoptDecoder:D},file])=>{
       await D.ready;
       const group=new T.Group(); group.name=name;
-      for(const row of file.default) if(row[0]) entry.far=part(D,row); else group.add(part(D,row));
+      for(const row of file.default) if(row[0]) entry.far=part(D,row); else group.add(part(D,row,name==='robovan'));
       entry.group=group;
     }).catch(e=>console.warn('Taxi model unavailable',name,e));
   }

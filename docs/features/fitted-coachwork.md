@@ -1,0 +1,15 @@
+# Fitted coachwork
+
+**J → Body Shop → Body** previews the front and rear bumper additions, rocker options, bonnet and deck parts. They mount to the original shell; these are not replacement collision bodies. Try Front, Rear, Side and Day / night. Truck fittings have their own brush bars, boards and recovery hardware. Choose the body finish last. The private fleet and both preview stages call the same car builder. Stock builds omit the accessory draw completely.
+
+**Tuning → Exhaust** uses the existing Touring, Sport and Race IDs. Steel, graphite and heat-coloured titanium sleeves follow the actual sockets of the sedan, SUV, Z32, Apex, Veloce, GT-R, GT3, F40, F8, RX-7 and 930. No visible add-ons on the compact, taxi, pickup, Ridgeback, Monarch or NSX: these meshes have no visible pipes. Their existing petrol tuning remains available for sound and performance only. The electric pickup has no exhaust option. No new save fields, purchase, price, audio, physics, server or database changes. No accessory system was added to aircraft, boats or non-catalogue traffic.
+
+## Geometry and delivery
+
+18 editable Blender 5.3.1 studies, in metres, forward −Y. Locked reference panels and tyre envelopes are guides, not part of the shipped kit. Each edition contains separate front, rear, side, bonnet, deck and optional tip objects. Section groups preserve the separate closed shells. Covers and mounting returns intentionally seat *inside* their receiving surface, not coplanar with it. The front and rear use sampled cross sections, a return behind the bumper and softened edges. The exhaust mesh has a recessed bore, rolled rim, metal bands and an internal dark return. See the [Vehicle reference record](../../client/assets/vehicles/VEHICLE-REFERENCE-RECORD.txt) for the model terms.
+
+The client contains only the fitted parts, not the reference scenes. `render/coach-packs.js` stores the mount measurements in millimetres and a raw DEFLATE stream per variant: uint16 vertex count, uint32 index count, three int16 delta position planes (0.1 mm), three signed normal planes (snorm8), one finish byte per vertex and signed 16-bit index deltas. All multibyte fields are little-endian. `garage-kits.js` inflates on first selection and copies the selected parts into one indexed geometry with per-instance paint, crease normals and finish IDs. Each vehicle owns and disposes that draw. `gt.js` leaves the two disconnected carbon floor liners on the F40 tub rather than swinging them through the rocker with the doors.
+
+## Verification
+
+Run `node --test tests/{fitted-coachwork,garage,parts-store,seven-gt}.test.mjs` and `npm test`. Check the shop in a running local game, including a factory reset, every exhaust selection, a car with no visible outlets and the EV. The offline Blender fit audit reconstructs the exact shipped positions/indices, checks shell contact, intersections across option groups, overlaps inside individual solids and sampled door / steering sweeps against mounted parts. Sampled tests cannot certify every possible camera angle or modified third-party body.

@@ -356,6 +356,7 @@ export const ICONS = {
   cake: ['M3.5 13.5L18.5 8l2 4v8h-17zM3.5 13.5h17M3.5 17h17', dots([17.5, 5.3, 1.4])],
   brain: ['M12 5.2v14M12 5.2A3 3 0 0 0 6.9 6.5 3 3 0 0 0 4.6 10.8a3 3 0 0 0 .7 4.4 3.2 3.2 0 0 0 3.8 4.1A2.8 2.8 0 0 0 12 19.2M12 5.2a3 3 0 0 1 5.1 1.3 3 3 0 0 1 2.3 4.3 3 3 0 0 1-.7 4.4 3.2 3.2 0 0 1-3.8 4.1 2.8 2.8 0 0 1-2.9-.1M8.5 10.5c1 0 2 .7 2.2 1.8M15.5 10.5c-1 0-2 .7-2.2 1.8'],
   // the fishing game (shared/fish-species.js, fishing-gear.js, fishing-trip.js, fishing.js)
+  diveMask: ['M2.5 12q0-2.5 2.5-2.5h10q2.5 0 2.5 2.5v2q0 3-3 3H13l-3-3-3 3H5.5q-3 0-3-3zM20.5 3v13q0 5-5 5H13q-3 0-3-2.5M19 3h3M8.5 18.5h3'],
   rod: ['M3.5 20.5L19 5M19 5c1.6 2.6 1.6 7 .6 11M19.6 16v1.6' + C(7.6, 16.4, 1.7) + C(19.6, 19.2, 1.4)],
   hook: ['M13 5.2V15a4.5 4.5 0 0 1-9 0v-2.6l2.6 2.1' + C(13, 3.6, 1.4)],
   worm: ['M3.5 16c1.8-3.2 4.2-3.2 5.8 0s4 3.2 5.6 0 3.6-3.4 5.6-1.2M6.2 13.4l.4 1.6M12.1 16.6l.3-1.6M17.6 13.2l-.1 1.5', dots([20.4, 14.4, 0.8])],
@@ -436,7 +437,7 @@ export const EMOJI = {
   '🧀': 'cheese', '🍎': 'apple', '🥛': 'milk', '🥚': 'egg', '🍅': 'tomato', '🥕': 'carrot', '🍌': 'banana', '🧃': 'juice', '🍰': 'cake',
   '🥬': 'leaf', '👕': 'shirt', '🍝': 'utensils', '🧠': 'brain', '🖊': 'pencil', '📧': 'mail', '📃': 'doc',
   '📬': 'mailbox', '🍸': 'cocktail', '🧁': 'cupcake', '🥣': 'bowl', '🍕': 'pizza', '🌮': 'taco', '🍜': 'noodles', '🍣': 'sushi', '🍛': 'curry', '🥙': 'flatbread', '🐟': 'fish', '🥩': 'steak', '🥗': 'salad', '🍨': 'icecream', '🍺': 'beer', '🥤': 'soda', '🍳': 'pan', '🟤': 'beanbag', '🟫': 'rug', '🧺': 'picnic',
-  '🎣': 'rod', '🪝': 'hook', '🪱': 'worm', '🦐': 'shrimp', '🔪': 'knife', '🦑': 'squid', '🌀': 'spiral', '🎏': 'lure', '🥄': 'spoon', '🪼': 'jellyfish', '🐠': 'fish', '🦊': 'fox', '🪵': 'stick', '🤚': 'hand', '🍖': 'steak',
+  '🤿': 'diveMask', '🎣': 'rod', '🪝': 'hook', '🪱': 'worm', '🦐': 'shrimp', '🔪': 'knife', '🦑': 'squid', '🌀': 'spiral', '🎏': 'lure', '🥄': 'spoon', '🪼': 'jellyfish', '🐠': 'fish', '🦊': 'fox', '🪵': 'stick', '🤚': 'hand', '🍖': 'steak',
   '🍞': 'bread', '📡': 'sonar', '⚓': 'anchor', '🫧': 'bubbles', '💪': 'arm', '🍀': 'clover', '🪨': 'rock', '🪸': 'coral', '📉': 'chart-down', '🐦': 'bird', '🌑': 'moon',
   '🪷': 'lotus', '🫶': 'heart', '👍': 'thumb-up', '👎': 'thumb-down', '👏': 'clap', '😂': 'laugh', '🙌': 'raised-hands', '🙋': 'hand', '🚫': 'ban', '🗳': 'ballot', '📅': 'calendar', '🔴': ['online', 'bad'], '🦈': 'shark', '🐉': 'dragon', '🛶': 'canoe', '⛈': 'storm', '🥾': 'boot', '👟': 'boot', '🛞': 'tyre', '🥫': 'can', '🍾': 'bottle',
   // (Order Up: its skills, badges and cuisines; a post's work hours)

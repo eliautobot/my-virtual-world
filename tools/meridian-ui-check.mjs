@@ -238,7 +238,7 @@ try {
       tris: A.traffic.assets[model].triangles,
     };
   });
-  assert.equal(check.name, city ? city[1] : van ? 'Courier' : pickup ? 'Summit' : suv ? 'Atlas' : ['Meridian GT', 'Apex GT', 'Veloce', '300ZX'][id - 8700]);
+  assert.equal(check.name, city ? city[1] : van ? 'Courier' : pickup ? 'Summit' : suv ? 'Atlas' : ['Meridian GT', 'Apex GT', 'Veloce', '300ZX Twin Turbo'][id - 8700]);
   assert.ok(check.error < 0.05 && check.near < 0.05 && check.light > 0);
   console.log('Cockpit and shared seat:', check);
   await d.screenshot({ path: '/tmp/mvw-meridian-cockpit.jpg' });

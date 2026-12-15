@@ -33,3 +33,13 @@ The optional GPU tests use the local test launcher:
 ```sh
 LAKE_WAVE_GPU=1 MVW_INLAND_OPTICS_GPU=1 node --test tests/inland-optics.test.mjs tests/lake-wave-visibility.test.mjs
 ```
+
+## Beaches and river mouths
+
+Waves now wash up the beach and recede. Dry ground no longer draws ribbons of water where the
+surface height crosses a sloped cell. Foam, suspended sand and dark wet sand linger after a wave.
+Watch where a river enters the sea: the current spreads out and the surface blends into the ocean.
+Rocks throw spray from the upstream edge, followed by smaller bubbles moving downstream.
+
+Use `tools/water-simulation-check.cjs` for wave arrival and run-up, and `tools/water-foam-check.cjs`
+for calm water, breaking waves, sediment and drying.

@@ -9,7 +9,9 @@ import { onRoof } from '/shared/constants.js';
 import { S, bus } from '../core/state.js';
 import { decodePlayers, PF_OBSERVING, PF_USING, PF_DRIVING, PF_YOU, PF_OUT } from '/shared/playerproto.js';
 import { bubbleClip } from '../render/charClips.js';
-import { CLIP, CLIP_DUR, CLIP_STRIDE } from '../render/anim.js';
+import { CLIP, CLIP_DUR, CLIP_STRIDE, CLIP_NAMES } from '../render/anim.js';
+import { cycleRate } from './swim-motion.js';
+import { planClimb, climbFrame, ramp } from './rail-climb.js';
 import { PLAYER_APP } from '../render/agents.js';
 import { angDiff } from '../core/util.js';
 import { remoteJump } from './jump-pose.js';
@@ -98,7 +100,7 @@ export class Remote {
         const u = c.t > a.t ? Math.min(1, Math.max(0, (t - a.t) / (c.t - a.t))) : 1;
         const sameSpace = a.ctx === c.ctx;
         s = sameSpace ? { x: lerp(a.x, c.x, u), y: lerp(a.y, c.y, u), z: lerp(a.z, c.z, u), yaw: a.yaw + angDiff(a.yaw, c.yaw) * u, ctx: c.ctx, clip: c.clip, flags: c.flags } : (u < 0.5 ? a : c);
-      } else if (t - s.t > HOLD) s = { ...s, clip: s.flags & PF_USING ? s.clip : CLIP.idle };
+      } else if (t - s.t > HOLD) s = { ...s, clip: (s.flags & PF_USING) || CLIP_NAMES[s.clip]?.startsWith('swim') ? s.clip : CLIP.idle };
       const moved = Math.hypot(s.x - r.lx, s.z - r.lz);
       if (moved > 6) r.dist = 0; else r.dist += moved;
       r.lx = s.x; r.lz = s.z;
@@ -109,6 +111,13 @@ export class Remote {
       else if (!sv && this.says.size) clip = bubbleClip(clip, this.says.get(r.pid), now);
       const st = CLIP_STRIDE[clip];
       let ph = st > 0 ? r.dist / st : now / Math.max(0.3, CLIP_DUR[clip] || 1);
+      const name = CLIP_NAMES[clip];
+      // A stationary tread, dive or hover has no horizontal distance clock.
+      if (name?.startsWith('swim')) {
+        const fast = name === 'swim_sprint' || name === 'swim_kick';
+        ph = (r.swimPhase ?? 0) + dt * cycleRate(name, fast ? 2.45 : 1.52);
+        r.swimPhase = ph % 1;
+      }
       ph -= Math.floor(ph);
       if (clip !== r.clip) { r.pclip = r.clip; r.pph = r.ph; r.fadeT = now; r.clip = clip; }
       let lift = 0;   // a jump: the clip follows the flight from when it began, its own lift taken out (jump-pose.js)
@@ -133,7 +142,30 @@ export class Remote {
       // (aboard a boat — at its helm, or one of its crew —: where they stand on its deck as this page draws the boat now, so
       //  they ride it rather than trail it: player/boating.js aboardAt)
       const deck = !own && !r.driving ? this.app.boating?.aboardAt?.(r.pid) : null;
-      if (deck) { X.x = deck.x; X.y = deck.y - (1 - fade) * 0.9; X.z = deck.z; X.yaw = deck.yaw; }
+      X.swimTilt = undefined;
+      if (deck) {
+        const boat = this.app.boating.poseOf?.(deck.boat);
+        if (boat && r.swimmer && nowMs - r.swimmer.at < 850 && Math.hypot(deck.x-r.swimmer.x, deck.z-r.swimmer.z) < 8) {
+          r.boarding = { boat: deck.boat, at: nowMs, plan: planClimb(r.swimmer,boat,deck,this.agents.chars.bodyScale(X.app)) };
+        }
+        r.swimmer = null;
+        const b = r.boarding;
+        if (boat && b?.boat === deck.boat && nowMs-b.at < b.plan.time) {
+          const q = climbFrame(b.plan,boat,deck,nowMs-b.at);
+          Object.assign(X,{x:q.x,y:q.y,z:q.z,yaw:q.yaw,clip:CLIP.jump,ph:q.u,pclip:CLIP.idle,
+            pph:0,w:ramp(q.u,.94,1),swimTilt:q.climb});
+        } else {
+          r.boarding = null;
+          X.x = deck.x; X.y = deck.y - (1 - fade) * 0.9; X.z = deck.z; X.yaw = deck.yaw;
+        }
+      } else {
+        r.boarding = null;
+        if (vis && name?.startsWith('swim')) r.swimmer = {at:nowMs,x:X.x,y:X.y,z:X.z,yaw:X.yaw};
+      }
+      if (vis && !deck && !r.gone && !r.observing && s.ctx === -1 && r.useClip < 0) {
+        this.agents.swimmers?.remote(r, X, name?.startsWith('swim'), clip === CLIP.swim || clip === CLIP.swim_sprint,
+          ['swim_under','swim_kick','swim_hover','swim_glide','swim_dive','swim_rise'].includes(name));
+      }
       const k = extra.indexOf(X);
       if (vis && k < 0) extra.push(X);
       else if (!vis && k >= 0) extra.splice(k, 1);

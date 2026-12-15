@@ -216,3 +216,17 @@ test('a silent worker after idle recovers the detail job; disposal cancels furth
   t.mock.timers.tick(20000);
   assert.equal(workers.length, 2);
 });
+
+test('an empty tree band skips submission and reappears when the camera returns', () => {
+  const t = terrain(), tile = plant(t,0,0,0,[[35,2]]);
+  t.shown.add(tile.key); t.syncScatter(eye); t.stepPools();
+  const { im } = t.kinds.tree.nearPool;
+  assert.equal(im.count, 1);
+  const version = im.instanceMatrix.version;
+  t.poolAt.x = -60; t.fillKind('tree');
+  assert.equal(im.count, 0); assert.equal(im.visible, false);
+  assert.equal(im.instanceMatrix.version, version, 'no new upload just to hide it');
+  t.poolAt.x = 0; t.fillKind('tree');
+  assert.equal(im.count, 1); assert.equal(im.visible, true);
+  assert.deepEqual(roots(t), [35]);
+});

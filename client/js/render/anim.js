@@ -381,7 +381,7 @@ export const CLIP_NAMES = [...ANIMS, 'walk_hold', 'idle_hold', 'sit_read', 'stan
   'helm', 'fish_idle', 'fish_cast', 'fish_reel', 'fish_fight', 'fish_net', 'fish_show',
   'bar_idle',   // (a player's clip goes to the server in 7 bits: 128 at most; bar_idle: a bartender with no order, chosen by render/agents.js)
   'fish_hold_line', 'fish_hold_gill', 'fish_hold_two',   // (the catch held up by the line, by its gills, in both arms: 2026-11-13)
-  'car_ride', 'car_drive'];   // (in a car: a passenger, the driver at the wheel — render/car-occupants.js, 2026-11-16)
+  'car_ride', 'car_drive', 'swim_float', 'swim_sprint', 'swim_dive', 'swim_rise', 'swim_kick', 'swim_hover', 'swim_glide'];   // (in a car: a passenger, the driver at the wheel — render/car-occupants.js, 2026-11-16)
 export const CLIP = Object.fromEntries(CLIP_NAMES.map((n, i) => [n, i]));
 export const NCLIP = CLIP_NAMES.length;
 export const CLIP_DUR = new Float32Array(NCLIP);

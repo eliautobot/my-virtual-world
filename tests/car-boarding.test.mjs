@@ -7,7 +7,7 @@ import { VEHICLE_KINDS } from '../shared/vehicle-specs.js';
 import { createVehicleAsset } from '../client/js/render/vehicle-assets.js';
 import { accessPath, accessPose, requestDoor } from '../client/js/render/car-boarding.js';
 
-for (const kind of [...VEHICLE_KINDS, ...extraModels].filter((k) => k.seats === 4 || k.n === 'cybertruck' || k.n === 'z32')) {
+for (const kind of [...VEHICLE_KINDS, ...extraModels].filter((k) => k.seats === 4 || k.n === 'cybertruck' || sportsModels.includes(k))) {
   test(kind.n + ': independent hinged skins, windows and trim; no per-car mesh or cross-instance leakage', () => {
     const a = createVehicleAsset(kind);
     for (const part of a.parts) {

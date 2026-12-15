@@ -32,29 +32,36 @@ test('300ZX: glass inside a continuous rim, painted base and housing on the same
   const parts = createVehicleAsset(Z32_MODEL).parts.map((p) => surface(p.geometry));
   for (const side of [-1, 1]) {
     const joint = side > 0 ? 1 : 2;
-    const [paint, seal, lens] = parts.map(({ geometry: g }) => {
+    // The traced shell folds around the lens; the separate black seal
+    // is at the sail, not a coplanar ring sharing the mirror vertices.
+    for (const { geometry: g } of parts) {
       const { position, aJoint } = g.attributes;
-      const vertices = new Set();
+      let count = 0;
       for (let i = 0; i < position.count; i++) {
         const p = point(position, i);
-        if (p.x * side < 0.818 || p.y < 0.84 || p.z < 0.28 || p.z > 0.53) continue;
+        if (p.x * side < 0.8 || p.y < 0.804 || p.z < 0.27 || p.z > 0.49) continue;
         assert.equal(aJoint.getX(i), joint, 'mirror must swing with its own door');
-        vertices.add(p.toArray().join(','));
+        count++;
       }
-      return vertices;
-    });
-    // A separate centre vertex gives the silver surface its shallow curve.
-    assert.ok(lens.size >= 17);
-    assert.equal([...lens].filter((v) => seal.has(v)).length, lens.size - 1, 'rim detached from lens');
-    assert.ok([...paint].filter((v) => seal.has(v)).length >= 32, 'missing hinge or rim contact');
-    // The root must emerge directly from the window sail rather than
-    // stopping short of it. Sample the section at the middle of the foot.
-    const pad = new T.Raycaster(new T.Vector3(0.79 * side, 0.94, 0.445), new T.Vector3(0, -1, 0));
-    assert.ok(pad.intersectObject(parts[0])[0]?.point.y > 0.89, 'pedestal misses the window');
-    for (const x of [0.856, 0.876, 0.916, 0.97, 1.006]) {
-      for (const y of [0.895, 0.91, 0.932]) {
+      assert.ok(count >= 8, 'missing mirror housing, foot or glass');
+    }
+    for (const x of [0.785, 0.804, 0.82, 0.86]) {
+      const pad = new T.Raycaster(new T.Vector3(x * side, 1.1, 0.39), new T.Vector3(0, -1, 0));
+      const hit = pad.intersectObjects(parts.slice(0, 2))[0];
+      assert.ok(hit && hit.point.y > 0.844, 'pedestal misses the window');
+      assert.equal(hit.object.geometry.attributes.aJoint.getX(hit.face.a), joint);
+    }
+    for (const x of [0.872, 0.9, 0.93, 0.96, 0.99]) {
+      for (const y of [0.861, 0.89, 0.908]) {
         const ray = new T.Raycaster(new T.Vector3(x * side, y, 0.18), new T.Vector3(0, 0, 1));
-        assert.ok(ray.intersectObjects(parts)[0]?.object === parts[2], 'mount obscures mirror glass');
+        const [glass, shell] = ray.intersectObjects(parts);
+        assert.equal(glass?.object === parts[2], true, 'mount obscures mirror glass');
+        assert.equal(shell?.object === parts[0], true, 'hole behind mirror glass');
+        assert.ok(shell.distance - glass.distance < 0.09);
+      }
+      for (const y of [0.83, 0.936]) {
+        const edge = new T.Raycaster(new T.Vector3(x * side, y, 0.18), new T.Vector3(0, 0, 1));
+        assert.equal(edge.intersectObjects(parts)[0]?.object === parts[0], true, 'missing painted rim');
       }
     }
   }

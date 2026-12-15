@@ -10,6 +10,7 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { Outline } from './outline.js';
 import { rf } from '../core/render-flags.js';
 import { clamp, smoothstep } from '../core/util.js';
+import { marine, wetDirection } from './reef-light.js';
 import { AtmospherePass, AtmosphereRenderPass } from './atmosphere.js';
 import { compilePostProcessing } from './warm.js';
 
@@ -304,6 +305,7 @@ export class Stage {
     /** The weather the renderer shows (render/weather.js sets it each frame): cloud cover, rain, fog, storm (0..1), lightning flash. */
     this.weather = { cloud: 0.35, rain: 0, fog: 0, storm: 0, flash: 0 };
     this._v = new THREE.Vector3(); this._r = new THREE.Vector3(); this._u = new THREE.Vector3(); this._fogGrey = new THREE.Color();
+    this._abyss = new THREE.Color('#05274c');
     this.under = null; this._uwCol = { sea: new THREE.Color('#1c6d7c'), lake: new THREE.Color('#2a6b5a'), river: new THREE.Color('#3a6e5c') }; this._white = new THREE.Color(1, 1, 1);
     this._air = { col: new THREE.Color(), near: 0, far: 0 }; this._fogKeep = new THREE.Color(); this._v2 = new THREE.Vector3(); this.aboveRT = null;
     this.underOnly = [];   // things drawn only under the water (left out of the world above: render/underwater-fx.js)
@@ -459,6 +461,8 @@ export class Stage {
     // own colour, darker the deeper and at night; the sky goes, so the only light from above is what the surface lets
     // through (the water materials' undersides, render/water.js withUnderside)
     const uw = this.under;
+    marine.uDiveSurface.value.set(uw?.kind==='sea' ? this.camera.position.y+uw.depth : -100000,t);
+    wetDirection(day>.08?sun:moon, (.055+.945*day*U.uSunVis.value)*(.55+.45*Math.max(0,sy))*(1-.48*W.storm), marine.uWetSun.value);
     GU.uUnder.value = uw ? 1 : 0;
     this.sky.visible = !uw;
     { const f = this.scene.fog; this._air.col.copy(f.color); this._air.near = f.near; this._air.far = f.far; }   // (the air's, for the world above)
@@ -466,6 +470,13 @@ export class Stage {
       // (clear water, 2026-10-06: "a bit too foggy" — some 60 m in the sea by day, 35 in a lake, closer at night)
       const light = (0.16 + 0.84 * day) * (1 - 0.35 * W.storm), deep = Math.exp(-uw.depth / 22), base = this._uwCol[uw.kind] || this._uwCol.sea, f = this.scene.fog;
       f.color.copy(base).multiplyScalar(light * (0.55 + 0.45 * deep));
+      if (uw.kind === 'sea') f.color.lerp(this._abyss,smoothstep(3,27,uw.depth)*.88).multiplyScalar(.3+.7*light);
+      if(uw.kind==='sea'){
+        const abyss=smoothstep(30,87,uw.depth);
+        f.color.multiplyScalar(1.-.8*abyss);
+        const hot=abyss*smoothstep(76,106,uw.depth)*smoothstep(-.4,.45,Math.cos(this.camera.position.z*.03+this.camera.position.x*.031));
+        f.color.r+=hot*.028; f.color.b*=1-.55*hot;
+      }
       f.near = uw.kind === 'sea' ? 3 : 2; f.far = (uw.kind === 'sea' ? 62 : 35) * (0.55 + 0.45 * day) * (1 - 0.4 * W.storm);
       GU.uUnderCol.value.copy(f.color);
       // what the surface does to the world above seen through it: a little blue-green, dimmer the deeper

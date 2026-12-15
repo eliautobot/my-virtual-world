@@ -2,6 +2,7 @@
 // Animate selected vertices in-place, using one set of instance attributes
 // per traffic stream. No door meshes, per-vehicle materials or cloned vertex data.
 import * as T from 'three';
+import { glassBox } from './cabin-glass.js';
 
 export function carMotion(x, front, rear, hubX, hubY, hubZ, cargo = false) {
   const hinges = new T.Vector3(x, front, rear), hub = new T.Vector3(hubX, hubY, hubZ);
@@ -15,12 +16,13 @@ export function transitMotion({ x, y, z }) {
 }
 
 function articulation(hinges, hub, cargo, transit) {
-  function install(mat) {
+  function install(mat, panes) {
     const base = mat.onBeforeCompile,
       key = mat.customProgramCacheKey();
     mat.customProgramCacheKey = () => key + (transit ? '-transit-v1' : cargo ? '-courier-v1' : '-coach-v2');
     mat.onBeforeCompile = (shader, renderer) => {
       base.call(mat, shader, renderer);
+      if (shader.uniforms.uGlassBox && panes) shader.uniforms.uGlassBox.value = panes;
       shader.uniforms.uHinges = { value: hinges };
       shader.uniforms.uHub = { value: hub };
       shader.vertexShader = shader.vertexShader
@@ -105,7 +107,7 @@ if(aJoint==5.) transformed.xy=uHub.xy+pivot(iTrim.x)*(transformed.xy-uHub.xy);
     g.setAttribute('iOpen', new T.InstancedBufferAttribute(new Uint8Array(n * 4), 4, true).setUsage(T.DynamicDrawUsage));
     g.setAttribute('iTrim', new T.InstancedBufferAttribute(new Float32Array(n * 2), 2).setUsage(T.DynamicDrawUsage));
     mesh.geometry = g;
-    install(mesh.material);
+    install(mesh.material, mesh.material.transparent ? glassBox(g) : null);
     mesh.customDepthMaterial = new T.MeshDepthMaterial({ depthPacking: T.RGBADepthPacking });
     install(mesh.customDepthMaterial);
   }

@@ -10,6 +10,7 @@
 // average colour as they shrink below a pixel (no shimmer), and everything beyond ~2 km is left to the vertex colours.
 // Which detail applies comes from the terrain worker per vertex (aSurfA: farm, rock, snow, forest; aSurfB: sand, wet),
 // from shared/biome.js.
+import { receiveGlow } from './underglow.js';
 import * as THREE from 'three';
 import { wearUniforms, wearGLSL } from './tyre-wear.js';
 import { GU } from './scene.js';
@@ -599,5 +600,5 @@ export function groundDetail(material, { lite = false, standing = false, sea = -
   const key = material.customProgramCacheKey?.bind(material);
   material.customProgramCacheKey = () => `${key ? key() : ''}|ground6${standing ? '-standing' : ''}${lite ? '-lite' : ''}${map ? '-map' : ''}${ntex ? '-nt' : ''}${bake ? '-bk' : ''}`;
   if (map) material.userData.gm = map;
-  return material;
+  return receiveGlow(material, 'vGPos');
 }

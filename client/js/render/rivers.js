@@ -4,13 +4,18 @@
 // no additional cavity-wall/bank meshes, raised creek kerbs or unsupported platforms.
 // All drops share one draw batch per effect; animation stays on the GPU and distance changes only the index ranges.
 import * as THREE from 'three';
+import { fitEstuary } from './river-estuary.js';
 import { FallBatch, curtainGrid, cascadeBed, refreshRiverBed, refreshRockBed } from './falls.js';
 import { fallRockMaterial } from './fall-rock-material.js';
 import { stoneNoise, fitDropLip, erodedSill } from './fall-rock.js';
 import { RIVER_ACROSS, joinWeight, inletAt, makeRollover, rolloverPoint, rolloverRows } from './fall-rollover.js';
 import { GU } from './scene.js';
+import { impactFan, LANDING_GLSL, FAN_VERTEX, FAN_FRAGMENT } from './fall-spray.js';
+import { bindFallEffects } from './fall-effects.js';
+import { RIVER_FLUID_GLSL } from './river-fluid.js';
 import { inlandWater } from './inland-water.js';
 import { RiverFluid } from './river-fluid.js';
+import { fitPoolOutlets } from './pool-outlet.js';
 import { InlandSurface } from './inland-surface.js';
 import { WATER_GLSL, waterOutput } from './water-optics.js';
 import { OCEAN_GLSL } from './ocean-fft.js';
@@ -18,6 +23,7 @@ import { GERSTNER_GLSL } from './water-wavefield.js';
 import { RIPPLE_U, RIPPLE_GLSL } from './water-disturbances.js';
 import { hullsUpdate } from './water-marks.js';
 import { riverSpeed } from './water-flow.js';
+import { measureRiverGrades } from './river-hydraulics.js';
 import { RiverFlowIndex } from './river-flow-query.js';
 import { riverObstacles, buildRiverInteractions } from './river-interactions.js';
 import { CHUNK_M } from '/shared/terrain.js';
@@ -34,7 +40,7 @@ float wfN(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f)
 export class RiversLayer {
   constructor(island, waveField = null, groundCells = 50) {
     this.group = new THREE.Group(); this.group.name = 'rivers'; this.waveField = waveField;
-    const pos = [], uv = [], idx = [], riv = [], bed = [], flowDir = [], rockData = [], joins = [];
+    const pos = [], uv = [], idx = [], riv = [], bed = [], flowDir = [], rockData = [], joins = [], seaMix = [];
     this.rollovers = [];
     this.batches = [];
     this.obstacles = riverObstacles(island, 256); this.flowIndex = new RiverFlowIndex();
@@ -43,7 +49,7 @@ export class RiversLayer {
     this.dropFits=[];
     const pools = (island.lakes || []).filter(k => k.pool), poolOf = id => pools.find(k => k.id === id);
     // (inside a plunge pool the pool's own water is drawn: the river's ribbon stops at its edge)
-    const inPool = (x, z, y) => pools.some(k => Math.abs(y-k.level)<1.5 && (x - k.x) ** 2 + (z - k.z) ** 2 < (k.r * 0.92) ** 2);
+    const inPool = (x, z, y) => pools.some(k => Math.abs(y-k.level)<1.5 && (x - k.x) ** 2 + (z - k.z) ** 2 < (k.r * 0.76) ** 2);
     const drops = [], acrossSamples = RIVER_ACROSS, NC = acrossSamples.length;
     for (const R of island.rivers) {
       const obstacles = this.obstacles.filter(o => o.river === R.id);
@@ -87,13 +93,17 @@ export class RiversLayer {
         else if(i+1<P.length)distance+=Math.hypot(P[i+1].x-q.x,P[i+1].z-q.z);
         q.join=joinWeight(Math.max(0,distance-2));
       }
-      let travel = 0;
-      for (let i = 0; i < P.length; i++) {
-        const q = P[i], prev = P[Math.max(0, i - 1)];
-        travel += Math.max(0, q.s - prev.s) / riverSpeed(Math.min(1, (q.slope + prev.slope) * 1.5));
-        q.travel = travel; q.hide = inPool(q.x, q.z, q.y);
-      }
+      for(const q of P){q.riverId=R.id;q.travel=0;q.hide=inPool(q.x,q.z,q.y);}
       for(let i=0;i<P.length;i++){const a=P[Math.max(0,i-1)],b=P[i].brk?P[i]:P[Math.min(P.length-1,i+1)],dx=b.x-a.x,dz=b.z-a.z,l=Math.hypot(dx,dz)||1;P[i].nx=-dz/l;P[i].nz=dx/l;}
+      fitPoolOutlets(P,pools,R.id,this.flowIndex);
+      fitEstuary(P,R.mouth,island.p?.seaLevel);
+      measureRiverGrades(P);
+      let travel=0;
+      for(let i=1;i<P.length;i++){
+        const a=P[i-1],b=P[i];
+        travel+=Math.max(0,b.s-a.s)/riverSpeed(Math.min(1,(a.slope+b.slope)*1.5));
+        b.travel=travel;
+      }
       for(let i=0;i<P.length-1;i++)if(!P[i].brk&&!P[i].hide&&!P[i+1].hide)this.flowIndex.add(P[i],P[i+1],obstacles);
       const base = pos.length / 3;
       P.forEach((q, i) => {
@@ -106,10 +116,10 @@ export class RiversLayer {
         for (const f of acrossSamples) {
           const o = (f * 2 - 1) * hw;
           const x = q.x + nx * o, z = q.z + nz * o;
-          pos.push(x, q.y + 0.04, z); joins.push(q.join);
+          pos.push(x, q.y + 0.04, z); joins.push(q.join); seaMix.push(q.seaMix??0);
           // Bed depth, not a guessed alpha based on width. Evaluated once, never per frame.
           bed.push(ground.height(Math.fround(x), Math.fround(z)) - Math.fround(q.y + 0.04)); flowDir.push(dx / l, dz / l, q.travel);
-          rockData.push(obstacle ? o - obstacle.cross : 0, obstacle ? q.s - obstacle.s : 0, obstacle ? obstacle.r * .8 : 0, obstacle?.speed || 1);
+          rockData.push(obstacle ? x-obstacle.x : 0, obstacle ? z-obstacle.z : 0, obstacle ? obstacle.r * .8 : 0, obstacle?.speed || 1);
           uv.push(o / 6, q.s / 6);
           riv.push(o / (q.w / 2), q.w, Math.min(1, Math.max(0, q.slope * 3)));   // across: −1..1 over the water, beyond on the banks
         }
@@ -119,7 +129,7 @@ export class RiversLayer {
           const tangent=inlet.map((p,c)=>p.map((v,k)=>(v-pos[(prev+c)*3+k])/length));
           Object.assign(q.connection,{inlet,tangent,riverRow:row,dx:dx/l,dz:dz/l});
         }
-        if (i + 1 < P.length && !q.brk && !q.hide && !P[i + 1].hide) { const o = base + i * NC; for (let k = 0; k < NC - 1; k++) idx.push(o + k, o + k + 1, o + k + NC, o + k + 1, o + k + NC + 1, o + k + NC); }   // facing up
+        if (i + 1 < P.length && !q.brk && !q.hide && !P[i + 1].hide && !(q.seaMix===1 && P[i+1].seaMix===1)) { const o = base + i * NC; for (let k = 0; k < NC - 1; k++) idx.push(o + k, o + k + 1, o + k + NC, o + k + 1, o + k + NC + 1, o + k + NC); }   // facing up
       });
     }
     const g = new THREE.BufferGeometry();
@@ -128,24 +138,26 @@ export class RiversLayer {
     g.setAttribute('aBed', new THREE.Float32BufferAttribute(bed, 1));
     g.setAttribute('aFlow', new THREE.Float32BufferAttribute(flowDir, 3));
     g.setAttribute('aRock', new THREE.Float32BufferAttribute(rockData, 4));
+    g.setAttribute('aSeaMix', new THREE.Float32BufferAttribute(seaMix, 1));
     g.setAttribute('aJoin', new THREE.Float32BufferAttribute(joins, 1));
     g.setIndex(idx); g.computeVertexNormals();
-    this.fluid=new RiverFluid(this.flowIndex,ground,this.obstacles,{n:groundCells>=50?64:48,cell:groundCells>=50?1:1.5});this.flowIndex.fluid=this.fluid;
+    this.fluid=new RiverFluid(this.flowIndex,ground,this.obstacles,{n:groundCells>=50?104:72,cell:groundCells>=50?1:1.5});this.flowIndex.fluid=this.fluid;
     this.mat = inlandWater('river', waveField, this.fluid);
-    this.water = new THREE.Mesh(g, this.mat); this.water.renderOrder = 1; this.water.receiveShadow = true;
+    this.water = new THREE.Mesh(g, this.mat); this.water.renderOrder = 1.1; // Blend over the sea (1) regardless of camera sorting.
+    this.water.receiveShadow = true;
     this.water.onBeforeRender = hullsUpdate;
     this.group.add(this.water);
     this.surface=new InlandSurface(this.fluid,waveField,this.water);
     this.mats = [this.mat]; this.geos = [g];
-    this.interactions = buildRiverInteractions(this.obstacles); this.group.add(this.interactions);
+    this.interactions = buildRiverInteractions(this.obstacles,this.fluid); this.group.add(this.interactions);
     if (drops.length) {
       // The same fitted ground is used by lip placement, rock seams and shallow run-out.
       this.runout = [];
       this.buildFalls(island, drops, poolOf);
       this.bedAt = null;
       this.runout = new Float32Array(this.runout);
-      this.fluid.impacts=this.rollovers.map(({sheet,drop:d})=>{let area=0;for(let c=1;c<sheet.inlet.length;c++){const a=sheet.inlet[c-1],b=sheet.inlet[c],depthA=Math.max(0,a[1]-ground.height(a[0],a[2])),depthB=Math.max(0,b[1]-ground.height(b[0],b[2]));area+=(depthA+depthB)*.5*Math.hypot(b[0]-a[0],b[2]-a[2]);}
-        return{x:d.x+d.dx*sheet.end,z:d.z+d.dz*sheet.end,level:d.y-sheet.F,width:d.w,dx:d.dx,dz:d.dz,drop:sheet.F,speed:sheet.v,discharge:area*sheet.v};});
+      this.fluid.impacts=this.rollovers;
+      this.updateFallEffects=bindFallEffects(this.rollovers,this.batches);
     }
   }
 
@@ -179,7 +191,7 @@ export class RiversLayer {
       cp: [], cf: [], cb: [], ci: [], far: [], mask: [],          // curtains: position, aFall (across, t, fall time, width), aFallB (opacity, seed)
       fp: [], ff: [], fi: [], fb: [], fv: [],                  // white water on the pools: position, aFoam (r 0..1, x, z m from its middle, seed)
       wp: [], wc: [], wi: [], ww: [], anchor: [], rockFar: [], // small supported lip caps only: position, colour, wetness
-      sp: [], sa: [], si: [],                  // spray skirts: position, aSpray (angle, height share, height, seed)
+      sp: [], sa: [], si: [], sv: [],          // impact fans: launch point, patch coords, seed, throw velocity
       dp: [],                                  // droplets: base x, y, z, seed; F, angle, reach, -
       mist: [], ranges: [],
     };
@@ -212,7 +224,12 @@ export class RiversLayer {
     const inlet=d.inlet||RIVER_ACROSS.map(f=>this.at(d,0,d.y+.04,(f*2-1)*(d.w*.5+.36)));
     const tangent=d.tangent||inlet.map(()=>[d.dx,d.slope||0,d.dz]);
     const sheet=makeRollover({inlet,tangent,dx:d.dx,dz:d.dz,F,v,length:d.length||1.6,drawdown:d.drawdown??.38,spread:F*.12});
+    const offset={curtain:B.cp.length/3,foam:B.fp.length/3,spray:B.sp.length/3,drop:B.dp.length/8,mist:B.mist.length/8};
     const rows=rolloverRows(sheet),start=B.cp.length/3,NC=6,T=sheet.length/v+sheet.time;
+    // Continue through the receiving free surface: a receding wave must
+    // not expose a cut-off horizontal edge hanging above the pool.
+    const impactVy=(3*sheet.drawdown/sheet.length-sheet.slope)*v+G*sheet.time;
+    rows.push(sheet.end+v*Math.min(.14,.5/Math.max(1,impactVy)));
     const mask=inlet.map(p=>Math.max(0,Math.min(1,(p[1]-this.bedAt(p[0],p[2]))/.15)));
     rows.forEach(x=>{const age=x/v,t=age/T;
       for(let c=0;c<=NC;c++){
@@ -220,7 +237,7 @@ export class RiversLayer {
       }
     });
     curtainGrid(start,NC,rows.length,B.ci);curtainGrid(start,NC,rows.length,B.far,3);
-    this.rollovers.push({sheet,start,firstStep:rows[1],rowCount:rows.length,riverRow:d.riverRow,drop:d});return sheet;
+    this.rollovers.push({sheet,start,offset,ages:rows.map(x=>Math.min(1,x/sheet.end)),firstStep:rows[1],rowCount:rows.length,riverRow:d.riverRow,drop:d});return sheet;
   }
 
   /** Churned white water spreading over the water where a fall lands (stretched downstream by the current). */
@@ -229,7 +246,7 @@ export class RiversLayer {
     B.fp.push(ix, y, iz); B.ff.push(0, 0, 0, seed);
     for (let r = 1; r <= NRf; r++) for (let a = 0; a < NAf; a++) {
       const an = a / NAf * Math.PI * 2, rr = r / NRf, ex = Math.cos(an) * Rf * rr, ez = Math.sin(an) * Rf * rr * 0.85, fwd = Math.max(0, ex) * 0.5;
-      B.fp.push(ix + d.dx * (ex + fwd) + sx * ez, y, iz + d.dz * (ex + fwd) + sz * ez); B.ff.push(rr, ex, ez, seed);   // (its place in metres, not its angle: an angle wraps, and the wedge where it did drew a streak)
+      B.fp.push(ix + d.dx * (ex + fwd) + sx * ez, y, iz + d.dz * (ex + fwd) + sz * ez); B.ff.push(rr, d.dx*(ex+fwd)+sx*ez, d.dz*(ex+fwd)+sz*ez, seed);   // (its place in metres, not its angle: an angle wraps, and the wedge where it did drew a streak)
     }
     for(let i=f0;i<B.fp.length/3;i++)B.fv.push(Math.max(.45,Math.min(2.2,d.v||1.1)));
     const at = (r, a) => (r === 0 ? f0 : f0 + 1 + (r - 1) * NAf + (a % NAf));
@@ -243,17 +260,12 @@ export class RiversLayer {
    * for a taller, wider fall.
    */
   splashAt(B, d, along, side, y, Wl, F, seed) {
-    const [ix, , iz] = this.at(d, along, y, side), Rb = 0.8 + Wl * 0.32, H = 1.5 + F * 0.075, Rt = Rb + 1.5 + F * 0.05, NA = F < 8 ? 14 : 24, NR = F < 8 ? 3 : 5, b0 = B.sp.length / 3;
-    for (let r = 0; r <= NR; r++) for (let a = 0; a <= NA; a++) {
-      const f = r / NR, an = a / NA * Math.PI * 2, rr = Rb + (Rt - Rb) * Math.sqrt(f), ex = Math.cos(an) * rr, ez = Math.sin(an) * rr * 0.8;
-      const burst=.48+.52*stoneNoise(Math.cos(an)*2+seed,Math.sin(an)*2+seed),drift=H*f*.22;
-      B.sp.push(ix+d.dx*(ex*burst+drift)-d.dz*ez*burst,y+H*f*burst,iz+d.dz*(ex*burst+drift)+d.dx*ez*burst);B.sa.push(an,f,H,seed);
-    }
-    for (let r = 0; r < NR; r++) for (let a = 0; a < NA; a++) { const p = b0 + r * (NA + 1) + a; B.si.push(p, p + 1, p + NA + 1, p + 1, p + NA + 2, p + NA + 1); }
+    const [ix, , iz] = this.at(d, along, y, side), Rb = .6+Wl*.27;
     // Same seed after a terrain edit: neighbouring sprays never jump to a new arrangement.
     let state = (Math.imul(Math.floor(ix * 127), 73856093) ^ Math.imul(Math.floor(iz * 71), 19349663)) >>> 0;
     const rand = () => ((state = (Math.imul(state, 1664525) + 1013904223) >>> 0) / 4294967296);
-    const nd = Math.round(14 + Math.min(F, 120) * .85 + Wl * 2);
+    impactFan(B,ix,y,iz,d.dx,d.dz,Wl,F,rand);
+    const nd = Math.round(24 + Math.min(F, 120) * .85 + Wl * 2);
     for (let k = 0; k < nd; k++) { const a = rand() * Math.PI * 2, rr = Math.sqrt(rand()) * Rb; B.dp.push(ix + Math.cos(a) * rr, y, iz + Math.sin(a) * rr, rand(), F, rand() * Math.PI * 2, rand(), 0); }
     const nm = Math.round(5 + Math.min(50, F * .45) + Wl * .7);
     for (let m = 0; m < nm; m++) { const a = rand() * Math.PI * 2, rr = Math.sqrt(rand()) * Rb * 1.2; B.mist.push(ix + Math.cos(a) * rr, y, iz + Math.sin(a) * rr, rand(), F, d.dx, d.dz, Rb * 1.5); }
@@ -284,7 +296,7 @@ export class RiversLayer {
         this.foamDisc(B, sd, l+.25, 0, Bq.y+.08, Math.min(A.w*.39, lb*.42), n+k*.1);
       }
       const sb = { ...d, x: Bq.x, y: Bq.y, z: Bq.z, dx: (C.x - Bq.x) / lb, dz: (C.z - Bq.z) / lb };
-      if (h > .08) this.splashAt(B, sb, 0.5, 0, Bq.y, A.w * 0.5, h * 0.35, n + k * 0.1);
+      if (h > .08) this.splashAt(B, sb, 0.5, 0, Bq.y, A.w * 0.5, h, n + k * 0.1);
     }
     const end = P[d.j], prev = P[d.j - 1], l = Math.hypot(end.x - prev.x, end.z - prev.z) || 1;
     const se = { ...d, x: end.x, y: end.y, z: end.z, dx: (end.x - prev.x) / l, dz: (end.z - prev.z) / l };
@@ -316,9 +328,9 @@ export class RiversLayer {
       const cm = new THREE.MeshPhysicalMaterial({color:0xffffff,roughness:.12,ior:1.333,metalness:0,transparent:true,premultipliedAlpha:true,depthWrite:false,side:THREE.DoubleSide,forceSinglePass:true,envMapIntensity:1});
       cm.onBeforeCompile=sh=>{
         sh.uniforms.uWTime=GU.uTime;sh.uniforms.uWDay=GU.uDay;sh.uniforms.uWind=GU.uWind;
-        sh.vertexShader=NOISE_GLSL+`uniform float uWTime;uniform vec4 uWind;attribute vec4 aFall,aFallB;attribute float aFallMask;varying float vFallMask;varying vec4 vFall,vFallB;varying vec3 vFallWorld;
+        sh.vertexShader=NOISE_GLSL+`uniform float uWTime;uniform vec4 uWind;attribute vec4 aFall,aFallB;attribute float aFallMask,aDelivery;varying float vFallMask;varying vec4 vFall,vFallB;varying vec3 vFallWorld;
           `+sh.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
-          vFall=aFall;vFallB=aFallB;vFallMask=aFallMask;
+          vFall=aFall;vFallB=aFallB;vFallMask=aFallMask*min(1.,aDelivery);vFallB.x*=mix(.85,1.1,clamp(aDelivery,0.,1.));
           float age=aFall.y*aFall.z,launch=uWTime-age+aFallB.y*17.0;
           vec2 dir=normalize(aFallB.zw+vec2(.0001,0)),side=vec2(-dir.y,dir.x);
           // Inlet packets retain their launch phase while gravity accelerates them down the ballistic sheet.
@@ -360,7 +372,9 @@ export class RiversLayer {
           float stepWater=1.-smoothstep(1.2,2.2,T);
           wFoam=mix(wFoam,.18+.67*smoothstep(.2,.78,sheet)+.15*lace,stepWater*smoothstep(.46,1.,t)*.64);
           wFoam *= 1.-.65*runout;
-          float thickness=mix(.265,.08,t)*(.4+sheet*.8+packet*.3);
+          // Thinning follows acceleration along the ballistic arc.
+          float thinning=inversesqrt(1.+2.*9.81*fallMetres/12.);
+          float thickness=.27*thinning*(.4+sheet*.8+packet*.3);
           float wBody=max(1.-exp(-thickness*1.6),wFoam*.95+stepWater*aeration*.18);
           diffuseColor.rgb=mix(waterBody(thickness,.55),vec3(.77,.875,.935),wFoam);
           `).replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
@@ -386,31 +400,35 @@ export class RiversLayer {
       fm.onBeforeCompile = sh => {
         sh.uniforms.uWTime = GU.uTime; sh.uniforms.uWDay = GU.uDay;
         const fft=!!this.waveField?.waves;
-        Object.assign(sh.uniforms,RIPPLE_U,this.waveField?.uniforms||{uTime:GU.uTime,uWind:GU.uWind,uWaveH:{value:.065},uWaveLength:{value:18}});
-        sh.vertexShader=`attribute vec4 aFoam;attribute float aBed,aFoamSpeed;varying vec4 vFoam; varying float vPoolDist,vFoamDepth,vFoamSpeed;uniform float uTime,uWaveH;uniform vec4 uWind;
+        Object.assign(sh.uniforms,this.fluid.uniforms,RIPPLE_U,this.waveField?.uniforms||{uTime:GU.uTime,uWind:GU.uWind,uWaveH:{value:.065},uWaveLength:{value:18}});
+        sh.vertexShader=RIVER_FLUID_GLSL+`attribute float aDelivery;varying float vDelivery;attribute vec4 aFoam;attribute float aBed,aFoamSpeed;varying vec2 vBoil;varying vec4 vFoam; varying float vPoolDist,vFoamDepth,vFoamSpeed;uniform float uTime,uWaveH;uniform vec4 uWind;
           ${fft?OCEAN_GLSL:GERSTNER_GLSL}
           ${RIPPLE_GLSL}
           vec3 poolDisp(vec2 p){${fft?'return ocDisp(p,1.2);':'vec3 n;float c;return gerstnerFiltered(p,1.2,n,c);'}}
           `+sh.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
-          vFoam=aFoam;vFoamSpeed=aFoamSpeed;vPoolDist=distance(cameraPosition,position);vec2 p=(modelMatrix*vec4(position,1)).xz;
-          vec2 q=p-poolDisp(p).xz;q=p-poolDisp(q).xz;q=p-poolDisp(q).xz;q=p-poolDisp(q).xz;transformed.y+=poolDisp(q).y+rippleAt(p,(modelMatrix*vec4(position,1)).y).r;vFoamDepth=transformed.y-position.y-aBed;`);
-        sh.fragmentShader = 'uniform float uWTime, uWDay;\nvarying vec4 vFoam; varying float vPoolDist,vFoamDepth,vFoamSpeed;\n' + NOISE_GLSL + WATER_GLSL + '\n' + sh.fragmentShader
+          vDelivery=aDelivery;vFoam=aFoam;vFoamSpeed=aFoamSpeed;vPoolDist=distance(cameraPosition,position);vec2 p=(modelMatrix*vec4(position,1)).xz;
+          vec2 q=p-poolDisp(p).xz;q=p-poolDisp(q).xz;q=p-poolDisp(q).xz;
+          float w=rfWeight(p,position.y,rfRead(uRiverFluidMeta,p));
+          vec4 state=rfRead(uRiverFluid,p);
+          transformed.y+=poolDisp(q).y+rippleAt(p,position.y).r*(1.-w)+state.r*w;
+          vBoil=mix(normalize(aFoam.yz+vec2(.01,0.))*vFoamSpeed,state.gb,w);
+          vFoamDepth=transformed.y-position.y-aBed;`);
+        sh.fragmentShader = 'uniform float uWTime, uWDay;\nvarying float vDelivery;varying vec2 vBoil;varying vec4 vFoam; varying float vPoolDist,vFoamDepth,vFoamSpeed;\n' + NOISE_GLSL + WATER_GLSL + '\n' + sh.fragmentShader
           .replace('#include <color_fragment>', `#include <color_fragment>
-          // churned white water boiling up where the fall lands and spreading out in rings of lace, thinning outward
-          float rr=vFoam.x,seed=vFoam.w;if(vFoamDepth<=0.)discard;
-          vec2 q=vFoam.yz,adv=q-vec2(uWTime*vFoamSpeed,0.);
-          float ring = length(q) * 0.55 - uWTime * 0.9;
-          // (rings from the distance alone, in a field of the position: an angle would leave a seam where it wraps)
-          float boil=wfN(adv*vec2(.65,.9)+seed*7.)*.7+wfN(vec2(ring,0.)+q*.35+seed)*.3;
-          float core = 1.0 - smoothstep(0.0, 0.45, rr);
-          float a = max(core * (0.3 + 0.5 * boil), smoothstep(0.42 - 0.25 * (1.0 - rr), 0.68, boil) * (1.0 - smoothstep(0.55, 1.0, rr)));
-          // Radial foam ribbons radiate from the impact into the undertow.
-          float px = length(fwidth(q));
-          float lace=waterFoam(adv*2.7+vec2(0.,boil*.3),px*2.7);
-          float wave = wfN(vec2(ring*3.5+boil,seed+boil+q.y*.21));
-          float skirt = smoothstep(.44,.79,lace*.65+wave*.6)*(1.-smoothstep(.42,1.,rr));
+          // Only the turbulent impact core sits above the water. Its
+          // trailing bubbles are transported on the receiving surface.
+          float rr=vFoam.x, seed=vFoam.w;
+          vec2 q=vFoam.yz,vel=vBoil+q*inversesqrt(.3+dot(q,q))*.7;
+          float t=fract(uWTime*.83),blend=.5-.5*cos(t*6.283185);
+          vec2 a0=q-vel*(t/.83),a1=q-vel*(fract(t+.5)/.83)+7.;
+          float boil=mix(wfN(a1*1.42+seed),wfN(a0*1.42+seed),blend);
+          float px=length(fwidth(q));
+          float lace=mix(waterFoam(a1*3.,px*3.),waterFoam(a0*3.,px*3.),blend);
+          float a=smoothstep(.19,.69,boil)*(1.-smoothstep(.08,.69,rr));
+          float skirt=smoothstep(.2,.88,lace+.24*boil)*(1.-smoothstep(.16,.89,rr));
           diffuseColor.rgb = mix(vec3(.61,.78,.82),vec3(.93,.965,.99),.35+lace*.65);
-          diffuseColor.a=max(a*.76,skirt*.78)*(1.-smoothstep(700.,1050.,vPoolDist))*smoothstep(0.,max(.12,fwidth(vFoamDepth)*1.2),vFoamDepth);`)
+          // Keep only the near-impact boil. The solver advects the trailing foam.
+          diffuseColor.a=min(1.,vDelivery)*max(a*.83,skirt*.76)*(1.-smoothstep(.32,.94,rr))*(1.-smoothstep(700.,1050.,vPoolDist))*smoothstep(0.,max(.12,fwidth(vFoamDepth)*1.2),vFoamDepth);`)
           .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\ntotalEmissiveRadiance += vec3(0.5, 0.55, 0.6) * (0.06 + 0.25 * uWDay);');
       };
       fm.customProgramCacheKey = () => 'waterfall-downstream-foam-v6-' + !!this.waveField?.waves;
@@ -424,24 +442,14 @@ export class RiversLayer {
       m.castShadow=true;m.receiveShadow=true;add.push([m,wm,wg]);batch(m,'rock',180,B.rockFar);
     }
     // ---- the skirts of spray bursting up where falls land: torn white veils rising and thinning, flickering upward
+    const impactUniforms={...this.fluid.uniforms,uTime:GU.uTime,uDay:GU.uDay,uWind:GU.uWind};
     if (B.sp.length) {
-      const sg = geo(B.sp, [['aSpray', B.sa, 4]], B.si);
+      const sg = geo(B.sp, [['aSpray', B.sa, 4],['aThrow',B.sv,3]], B.si);
+      sg.boundingSphere.radius+=18;
       const sm = new THREE.ShaderMaterial({
-        transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true, uniforms: { uTime: GU.uTime, uDay: GU.uDay },
-        vertexShader: `attribute vec4 aSpray; varying vec4 vS; varying vec3 vP; void main() { vS = aSpray; vP = (modelMatrix * vec4(position, 1.0)).xyz; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
-        fragmentShader: `uniform float uTime, uDay; varying vec4 vS; varying vec3 vP;
-          ${NOISE_GLSL}
-          void main() {
-            float an = vS.x, f = vS.y, H = vS.z, seed = vS.w;
-            vec2 q = vec2(cos(an), sin(an)) * 2.6 + vec2(seed * 11.0, f * H * 0.35 - uTime * (1.6 + H * 0.05));
-            float n = wfN(q) * 0.6 + wfN(q * 2.7 + 4.0) * 0.4;
-            // seen edge-on (its sides) it fades: spray is a cloud, not a glass bowl
-            vec3 nrm = normalize(cross(dFdx(vP), dFdy(vP))), vd = normalize(cameraPosition - vP);
-            float face = smoothstep(0.15, 0.6, abs(dot(nrm, vd)));
-            float a = smoothstep(0.4, 0.78, n) * (1.0 - smoothstep(0.2, 1.0, f)) * smoothstep(0.0, 0.08, f) * 0.34 * face * (1.-smoothstep(260.,440.,distance(vP,cameraPosition)));
-            if (a < 0.01) discard;
-            gl_FragColor = vec4(vec3(0.93, 0.96, 1.0) * (0.4 + 0.6 * uDay), a);
-          }`,
+        transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true, uniforms:impactUniforms,
+        vertexShader:RIVER_FLUID_GLSL+LANDING_GLSL+FAN_VERTEX,
+        fragmentShader:NOISE_GLSL+FAN_FRAGMENT,
       });
       const m = new THREE.Mesh(sg, sm); m.renderOrder = 4; add.push([m, sm, sg]); batch(m, 'spray', 540);
     }
@@ -458,14 +466,14 @@ export class RiversLayer {
     if (B.dp.length) {
       const dg = particles(B.dp, 'aDrop');
       const dm = new THREE.ShaderMaterial({
-        transparent: true, depthWrite: false, uniforms: { uTime: GU.uTime, uDay: GU.uDay },
-        vertexShader: `attribute vec4 aDrop, aDropB; uniform float uTime; varying float vA;
+        transparent: true, depthWrite: false, uniforms:impactUniforms,
+        vertexShader: RIVER_FLUID_GLSL+LANDING_GLSL+`attribute float aDelivery;attribute vec4 aDrop, aDropB; uniform float uTime; varying float vA;
           void main() {
-            float F = aDropB.x, ang = aDropB.y, k = aDropB.z, life = 0.7 + F * 0.008 + k * 0.5;
-            float t = fract(uTime / life + aDrop.w), tau = t * life;
-            float vh = 1.5 + (F * 0.05 + 2.0) * k, vu = 2.5 + F * 0.07 * (0.4 + 0.6 * fract(k * 7.3));
-            vec3 p = aDrop.xyz + vec3(cos(ang) * vh * tau, vu * tau - 4.9 * tau * tau, sin(ang) * vh * tau);
-            vA = (1.0 - t) * step(aDrop.y - 0.5, p.y) * (1.-smoothstep(75.,160.,distance(p,cameraPosition)));
+            float impact=sqrt(19.62*aDropB.x),ang=aDropB.y,k=aDropB.z;
+            float vh=impact*(.04+.12*k),vu=impact*(.035+.16*fract(k*7.3));
+            float life=2.*vu/9.81,t=fract(uTime/life+aDrop.w),tau=t*life;
+            vec3 p=aDrop.xyz+vec3(cos(ang)*vh*tau,landingHeight(aDrop.xyz)+tau*(vu-4.905*tau),sin(ang)*vh*tau);
+            vA=min(1.,aDelivery)*smoothstep(0.,.09,t)*(1.-smoothstep(.67,1.,t)) * (1.-smoothstep(110.,220.,distance(p,cameraPosition)));
             vec4 mv = modelViewMatrix * vec4(p, 1.0); gl_Position = projectionMatrix * mv;
             gl_PointSize = clamp((0.045 + 0.09 * k) * 400.0 / -mv.z, 0.7, 8.0);
           }`,
@@ -478,25 +486,38 @@ export class RiversLayer {
     if (B.mist.length) {
       const mg = particles(B.mist, 'aMist');
       const mm = new THREE.ShaderMaterial({
-        transparent: true, depthWrite: false, uniforms: { uWind: GU.uWind, uTime: GU.uTime, uDay: GU.uDay },
-        vertexShader: `attribute vec4 aMist, aMistB; uniform vec4 uWind; uniform float uTime; varying float vA;
+        transparent: true, depthWrite: false, uniforms:impactUniforms,
+        vertexShader: RIVER_FLUID_GLSL+LANDING_GLSL+`attribute float aDelivery;attribute vec4 aMist, aMistB; uniform vec4 uWind; uniform float uTime; varying float vA;
           void main() {
-            float F = aMistB.x, t = fract(uTime * (0.06 + 0.05 * fract(aMist.w * 7.0)) + aMist.w), R = aMistB.w;
-            vec2 drift = aMistB.yz * t * (2. + F*.1) + uWind.xz*t*(.5 + .004*F);
-            vec3 p = aMist.xyz + vec3(sin(aMist.w * 40.0 + uTime * 0.3) * R * t + drift.x, 0.3 + t * (1.5 + F * 0.32), cos(aMist.w * 31.0 + uTime * 0.27) * R * t + drift.y);
-            vA = (1.0 - t) * smoothstep(0.0, 0.12, t) * (1.-smoothstep(520.,850.,distance(p,cameraPosition)));
+            float F=aMistB.x,impact=sqrt(19.62*F),R=aMistB.w;
+            float life=1.4+.076*impact+1.2*fract(aMist.w*7.);
+            float t=fract(uTime/life+aMist.w),age=t*life;
+            // Mist loses horizontal impact speed as the wind entrains it.
+            float lag=1.-exp(-age);
+            vec2 drift=aMistB.yz*.062*impact*lag+uWind.xz*.54*(age-lag);
+            vec2 jitter=vec2(sin(aMist.w*40.+age),cos(aMist.w*31.+age))*.36*R*t;
+            vec3 p=aMist.xyz+vec3(drift.x+jitter.x,landingHeight(aMist.xyz)+.08+.095*impact*age/(1.+.24*age),drift.y+jitter.y);
+            vA = min(1.,aDelivery)*(1.0 - t) * smoothstep(0.0, 0.12, t) * (1.-smoothstep(520.,850.,distance(p,cameraPosition)));
             vec4 mv = modelViewMatrix * vec4(p, 1.0); gl_Position = projectionMatrix * mv;
-            gl_PointSize = clamp((2.4 + F * 0.075 + R * 0.51 + 9.0 * t) * 300.0 / -mv.z, 1.0, 180.0);
+            gl_PointSize = clamp((1.7 + impact * .078 + R * 0.25 + 6.0 * t) * 300.0 / -mv.z, 1.0, 180.0);
           }`,
         fragmentShader: `uniform float uDay; varying float vA;
-          void main() { vec2 c = gl_PointCoord - 0.5; float r = dot(c, c); if (r > 0.25) discard; gl_FragColor = vec4(vec3(0.92, 0.95, 1.0) * (0.38 + 0.62 * uDay), vA * 0.145 * exp(-r * 13.0)); }`,
+          void main() { vec2 c = gl_PointCoord - 0.5; float r = dot(c, c); if (r > 0.25) discard; gl_FragColor = vec4(vec3(0.92, 0.95, 1.0) * (0.38 + 0.62 * uDay), vA * 0.22 * exp(-r * 15.0)); }`,
       });
       const m = new THREE.Points(mg, mm); m.renderOrder = 5; add.push([m, mm, mg]); batch(m, 'mist', 1000);
     }
     for (const [m, mat, g] of add) { this.group.add(m); this.mats.push(mat); this.geos.push(g); }
   }
 
-  /** Motion uses the shared GPU clock; only the visible index ranges depend on the camera. */
-  update(position) { if(position){this.fluid?.update(position,GU.uTime.value,this.waveField?.uniforms.uRiverSediment?.value??.04,this.waveField?.weather?.wind);this.surface?.update(position);for(const b of this.batches)b.update(position);} }
+  update(position,camera) {
+    if(!position)return;
+    const time=GU.uTime.value;
+    const direction=camera?.getWorldDirection?.(this.look??=new THREE.Vector3());
+    this.fluid.update(position,time,this.waveField?.uniforms.uRiverSediment?.value??.04,this.waveField?.weather?.wind,direction);
+    this.surface.update(position);
+    this.interactions?.userData.update?.(position,time);
+    this.updateFallEffects?.();
+    for(const b of this.batches)b.update(position);
+  }
   dispose() { this.surface?.dispose();this.fluid?.dispose();this.interactions?.userData.dispose?.(); for (const g of this.geos) g.dispose(); for (const m of this.mats) m.dispose(); }
 }

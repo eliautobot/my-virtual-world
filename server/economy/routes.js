@@ -219,6 +219,17 @@ export function addEconomyRoutes(router, econ, d) {
       return fail(e);
     }
   } });
+  agentRoute('GET','/api/agent-api/economy/cars',a=>{need();return parts.cars.view(a.id)});
+  agentRoute('GET','/api/agent-api/economy/cars/parts',(a,ctx)=>{
+    need();
+    const query=ctx.url.searchParams;
+    const menu=parts.cars.partsMenu(a.id,query.has('b')?Number(query.get('b')):null,query.get('model'));
+    if(!menu)throw new LedgerError('not_found','No Body Shop at this address.',404);
+    return menu;
+  });
+  agentRoute('POST','/api/agent-api/economy/cars/parts',(a,ctx)=>d.runAgentAction('carPart',ctx.body||{},a.id,false));
+  agentRoute('POST','/api/agent-api/economy/cars/buy',(a,ctx)=>d.runAgentAction('buyCar',ctx.body||{},a.id,false));
+  agentRoute('POST','/api/agent-api/economy/cars/use',(a,ctx)=>parts.cars.use(a.id,ctx.body?.model));
   agentRoute('GET', '/api/agent-api/economy/wallet', a => {
     need();
     const w = econ.walletFor(subj('agent', a.id));

@@ -1,4 +1,5 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+import { workshopGaps } from './workshop.js';
 // How people come and go at a world module's building (2026-12-04, the product owner: "make sure agents can drive to the
 // access road connecting to the building module, im seeing agents go through the back wall and into the building ... the
 // front of the building modules is accessed through the front parking area ... their vehicle should park on the parking
@@ -19,6 +20,7 @@
 // server/sim/plan.js), the browsers draw the walkways (render/airport.js, art-center.js, radio-station.js).
 import { toWorldAt, toFrame, LANDSIDE, DOOR as AIRPORT_DOOR, ROAD_END as AIRPORT_ROAD_END } from './airport-layout.js';
 import { DOCKS } from './dock-layout.js';
+import { lotGaps } from './showroom.js';
 import { RADIO_DOOR, RADIO_ROAD_END, RADIO_PARKING, RADIO_DRIVE, RADIO_STUDIO } from './radio-layout.js';
 import { ARTC_DOOR, ARTC_ROAD_END, ARTC_PARKING, ARTC_DRIVE, ARTC_PRISM } from './artcenter-layout.js';
 import { DEB_ROAD_END, DEB_PARKING, DEB_DOOR, DEB_HALL } from './debate-layout.js';
@@ -58,13 +60,13 @@ function artcenter() {
     grounds: [ARTC_DOOR.s - 2, P.f0 - 12, ARTC_ROAD_END.s, P.f1 + 12],
   };
 }
-function radio() {
+function radio(reserved = []) {
   const P = RADIO_PARKING, near = P.rows[0], far = P.rows[1], a = mid(P.aisle), band = walkwayBand(P.f0, P.f1, P.bay, RADIO_DOOR.f), wf = mid(band);
   return {
     gate: [RADIO_ROAD_END.s, RADIO_ROAD_END.f],
     drive: [[RADIO_ROAD_END.s, RADIO_ROAD_END.f], [a, RADIO_ROAD_END.f]],
     aisle: [[a, P.f0 + 1], [a, P.f1 - 1]],
-    bays: [...rowBays(P.f0, P.f1, P.bay, [band]).map(B => [mid(near), mid([B.f0, B.f1])]), ...rowBays(P.f0, P.f1, P.bay, [[RADIO_DRIVE.f0, RADIO_DRIVE.f1]]).map(B => [mid(far), mid([B.f0, B.f1])])],
+    bays: [...rowBays(P.f0, P.f1, P.bay, [band, ...reserved]).map(B => [mid(near), mid([B.f0, B.f1])]), ...rowBays(P.f0, P.f1, P.bay, [[RADIO_DRIVE.f0, RADIO_DRIVE.f1]]).map(B => [mid(far), mid([B.f0, B.f1])])],
     walk: [[RADIO_DOOR.s, RADIO_DOOR.f], [RADIO_STUDIO.s1 + 2.5, wf], [a, wf]],
     walkways: [[near[0], band[0], near[1], band[1]]],
     grounds: [RADIO_STUDIO.s1 - 1, P.f0 - 6, RADIO_ROAD_END.s, P.f1 + 6],
@@ -125,7 +127,7 @@ function dock(kind) {
     store: S,
   };
 }
-const SPECS = { artcenter, radio, debate, airport, marina: () => dock('marina'), lakedock: () => dock('lakedock') };
+const SPECS = { dealership:() => radio(lotGaps), bodyshop:() => radio(workshopGaps), mechanic:() => radio(workshopGaps), artcenter, radio, debate, airport, marina: () => dock('marina'), lakedock: () => dock('lakedock') };
 const cache = new Map();
 /** A kind's arrival plan in its frame (see the header), or null for a kind without one. */
 export function arrivalSpec(kind) {

@@ -159,6 +159,10 @@ function displayTab(d, body) {
     <label>Frame rate<span class="row"><select class="input fps">
       ${FPS_MODES.map(([v, t]) => `<option value="${v}"${(app?.pace?.mode || 'auto') === v ? ' selected' : ''}>${t}</option>`).join('')}</select></span></label>
     <p class="hint">Phones and tablets run cooler and longer on Auto: full speed while you move around, half once the view is still. Stays with this device.</p>
+    <label>Motion blur (vehicles)<span class="row"><select class="input mblur">
+      ${[['realistic', 'Realistic'], ['subtle', 'Subtle'], ['off', 'Off']].map(([v, t]) => `<option value="${v}"${(localStorage.getItem('mvw.motionBlur') || 'realistic') === v ? ' selected' : ''}>${t}</option>`).join('')}</select></span></label>
+    <p class="hint">Driving, boating and flying, by speed and distance: close things streak, far ones barely. Turn it off if blur makes you uncomfortable. Stays with this device.</p>
+    <label class="check"><input type="checkbox" class="simblur"${localStorage.getItem('mvw.simBlur') !== '0' ? ' checked' : ''}> Motion blur in Sim (fast camera turns, zooms and flights)</label>
     <label>Renderer</label>
     ${RENDER_FLAGS.map(([k, label, note]) => `<label class="check" title="${esc(note)}"><input type="checkbox" class="rf" data-k="${k}"${storedRenderFlag(k) ? ' checked' : ''}> ${esc(label)}</label>`).join('')}
     <p class="hint">Lighter ways of drawing the same picture. Turn one off to compare; the page reloads. Stays with this device.</p>`;
@@ -182,6 +186,8 @@ function displayTab(d, body) {
   };
   body.querySelector('.labels').onchange = e => { setPref('labels', e.target.checked); say(app, e.target.checked ? 'Name tags on' : 'Name tags off'); };
   body.querySelector('.autores').onchange = e => { if (e.target.checked) localStorage.removeItem('mvw.autoRes'); else localStorage.setItem('mvw.autoRes', '0'); app.autoRes?.enable(e.target.checked); };
+  body.querySelector('.mblur').onchange = e => { const v = e.target.value; if (v === 'realistic') localStorage.removeItem('mvw.motionBlur'); else localStorage.setItem('mvw.motionBlur', v); app?.motionBlur?.setLevel(v); say(app, `Vehicle motion blur: ${e.target.selectedOptions[0].textContent}`); };
+  body.querySelector('.simblur').onchange = e => { if (e.target.checked) localStorage.removeItem('mvw.simBlur'); else localStorage.setItem('mvw.simBlur', '0'); app?.motionBlur?.setSim(e.target.checked); say(app, `Sim motion blur: ${e.target.checked ? 'on' : 'off'}`); };
   body.querySelector('.perfhud').onchange = e => { if (e.target.checked) localStorage.setItem(PERF_HUD_KEY, '1'); else localStorage.removeItem(PERF_HUD_KEY); bus.emit('perfhud', e.target.checked); };
   body.querySelector('.walls').onchange = e => { setPref('walls', e.target.value); if (app) app.applyFocus(); };
   for (const cb of body.querySelectorAll('.rf')) cb.onchange = e => {

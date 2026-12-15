@@ -12,7 +12,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { arrivalSpec, arrivalOf, bayDrive, bayWalk, ARRIVAL_KINDS, rowBays } from '../shared/module-arrival.js';
-import { WORLD_KINDS, moduleDecor, checkWorldModule, levelFor, accessRoadPath, terminalSpec, roadEndOf } from '../shared/world-modules.js';
+import { WORLD_KINDS, WORKSHOP_SURFACES, MOTOR_SURFACES, moduleDecor, checkWorldModule, levelFor, accessRoadPath, terminalSpec, roadEndOf } from '../shared/world-modules.js';
 import { toFrame, toWorldAt, LANDSIDE } from '../shared/airport-layout.js';
 import { DOCKS } from '../shared/dock-layout.js';
 import { ARTC_SURFACES, ARTC_DRIVE, ARTC_PARKING } from '../shared/artcenter-layout.js';
@@ -56,6 +56,8 @@ function asphalt(kind) {
   const of = list => list.filter(r => r[4] === 'asphalt').map(([s0, f0, s1, f1]) => ({ s0, f0, s1, f1 }));
   if (kind === 'artcenter') return of(ARTC_SURFACES);
   if (kind === 'radio') return of(RADIO_SURFACES);
+  if (kind === 'dealership') return of(MOTOR_SURFACES);
+  if (kind === 'bodyshop' || kind === 'mechanic') return of(WORKSHOP_SURFACES);
   if (kind === 'debate') return of(DEB_SURFACES);
   if (DOCKS[kind]) return of(DOCKS[kind].plan.surfaces);
   const L = LANDSIDE;

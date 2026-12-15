@@ -144,15 +144,17 @@ bool inlandOptProject(vec3 p, out vec2 uv) {
   uv = clip.xy / clip.w * .5 + .5;
   return inlandOptFinite(uv.x) && inlandOptFinite(uv.y);
 }
-bool inlandOptScene(vec2 uv, out vec3 p) {
+bool inlandOptUnproject(vec2 uv, float depth, out vec3 p) {
   p = vec3(0);
-  if (!inlandOptInside(uv)) return false;
-  float depth = texture2D(uInlandOptDepth, uv).r;
   if (!(depth >= 0. && depth < .9999999)) return false;
   vec4 v = uInlandOptInvProjection * vec4(uv * 2. - 1., depth * 2. - 1., 1);
   if (!inlandOptFinite(v.w) || abs(v.w) < .0000001) return false;
   p = v.xyz / v.w;
   return inlandOptFinite3(p) && p.z < -.00001;
+}
+bool inlandOptScene(vec2 uv, out vec3 p) {
+  if (!inlandOptInside(uv)) { p = vec3(0); return false; }
+  return inlandOptUnproject(uv, textureLod(uInlandOptDepth, uv, 0.).r, p);
 }
 bool inlandOptReceiver(vec3 surface, vec3 receiver, float referenceLevel) {
   float epsilon = max(.002, -surface.z * .0001);
@@ -178,14 +180,14 @@ bool inlandOptTransmissionColor(vec2 uv, vec3 surface, float referenceLevel, out
   }
   if (coverage <= .000001) return false;
   if (coverage >= .999999) {
-    color = texture2D(uInlandOptColor, uv).rgb;
+    color = textureLod(uInlandOptColor, uv, 0.).rgb;
     return inlandOptFinite3(color);
   }
   for (int y = 0; y < 2; y++) for (int x = 0; x < 2; x++) {
     float weight = weights[y * 2 + x];
     if (weight <= 0.) continue;
     vec2 tap = (clamp(cell + vec2(float(x), float(y)), vec2(0), uInlandOptViewport - 1.) + .5) / uInlandOptViewport;
-    vec3 sampleColor = texture2D(uInlandOptColor, tap).rgb;
+    vec3 sampleColor = textureLod(uInlandOptColor, tap, 0.).rgb;
     if (!inlandOptFinite3(sampleColor)) return false;
     color += sampleColor * (weight / coverage);
   }
@@ -206,8 +208,36 @@ vec3 inlandOptPerspectivePoint(vec3 a, vec3 b, float ka, float kb, float t) {
   return mix(a * ka, b * kb, t) / mix(ka, kb, t);
 }
 
+// Reconstruct the depth of a continuous receiver between captured pixels.
+// Stay on the nearest layer at silhouettes; never average clear sky or a
+// foreground edge into a fictitious reflector.
+bool inlandMirrorDepth(vec2 uv, out vec3 p) {
+  if (!inlandOptInside(uv)) { p=vec3(0); return false; }
+  vec2 q = uv * uInlandOptViewport - .5, f = fract(q);
+  ivec2 cell = ivec2(floor(q)), bound = ivec2(uInlandOptViewport) - 1;
+  ivec2 a = max(cell, ivec2(0)), b = min(cell + 1, bound);
+  vec4 d = vec4(texelFetch(uInlandOptDepth, a, 0).r,
+                texelFetch(uInlandOptDepth, ivec2(b.x,a.y), 0).r,
+                texelFetch(uInlandOptDepth, ivec2(a.x,b.y), 0).r,
+                texelFetch(uInlandOptDepth, b, 0).r);
+  float closest = min(min(d.x,d.y),min(d.z,d.w)), farthest = max(max(d.x,d.y),max(d.z,d.w));
+  // Depth is affine across a projected plane. Limit interpolation to a
+  // small relative change in view Z (reciprocal depth for perspective).
+  float span = uInlandOptOrtho > .5 ? closest : 1. - closest;
+  if (farthest >= .9999999 || farthest - closest > .08 * span)
+    return inlandOptUnproject(uv, d[(f.x < .5 ? 0 : 1) + (f.y < .5 ? 0 : 2)], p);
+  float depth = mix(mix(d.x,d.y,f.x),mix(d.z,d.w,f.x),f.y);
+  return inlandOptUnproject(uv, depth, p);
+}
+
+// In screen coordinates device depth varies linearly over a plane.
+// Compare signed separation in that space, without subtracting two
+// device-depth values close to 1 (which loses precision near the horizon).
+float inlandOptGap(vec3 scene, vec3 ray, float invW) {
+  return (scene.z-ray.z) * invW / (uInlandOptOrtho > .5 ? 1. : -scene.z);
+}
 void inlandOptReflection(vec3 surface, vec3 incident, vec3 normal, float referenceLevel,
-  vec2 baseUV, out vec3 color, out float confidence) {
+  vec2 baseUV, float spread, out vec3 color, out float confidence) {
   color = vec3(0); confidence = 0.;
   int steps = clamp(uInlandOptReflectionSteps, 0, 16);
   if (steps == 0) return;
@@ -228,34 +258,47 @@ void inlandOptReflection(vec3 surface, vec3 incident, vec3 normal, float referen
   screenEnd = clamp(screenEnd, 0., 1.);
   float ka = 1. / (uInlandOptProjection * vec4(origin, 1)).w;
   float kb = 1. / (uInlandOptProjection * vec4(end, 1)).w;
-  float previous = 0.;
+  float previous = 0., beforeHit = 0.;
   for (int i = 0; i < 16; i++) {
     if (i >= steps) break;
     float t = screenEnd * float(i + 1) / float(steps);
     vec2 uv = beginUV + delta * t;
     vec3 scenePoint, rayPoint = inlandOptPerspectivePoint(origin, end, ka, kb, t);
-    if (!inlandOptScene(uv, scenePoint)) { previous = t; continue; }
+    if (!inlandOptScene(uv, scenePoint)) { beforeHit = 0.; previous = t; continue; }
     float difference = scenePoint.z - rayPoint.z;
-    if (difference < 0.) { previous = t; continue; }
-    float lo = previous, hi = t;
+    if (difference < 0.) { beforeHit = inlandOptGap(scenePoint,rayPoint,mix(ka,kb,t)); previous = t; continue; }
+    float lo = previous, hi = t, afterHit = inlandOptGap(scenePoint,rayPoint,mix(ka,kb,t));
     for (int j = 0; j < 3; j++) {
       if (j >= uInlandOptReflectionRefinements) break;
       float mid = (lo + hi) * .5;
       vec3 mScene, mRay = inlandOptPerspectivePoint(origin, end, ka, kb, mid);
-      if (inlandOptScene(beginUV + delta * mid, mScene) && mScene.z >= mRay.z) hi = mid;
-      else lo = mid;
+      bool valid = inlandMirrorDepth(beginUV + delta * mid, mScene);
+      float gap = valid ? inlandOptGap(mScene,mRay,mix(ka,kb,mid)) : 0.;
+      if (valid && gap >= 0.) { hi = mid; afterHit = gap; }
+      else { lo = mid; beforeHit = gap; }
     }
-    uv = beginUV + delta * hi;
-    rayPoint = inlandOptPerspectivePoint(origin, end, ka, kb, hi);
-    if (!inlandOptScene(uv, scenePoint)) return;
+    // Interpolate the crossing within the last ray interval. Snapping to
+    // its far end converts the step error into periodic reflection bands.
+    float hit = beforeHit < 0. ? mix(lo,hi,-beforeHit / max(1e-10,afterHit-beforeHit)) : hi;
+    uv = beginUV + delta * hit;
+    rayPoint = inlandOptPerspectivePoint(origin, end, ka, kb, hit);
+    if (!inlandMirrorDepth(uv, scenePoint)) return;
     float path = length(rayPoint - origin), thickness = .12 + .01 * path;
     difference = abs(scenePoint.z - rayPoint.z);
     // No self-hit, submerged receiver, or infinitely thick silhouette extrusion.
     if (path < .08 || difference > thickness || inlandOptWorld(scenePoint).y < referenceLevel - .03) return;
     confidence = inlandOptEdge(uv) * inlandOptEdge(baseUV)
+      * smoothstep(-.03, .035+min(.13,spread*path*.5),inlandOptWorld(scenePoint).y-referenceLevel)
+      * smoothstep(.08,.15,path)
       * (1. - smoothstep(distanceLimit * .65, distanceLimit, path))
       * (1. - smoothstep(thickness * .25, thickness, difference));
-    vec3 reflected = texture2D(uInlandOptColor, uv).rgb;
+    // Project a pixel's cone of reflected directions onto the receiver.
+    // Use colour mips only here. Refraction keeps validated level-zero taps.
+    float pixels = .5 * uInlandOptViewport.y * uInlandOptProjection[1][1];
+    float width = pixels * path * spread * mix(ka,kb,hit);
+    float lod = clamp(log2(1. + width * .72),0.,3.6);
+    vec3 reflected = textureLod(uInlandOptColor, uv, lod).rgb;
+    confidence *= 1.-.42*smoothstep(3.,22.,width);
     if (!inlandOptFinite3(reflected)) { confidence = 0.; return; }
     color = max(reflected, vec3(0));
     return;
@@ -264,7 +307,7 @@ void inlandOptReflection(vec3 surface, vec3 incident, vec3 normal, float referen
 
 bool inlandOptics(vec3 viewPosition, vec3 viewNormal, float referenceLevel,
   vec3 rgbExtinction, vec3 scatterColor, out vec3 transmission,
-  out vec3 reflectedColor, out float reflectionConfidence) {
+  out vec3 reflectedColor, out float reflectionConfidence, float spread) {
   transmission = vec3(0); reflectedColor = vec3(0); reflectionConfidence = 0.;
   if (uInlandOptValid < .5 || !inlandOptFinite3(viewPosition) || !inlandOptFinite3(viewNormal)
     || !inlandOptFinite(referenceLevel) || !inlandOptFinite3(rgbExtinction) || !inlandOptFinite3(scatterColor)
@@ -275,7 +318,7 @@ bool inlandOptics(vec3 viewPosition, vec3 viewNormal, float referenceLevel,
   if (dot(-incident, normal) <= .00001) return false;
   vec2 baseUV;
   if (!inlandOptProject(viewPosition, baseUV) || !inlandOptInside(baseUV)) return false;
-  inlandOptReflection(viewPosition, incident, normal, referenceLevel, baseUV, reflectedColor, reflectionConfidence);
+  inlandOptReflection(viewPosition, incident, normal, referenceLevel, baseUV, spread, reflectedColor, reflectionConfidence);
   vec3 baseReceiver;
   if (!inlandOptScene(baseUV, baseReceiver) || !inlandOptReceiver(viewPosition, baseReceiver, referenceLevel)) return false;
   vec3 direction = refract(incident, normal, 1. / 1.333);
@@ -334,5 +377,13 @@ bool inlandOptics(vec3 viewPosition, vec3 viewNormal, float referenceLevel,
     }
   }
   return true;
+}
+
+// Point-sample callers without a fragment footprint.
+bool inlandOptics(vec3 viewPosition, vec3 viewNormal, float referenceLevel,
+  vec3 rgbExtinction, vec3 scatterColor, out vec3 transmission,
+  out vec3 reflectedColor, out float reflectionConfidence) {
+  return inlandOptics(viewPosition, viewNormal, referenceLevel, rgbExtinction,
+    scatterColor, transmission, reflectedColor, reflectionConfidence, 0.);
 }
 `;

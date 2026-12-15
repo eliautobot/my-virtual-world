@@ -31,6 +31,7 @@
 // - Off: its owner leaves the boat — at a dock it walks back up the pier with them; on a shore it steps off beside them —
 //   the rod is put away and it follows again.
 // Nothing here draws a simulation random number (its dice are its own: RNG by agent and trip).
+import { DiveTeam, DIVE_ACTIONS } from './dive-team.js';
 import { evalPlan } from '../sim/plan.js';
 import { A } from '../../shared/anims.js';
 import { USE_ID, USES } from '../../shared/catalog.js';
@@ -41,7 +42,7 @@ import { toWorldAt, toFrame } from '../../shared/airport-layout.js';
 import { modulesOf } from '../../shared/world-modules.js';
 import { TRIP_BY_ID, groundAt, biteEvery } from '../../shared/fishing-trip.js';
 import { kitFor, hourAt, AFTER_DUSK_MIN } from '../../shared/fishing.js';
-import { luresFor, LURE_BY_ID } from '../../shared/fishing-gear.js';
+import { luresFor, LURE_BY_ID, TIDEGLASS } from '../../shared/fishing-gear.js';
 import { speciesOf, findOf, RARITY, valueOf } from '../../shared/fish-species.js';
 import { fightSetup, fightStep, botInput, minFightSeconds, FIGHT_DT, MAX_FIGHT_S } from '../../shared/fishing-fight.js';
 import { moduleLevel } from '../../shared/play.js';
@@ -99,6 +100,7 @@ export class FishingCrew {
    */
   constructor({ play, harbour, players, sim, agents, companions = () => null, world = () => null, angler = null, market = null, freeWill = () => null, say = () => {}, toAccount = () => {}, note = () => {}, now = () => Date.now(), log = null }) {
     Object.assign(this, { play, harbourOf: harbour, players, simOf: sim, agents, companionsOf: companions, worldOf: world, angler, market, freeWillOf: freeWill, say, toAccount, note, now, log });
+    this.dives=new DiveTeam(this);
     this.crew = new Map();      // agent id → its member: { agent, i, name, owner, boat, spot, phase, … }
     this.sales = new Map();     // agent id → { at (ms), module, i, owner }: its catch to sell once it is ashore at the dock
     this.keen = new Map();      // agent id → ms: it said yes to fishing before its owner had a boat (it fishes once aboard and the trip is on)
@@ -156,7 +158,8 @@ export class FishingCrew {
     return order.find(k => !taken.has(k)) ?? -1;
   }
   /** Where agent id's body fishes from (its spot on the boat), for the play core's check of the ground it claims. */
-  whereIs(agentId) { const m = this.crew.get(Number(agentId)), b = m && this.harbour?.all.get(m.boat); return b ? this.spotAt(b, m.spot) : null; }
+  diveFor(owner,id){return this.dives.forOwner(owner,id);}
+  whereIs(agentId) { const d=this.dives.active.get(Number(agentId));if(d)return d;const m = this.crew.get(Number(agentId)), b = m && this.harbour?.all.get(m.boat); return b ? this.spotAt(b, m.spot) : null; }
 
   // ------------------------------------------------------------------------------------------------ the dock's ways
   /** The way down a dock to its slip at f (dock frame: s up the land, f across) — the quay at the pier's root, along the
@@ -178,6 +181,7 @@ export class FishingCrew {
     const rec = this.recOf(a.i);
     if (!rec) return false;
     const lead = o.lead.id;
+    if(this.dives.watch(a,rec,lead))return true;
     L = { ...(L || {}), id: lead };   // (who it follows: the skipper, or one of the boat's crew of players)
     if (a.ride?.boat) {
       const b = H.all.get(a.ride.boat), m = this.crew.get(rec.id);
@@ -373,6 +377,7 @@ export class FishingCrew {
     if (a.ride.until && sim.now() < a.ride.until) return;   // (still walking down the pier)
     const H = this.harbour, b = H.all.get(m.boat);
     if (!b) return;
+    if(this.dives.active.has(m.agent))return;
     // its owner's trip (the play core's fishing run): a new one, or none any more
     const own = this.play.runOf(m.owner), trip = own?.module === 'fishing' ? own : null;
     if (m.run && (!trip || m.run.along !== trip.id)) this.endTrip(m, trip ? 'new' : 'over');
@@ -890,8 +895,9 @@ export class FishingCrew {
    *  bobber, 1 a lure)]; fighting: + [what, find (1), kg (g), seed, secs (ds), landed (1), skill (%), cm, push (-1 easy … 1 hard)]; netting and holding
    *  it up: + [what, find, kg (g), cm, kept (1)]; else 0. */
   rows() {
-    const out = [], now = this.sim?.now?.() ?? 0;
+    const out = this.dives.rows(), now = this.sim?.now?.() ?? 0;
     for (const m of this.crew.values()) {
+      if(this.dives.active.has(m.agent))continue;
       const a = this.sim?.agents[m.i];
       if (!a?.ride || a.ride.boat !== m.boat || (a.ride.until && now < a.ride.until)) continue;
       out.push([m.boat, m.i, m.spot, Math.max(0, PHASES.indexOf(m.phase)), m.seq, this.detail(m)]);
@@ -920,12 +926,14 @@ export class FishingCrew {
   /** The registry's source for fishing (server/interactions/registry.js): getting on its owner's boat, fishing on the
    *  trip, putting the rod away, selling the catch at a dock store. */
   source() {
-    return { id: 'fishing', kinds: ['board', 'fish', 'stop', 'sell', 'buy'], notes: true, near: ctx => this.near(ctx), run: (ctx, aff, params) => this.run(ctx, aff, params) };   // (notes: its diary lines are its own)
+    return { id: 'fishing', kinds: ['board', 'fish', 'stop', 'sell', 'buy', ...Object.keys(DIVE_ACTIONS)], notes: true, near: ctx => this.near(ctx), run: (ctx, aff, params) => this.run(ctx, aff, params) };   // (notes: its diary lines are its own)
   }
   /** What it can do here now (ctx: the registry's — rec, i, a, leader). */
   near(ctx) {
     const out = [], rec = ctx?.rec, a = ctx?.a, H = this.harbour;
     if (!rec || !a || !H) return out;
+    for(const kind of this.dives.offer(ctx))out.push({key:kind,kind,label:DIVE_ACTIONS[kind],cost:null,effects:{},d:0,withLeader:true});
+    if(this.dives.active.has(rec.id))return out;
     const m = this.crew.get(rec.id), fun = USES.fish?.rate?.fun ?? 0;
     if (m && a.ride?.boat === m.boat && !a.ride.leaving) {
       const b = H.all.get(m.boat), owner = this.nameOf(m.owner), spot = b ? BOATS[b.type].deck.spots[m.spot]?.name : 'side', trip = this.play.runOf(m.owner);
@@ -952,6 +960,7 @@ export class FishingCrew {
     }
     // bait and lures at a dock store, with its own money (what it holds of each said: an honest choice)
     if (st && this.angler?.buyForAgent) {
+      if(!this.dives.has(rec.id))out.push({key:'buy_dive',kind:'buy_dive',label:DIVE_ACTIONS.buy_dive,where:{x:st.b.x,z:st.b.z,ctx:CTX_OUT,place:'Dock store'},cost:TIDEGLASS.price*100,effects:{},d:Math.round(st.d),withLeader:false});
       for (const b of this.baitFor(rec.id, st.b)) out.push({ key: `buy:${b.id}`, kind: 'buy', label: `Buy ${b.pack} ${b.name} at ${clean(st.b.name || 'the Dock Store', 40)} for ${b.price} VC (${b.have ? `I have ${b.have}` : 'I have none of my own'})`, where: { x: st.b.x, z: st.b.z, ctx: CTX_OUT, place: st.b.name || 'Dock Store' }, cost: Math.round(b.price * 100), effects: {}, withLeader: false, d: Math.round(st.d) });
     }
     return out;
@@ -999,6 +1008,9 @@ export class FishingCrew {
     const no = (text, brain) => ({ ok: false, kind, text, brain });
     if (!rec || !a?.plan || !H) return no(`${name} has no body here`, 'your body is not in the city right now');
     const m = this.crew.get(rec.id);
+    if(Object.hasOwn(DIVE_ACTIONS,kind))return this.dives.run(ctx,kind);
+    if(this.dives.active.has(rec.id)&&['board','fish','stop'].includes(kind))
+      return this.dives.run(ctx,kind==='board'?'reboard':kind==='stop'?'swimonly':'dive');
     if (kind === 'fish' || kind === 'stop') {
       if (!m || a.ride?.boat !== m.boat) return no(`${name} is not on a boat`, 'you are not on a boat now: get on your owner\'s boat with them first');
       if (kind === 'stop') {
@@ -1047,6 +1059,11 @@ export class FishingCrew {
       if (st) { const r = this.run({ ...ctx, via }, { kind: 'buy' }); return { ok: r.ok, action, text: r.text, brain: r.brain }; }
       this.wantBait.set(rec.id, this.now());
       return { ok: true, action, text: `${name} will buy bait at the next dock store you go to`, brain: 'you said yes to buying bait: you are not at a dock store now — you buy some (with your own money) as soon as you are at one; you hold no bait you bought yet, so don\'t say you do' };
+    }
+    if(Object.hasOwn(DIVE_ACTIONS,action)){
+      if (P.account.id !== this.angler?.econ?.agentOwner(rec.id) && action === 'buy_dive')
+        return {ok:false,action,text:'Only the owner can request dive equipment purchases'};
+      const r=this.dives.run(ctx,action);return {...r,action};
     }
     const kind = action === 'unfish' ? 'stop' : action === 'board' ? 'board' : 'fish';
     const m = this.crew.get(rec.id);

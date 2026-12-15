@@ -147,6 +147,25 @@ export function helmWheel(f, type) {
   f.col(NAVY).rod([0, 0, -0.024], [0, 0, -0.031], 0.035, 18);
   f.col(GOLD).boxC(0, R, -0.014, 0.007, 0.014, 0.003);
 }
+// Shared by the outward-facing shell and the pilot's transparent face.
+export function windshield(type) {
+  const big = type === 'coastal',
+    { x, y, h } = consoles[type],
+    left = big ? 0.544 : 0.236,
+    front = big ? 0.292 : -0.953,
+    hi = y + h * 0.5 + 0.055;
+  const glass = big ? 0.354 : 0.188,
+    panes = [];
+  for (let j = -5; j <= 5; j++) {
+    const a = j * 0.2,
+      b = front - 0.091 - 0.264 * Math.pow(Math.abs(a), 3);
+    panes.push([
+      [x + (left - 0.058) * a, hi - 0.018, b],
+      [x + (left - 0.088) * a, hi + glass, b - (big ? 0.179 : 0.104)],
+    ]);
+  }
+  return panes;
+}
 export function consoleUnit(f, type) {
   const big = type === 'coastal',
     D = consoles[type],
@@ -172,18 +191,7 @@ export function consoleUnit(f, type) {
     ],
     c
   );
-  // Wraparound windshield raked back above the electronics.
-  // Single outside surface so the pilot can see through the glass from aft.
-  const glass = big ? 0.354 : 0.188,
-    panes = [];
-  for (let j = -5; j <= 5; j++) {
-    const a = j * 0.2,
-      b = front - 0.091 - 0.264 * Math.pow(Math.abs(a), 3);
-    panes.push([
-      [x + (left - 0.058) * a, hi - 0.018, b],
-      [x + (left - 0.088) * a, hi + glass, b - (big ? 0.179 : 0.104)],
-    ]);
-  }
+  const panes = windshield(type);
   for (let j = 1; j < panes.length; j++) {
     const a = panes[j - 1],
       b = panes[j],

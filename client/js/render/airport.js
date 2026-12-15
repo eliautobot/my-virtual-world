@@ -1,10 +1,11 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
-// The world modules in the browser (shared/world-modules.js, shared/airport-layout.js): each airport is ONE static mesh
+// The world modules in the browser (shared/world-modules.js, shared/airport-layout.js): each airport has a street surface and a static mesh
 // (runway, taxiways, apron, markings, helipads, car park, runway lights that glow at night, the terminal, the control
 // tower and the hangar), and the parked aircraft are three instanced meshes for the whole world (one per type: render/
 // aircraft-models.js) — a handful of draw calls however many airports there are (docs/features/play-modules.md
 // §Performance). Rebuilt only when the world modules or the ground change. app.airports.hide(id) takes an aircraft off
 // its stand while someone flies it (the flight, step 3).
+import { modulePaving } from './island-roads.js';
 import * as THREE from 'three';
 import { Plantings } from './urban-plants.js';
 import { S, bus } from '../core/state.js';
@@ -19,7 +20,7 @@ import { arrivalSpec } from '/shared/module-arrival.js';
 import { setLampHeads } from './lamp-light.js';
 
 const FAR = 9000;   // m: airports farther than this are not drawn
-const SURF = { runway: '#3b3f45', taxiway: '#4a4e55', apron: '#8e9196', parking: '#55595f', road: '#45494f', grass: null };
+const SURF = { runway: '#3b3f45', taxiway: '#4a4e55', apron: '#8e9196', grass: null };
 let app = null, group = null, mat = null, gmat = null, meshes = new Map(), planes = {}, dirty = true, hidden = new Set(), stands = [];
 const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _qp = new THREE.Quaternion(), _p = new THREE.Vector3(), _s = new THREE.Vector3(1, 1, 1), _y = new THREE.Vector3(0, 1, 0), _x = new THREE.Vector3(1, 0, 0);
 
@@ -158,6 +159,20 @@ function arcStrip(f, cs, cf, r, a0, a1, w, y0, y1) {
   const n = Math.max(4, Math.ceil(Math.abs(a1 - a0) * r / 1.5)), A = arcPts(cs, cf, r - w / 2, a0, a1, n), B = arcPts(cs, cf, r + w / 2, a0, a1, n);
   for (let k = 0; k < n; k++) f.quad([[A[k][0], y1, A[k][1]], [B[k][0], y1, B[k][1]], [B[k + 1][0], y1, B[k + 1][1]], [A[k + 1][0], y1, A[k + 1][1]]], [0, 1, 0]);
 }
+// Only the public side uses street surfacing. Leave runways and flight markings alone.
+function landsidePaving() {
+  const L = LANDSIDE, [a, b] = L.entry;
+  return [
+    [L.front, L.f0, L.kerb, L.f1, 'paving'],
+    [L.lane, L.f0, L.median, L.f1, 'asphalt'],
+    [L.median, L.f0, L.park, a, 'paving'],
+    [L.median, b, L.park, L.f1, 'paving'],
+    [L.median, a, L.park, b, 'asphalt'],
+    [L.park, L.f0, L.parkEnd, L.f1, 'asphalt'],
+    [L.parkEnd, a, L.edge, b, 'asphalt'],
+  ];
+}
+
 /** The car park's lamp posts (each with two heads, either side of it): [s, f]. */
 function carParkLamps() { const L = LANDSIDE, [e0, e1] = L.entry, out = []; for (let z = L.f0 + 9; z < L.f1 - 4; z += 22) if (!(z > e0 - 4 && z < e1 + 4)) out.push([L.rows[1][1] + 0.65, z]); return out; }
 /** The landside (2026-10-14, the product owner: the old canopy, its columns and kerb gone; "a new outside roof with columns and a new
@@ -167,16 +182,11 @@ function carParkLamps() { const L = LANDSIDE, [e0, e1] = L.entry, out = []; for 
  *  its lamps — and the entrance road from the airport's edge (where the access road meets it) to the drop-off lane. */
 function landside(f, G, P0, P1, M1, plants) {
   const L = LANDSIDE, fa = L.f0, fb = L.f1, [e0, e1] = L.entry;
-  const pave = (s0, f0, s1, f1, c) => { f.col(c); f.box(s0, P0, f0, s1, P1, f1, 'b'); };
   const mark = (s0, f0, s1, f1, c = '#f4f4f0') => { f.col(c); f.box(s0, P1, f0, s1, M1, f1, 'b'); };
-  // the forecourt: big stone tiles (their joints), the tactile strip, the kerb (a little proud of the paving)
-  pave(L.front, fa, L.kerb, fb, '#d8d3c6');
-  for (let s = L.front + 1.6; s < L.kerb - 0.8; s += 1.6) mark(s - 0.03, fa, s + 0.03, fb, '#bdb6a7');
-  for (let z = fa + 3.2; z < fb - 0.5; z += 3.2) mark(L.front, z - 0.03, L.kerb - 0.75, z + 0.03, '#bdb6a7');
+  // Tactile strip and raised kerb along the concrete forecourt.
   mark(L.kerb - 0.75, fa, L.kerb - 0.2, fb, '#d6c06a');
   f.col('#a19f99'); f.box(L.kerb, P0, fa, L.lane, P1 + 0.06, fb, 'b');
   // the drop-off lane: its far edge line, zebra crossings
-  pave(L.lane, fa, L.median, fb, '#474b51');
   mark(L.median - 0.5, fa, L.median - 0.35, fb);
   for (const c of L.crossings) for (let s = L.lane + 0.45; s < L.median - 0.5; s += 1.0) mark(s, c - 1.7, s + 0.5, c + 1.7);
   // the median: planters with low shrubs and a few small trees; open where people cross and where the entrance road runs
@@ -184,14 +194,12 @@ function landside(f, G, P0, P1, M1, plants) {
   let z0 = fa;
   for (const [g0, g1] of [...gaps, [fb, fb]]) {
     if (g0 - z0 > 1) {
-      pave(L.median, z0, L.park, g0, '#9c9a93');
       f.col('#a9a69e'); f.box(L.median + 0.1, P1, z0 + 0.1, L.park - 0.1, P1 + 0.28, g0 - 0.1, 'b');
       f.col('#4f6f36'); f.box(L.median + 0.25, P1 + 0.28, z0 + 0.25, L.park - 0.25, P1 + 0.3, g0 - 0.25, 'b');
       for (let z = z0 + 1.4; z < g0 - 1; z += 2.8) {
         plants.add('bush', (L.median + L.park) / 2, P1 + 0.3, z, z, ((z * 7) | 0) % 3 ? '#3f6a2e' : '#4b7a35', [.7, .57, .7]);
       }
-    } else if (g0 > z0) pave(L.median, z0, L.park, g0, '#9c9a93');
-    pave(L.median, g0, L.park, g1, g0 === e0 ? '#474b51' : '#d8d3c6');   // (a crossing's paving, or the entrance road)
+    }
     z0 = g1;
   }
   for (const z of [-88, -75, -50, -9, 4, 26, 38]) {
@@ -199,7 +207,6 @@ function landside(f, G, P0, P1, M1, plants) {
   }
   // the car park: asphalt either side of the entrance road; the bays (lines, and each row's back line); its lamps; then a
   // verge to the airport's edge: a low hedge along the car park and trees
-  pave(L.park, fa, L.parkEnd, e0, '#55595f'); pave(L.park, e1, L.parkEnd, fb, '#55595f');
   for (const [a, b] of [[fa, e0 - 1.5], [e1 + 1.5, fb]]) plants.hedge(L.parkEnd + 0.6, a, L.parkEnd + 1.7, b, G, .85, '#3f6630');
   let k = 0;
   for (let z = fa + 6; z < fb - 2; z += 13) if (z < e0 - 9 || z > e1 + 4) {
@@ -221,7 +228,6 @@ function landside(f, G, P0, P1, M1, plants) {
     f.col('#fff3d6', 0, 2); for (const d of [-1.45, 1.45]) f.box(s + d - 0.35, G + 7.62, z - 0.2, s + d + 0.35, G + 7.8, z + 0.2);
   }
   // the entrance road: from the edge, through the car park and the median, into the drop-off lane
-  pave(L.park, e0, L.edge, e1, '#474b51');
   for (let s = L.park + 1.5; s < L.edge - 1.5; s += 6) mark(s, (e0 + e1) / 2 - 0.07, s + 3, (e0 + e1) / 2 + 0.07);
   for (const z of [e0, e1]) mark(L.parkEnd, z + (z === e0 ? 0.3 : -0.45), L.edge, z + (z === e0 ? 0.45 : -0.3));   // its edge lines out to the road
   // the airport's sign beside the entrance (facing those arriving), lit at night
@@ -321,6 +327,7 @@ function build() {
     if (meshes.has(key)) continue;
     const plants = new Plantings(null, m);
     const mesh = new THREE.Mesh(airportGeometry(m, plants), gmat); mesh.receiveShadow = true; mesh.castShadow = true; mesh.name = `airport-${m.id}`;
+    mesh.add(modulePaving(landsidePaving(), m));
     for (const sg of nameSigns(m)) mesh.add(sg);
     mesh.userData.at = { x: m.x, z: m.z };
     plants.attach(mesh);

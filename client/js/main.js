@@ -12,6 +12,10 @@ import { pref } from './core/prefs.js';
 import { readEnvelope, homeEnvelope, applyFrame } from './core/home-frame.js';
 import { Stage, GU } from './render/scene.js';
 import { CityCamera } from './render/camera.js';
+import { heights as waveHeights } from './render/sea-probe.js';
+import { SwimmerWater } from './render/swimmer-water.js';
+import { waterMarks } from './render/water-marks.js';
+import { spray } from './render/spray.js';
 import { UnderwaterFX } from './render/underwater-fx.js';
 import { City } from './render/city.js';
 import { configureSignalLamps } from './render/road-signals.js';
@@ -38,10 +42,10 @@ function progress(p, msg, phase) {
 const nextFrame = () => new Promise(r => requestAnimationFrame(() => r()));
 
 // The optional UI / feature modules, started after the core (a failure in one never blocks the world), in this order.
-const MODS = ['./core/sync.js', './core/agents.js', './core/prefs.js', './core/theme.js', './render/traffic.js', './render/weather.js', './audio/mixer.js', './audio/engine.js', './audio/ambience.js', './audio/footsteps.js', './audio/vehicle-sound.js', './audio/radio.js', './audio/voices.js', './core/music.js', './audio/nightlife-music.js', './audio/score.js', './render/venue-motion.js', './render/kitchen-fx.js', './render/labels.js', './ui/docks.js', './ui/ui.js', './render/promo-aircraft.js', './render/ferries.js', './render/airport.js', './render/radio-station.js', './render/art-center.js', './render/docks.js', './render/sea-probe.js', './render/resident-cars.js', './render/car-occupants.js', './render/boats.js', './render/fountains.js', './ui/perfhud.js', './ui/chat.js', './ui/talk-bar.js', './ui/notify.js', './ui/account.js', './ui/editors.js', './ui/place-tool.js', './ui/world-menu.js', './ui/walls-tool.js', './ui/modules-tool.js', './ui/station-panel.js', './render/studio-signs.js', './ui/home.js', './ui/activity.js', './ui/customizer.js', './ui/profile.js', './ui/property.js', './ui/economy.js', './ui/inventory.js', './ui/free-will.js', './ui/mind.js', './ui/agent-studio.js', './ui/sel-feeds.js', './ui/work.js', './ui/roads.js', './ui/lot-tools.js', './ui/ferry-tools.js', './ui/world-modules.js', './ui/terrain-tools.js', './ui/coast-tools.js', './ui/decor-tools.js', './ui/marketing.js', './render/signs.js', './render/art-frames.js', './render/art-lobby.js', './render/debate-hall.js', './render/debate-room.js', './player/vehicles.js', './player/flight.js', './player/boating.js', './render/boat-crew.js', './play/airport-game.js', './play/fishing-game.js', './audio/aircraft-sound.js', './player/player.js', './player/remote.js', './ui/worldmap.js', './ui/social.js', './ui/licence.js', './ui/updates.js', './ui/agent-providers.js', './ui/guide.js', './render/pc-screens.js', './play/machine-play.js', './play/order-up.js', './play/arcade.js', './ui/post-menu.js', './ui/home-base.js', './ui/floor-settings.js', './ui/companions.js', './ui/companion-trade.js', './ui/companion-voice.js', './ui/see-for-agent.js', './ui/music-panel.js', './ui/radio-stations.js'];
+const MODS = ['./core/sync.js', './core/agents.js', './core/prefs.js', './core/theme.js', './render/traffic.js', './render/weather.js', './audio/mixer.js', './audio/engine.js', './audio/ambience.js', './audio/footsteps.js', './audio/vehicle-sound.js', './audio/radio.js', './audio/voices.js', './core/music.js', './audio/nightlife-music.js', './audio/score.js', './render/venue-motion.js', './render/kitchen-fx.js', './render/labels.js', './ui/docks.js', './ui/ui.js', './render/promo-aircraft.js', './render/ferries.js', './render/airport.js', './render/radio-station.js', './render/motor-lots.js', './ui/garage.js', './render/art-center.js', './render/docks.js', './render/sea-probe.js', './render/resident-cars.js', './render/car-occupants.js', './render/boats.js', './render/fountains.js', './ui/perfhud.js', './ui/chat.js', './ui/talk-bar.js', './ui/notify.js', './ui/account.js', './ui/editors.js', './ui/place-tool.js', './ui/world-menu.js', './ui/walls-tool.js', './ui/modules-tool.js', './ui/station-panel.js', './render/studio-signs.js', './ui/home.js', './ui/activity.js', './ui/customizer.js', './ui/profile.js', './ui/property.js', './ui/economy.js', './ui/inventory.js', './ui/free-will.js', './ui/mind.js', './ui/agent-studio.js', './ui/sel-feeds.js', './ui/work.js', './ui/roads.js', './ui/lot-tools.js', './ui/ferry-tools.js', './ui/world-modules.js', './ui/terrain-tools.js', './ui/coast-tools.js', './ui/decor-tools.js', './ui/marketing.js', './render/signs.js', './render/art-frames.js', './render/art-lobby.js', './render/debate-hall.js', './render/debate-room.js', './player/vehicles.js', './player/flight.js', './player/boating.js', './render/boat-crew.js', './render/motion-blur.js', './play/airport-game.js', './play/fishing-game.js', './audio/aircraft-sound.js', './player/player.js', './player/remote.js', './ui/worldmap.js', './ui/social.js', './ui/licence.js', './ui/updates.js', './ui/agent-providers.js', './ui/guide.js', './render/pc-screens.js', './play/machine-play.js', './play/order-up.js', './play/arcade.js', './ui/post-menu.js', './ui/home-base.js', './ui/floor-settings.js', './ui/companions.js', './ui/companion-trade.js', './ui/companion-voice.js', './ui/see-for-agent.js', './ui/music-panel.js', './ui/radio-stations.js'];
 // Wildlife uses its own small shader group. Let its catalogue arrive during
 // lighting without making the first controllable frame wait for all species.
-const LATER = ['./render/wildlife.js'];
+const LATER = ['./render/wildlife.js', './render/ocean-life.js'];
 // Each module's download (begun by importMods, all at once: the browser fetches them side by side) and, once the world
 // stands, its start-up (initMod, one after another in the order given). app.bootTimes keeps how long each took, ms:
 // { mod: [arrived, init] } — arrived: from the page's start; init: its own start-up (kept for measuring the start-up).
@@ -183,6 +187,10 @@ async function boot() {
   const agents = app.agents = new Agents(net, stage);
   agents.refreshWorld(S.world);
   // walkers' feet on the drawn roads beyond the city (render/agents.js feet); the city's streets keep the city's levels
+  agents.swimmers = new SwimmerWater(app, () => {
+    const marks = waterMarks(stage);
+    return { marks, spray: spray(stage, marks) };
+  }, (key,x,z,level) => waveHeights(key,[{x,z}],level)[0]);
   agents.surfaceAt = (x, z) => { const T = app.terrain, H = T?.hole; if (H && x > H.x0 && x < H.x1 && z > H.z0 && z < H.z1) return null; return T?.ground?.island.roads?.top(x, z) ?? null; };
   S.people.forEach((p, i) => agents.setAppearance(i, p.a));
   stage.scene.add(agents.group);
@@ -226,10 +234,13 @@ async function boot() {
     cam.inspectFloor = S.mode === 'explore' && S.focus.b >= 0 && !cam.follow;
     cam.update(dt);
     if (app.terrain) app.terrain.keepCameraAbove(stage.camera, cam);
-    // the camera under water (diving, in first person — any other camera stays over the water): the water's look
-    // (scene.js Stage.under, render/underwater-fx.js)
-    { const cp = stage.camera.position, wq = cam.fpK > 0 && app.terrain?.ground ? app.terrain.ground.water(cp.x, cp.z) : null;
-      stage.under = wq && cp.y < wq.level - 0.04 ? { kind: wq.kind, depth: wq.level - cp.y } : null; uwfx.update(cp, !!stage.under); }
+    // Both dive views enter the medium. A bridge deck isn't a water plane.
+    { const cp = stage.camera.position, g = app.terrain?.ground;
+      const immersed = cam.fpK > 0 || cam.swimView;
+      const wq = immersed && g ? (g.under?.(cp.x,cp.z,cp.y)?.water ?? g.water(cp.x,cp.z)) : null;
+      const level = wq?.kind === 'sea' ? app.terrain.sea.coast?.surfaceAt(cp.x,cp.z,wq.level) ?? wq.level : wq?.level;
+      stage.under = wq && cp.y < level - .04 ? { kind:wq.kind, depth:level - cp.y } : null;
+      uwfx.update(cp, !!stage.under); }
     GU.uCamP.value.copy(stage.camera.position);
     const inB = app.blds ? app.blds.cameraIn(stage.camera.position, stage.camera.near) : -1;
     GU.uInB.value = inB === S.focus.b ? -1 : inB;   // a building looked inside keeps its own cut
@@ -243,8 +254,10 @@ async function boot() {
     city.update(sim, net.realNow());
     if (app.terrain) app.terrain.update(stage.camera);
     blds.update(stage.state.night);
+    agents.swimmers.begin(dt, now / 1000);
     agents.update(dt, now / 1000);
     bus.emit('frame', dt, now);
+    agents.swimmers.finish();
     stage.render();
     bus.emit('postframe', dt, now);
     cpuAcc += performance.now() - t0;
@@ -278,6 +291,9 @@ async function boot() {
   // and what the first floor looked into is drawn with, people's shadows and what they hold, food on tables (stand-ins:
   // render/warm.js), so opening the first buildings compiles nothing (it held ~1.2 s on the phone, 2026-11-06)
   const stand = { draw: [], shadow: [] }; inter.standIns(stand); agents.chars.standIns(stand); agents.food.standIns(stand);
+  // Modules normally assembled on the first frame must be in the scene
+  // before compileForDrawing, even if the starting camera faces away.
+  bus.emit('render:prepare', stand);
   // A transparent material seen from both sides is drawn by three.js in two passes, back then front, and each pass marks it
   // changed: its program is looked up again twice an object, every frame (on a phone, a tenth of the frame's JavaScript).
   // The see-through things here are flat (water, banners, glows, beams): one pass draws them alike. A sweep every two
@@ -301,6 +317,13 @@ async function boot() {
   });
   // (compiled the way this quality draws them, render/scene.js; the phone needs ~5 s for them all, so up to 10 s here)
   await Promise.race([Promise.all([stage.compileForDrawing(), compileStandIns(stage, stand), stage.postCompile]), new Promise(r => setTimeout(r, 10000))]).catch(() => {});
+  // Three links in compileAsync but defers reflection and driver log
+  // checks until first use (e.g. the first occupied table on a drive).
+  // Resolve ready programs under cover, without waiting on late compiles.
+  for (const p of stage.renderer.info?.programs || []) {
+    try { if (p.isReady?.()) p.getUniforms?.(); }
+    catch (err) { console.warn('Shader warmup deferred to drawing', err); }
+  }
   if (warm) { stage.scene.remove(warm); warm.userData.dispose(); }
   if (chWarm) stage.scene.remove(chWarm);
   stage.warmPasses();

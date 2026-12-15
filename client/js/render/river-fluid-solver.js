@@ -9,12 +9,20 @@ export class RiverFluidSolver {
  constructor({n=48,cell=1,open=true,friction=1}={}){
   this.n=n;this.cell=cell;this.open=open;this.friction=friction;this.steps=0;this.remaining=0;
   this.core=new ShallowWaterCore({n,cell,maxSubsteps:1});this.core.solid.fill(1);
-  for(const k of ['depth','level','drag','reservoir','porosity','domain','inU','inV','outletX','outletZ','foam','sediment','curl','mapAX','mapAZ','mapBX','mapBZ','nextFoam','nextSediment','nextAX','nextAZ','nextBX','nextBZ','oldH'])this[k]=new Float64Array(n*n);
+  for(const k of ['depth','level','drag','reservoir','porosity','domain','inU','inV','outletX','outletZ','contact','foam','sediment','curl','mapAX','mapAZ','mapBX','mapBZ','nextFoam','nextSediment','nextAX','nextAZ','nextBX','nextBZ','oldH'])this[k]=new Float64Array(n*n);
+  // Synthetic solid proxies have no measured crown and are emergent.
+  this.contactTop=new Float64Array(n*n).fill(Infinity);
   this.h=this.core.h;this.u=this.core.u;this.v=this.core.v;
-  if(open)for(const side of ['west','east','south','north'])this.core.setBoundary(side,i=>this.domain[i]?{type:'reservoir',eta:this.level[i],u:this.inU[i],v:this.inV[i]}:'wall');
+  if(open)for(const side of ['west','east','south','north'])this.core.setBoundary(side,i=>this.seaPorts?.[i]?.[side]??(this.domain[i]?{type:'reservoir',eta:this.level[i],u:this.inU[i],v:this.inV[i]}:'wall'));
   // Missing ribbon beyond an actual drop is an EXTERIOR face, not pinned water.
   // Rock/terrain cells inside the domain remain impermeable or wettable beds.
-  this.core.internalBoundary=(i,blocked,axis,side)=>this.open&&this.reservoir[i]&&!this.domain[blocked]&&(axis===0?this.outletX[i]:this.outletZ[i])*(side==='east'||side==='north'?1:-1)>0?{type:'reservoir',h:0,u:0,v:0}:'wall';
+  this.core.internalBoundary=(i,blocked,axis,side)=>{
+   if(!this.open||this.domain[blocked])return 'wall';
+   const sea=this.seaPorts?.[i]?.[side];
+   if(sea)return sea;
+   const outward=(axis===0?this.outletX[i]:this.outletZ[i])*(side==='east'||side==='north'?1:-1);
+   return this.reservoir[i]&&outward>0?{type:'reservoir',h:0,u:0,v:0}:'wall';
+  };
  }
  get time(){return this.core.time;}set time(t){this.core.time=t;}
  set(i,{depth=0,level=0,bed=level-Math.max(0,depth),u=0,v=0,drag=.04,sediment=.04,reservoir=false,open=1,solid=depth<=0,domain=true,outletX=u,outletZ=v}={}){
@@ -74,8 +82,25 @@ export class RiverFluidSolver {
    const W=x?core.solid[west]||core.barrierX[y*(n+1)+x]:!this.open,E=x<n-1?core.solid[east]||core.barrierX[y*(n+1)+x+1]:!this.open,S=y?core.solid[south]||core.barrierY[y*n+x]:!this.open,N=y<n-1?core.solid[north]||core.barrierY[(y+1)*n+x]:!this.open;
    const div=((E?-vx:u[east])-(W?-vx:u[west])+(N?-vz:v[north])-(S?-vz:v[south]))/(2*dx),curl=((E?vz:v[east])-(W?vz:v[west])-(N?vx:u[north])+(S?vx:u[south]))/(2*dx);this.curl[i]=curl;
    const fr=speed/Math.sqrt(9.81*h[i]),convergence=Math.max(0,-div),production=Math.max(0,fr-.7)*convergence*.23+Math.max(0,fr-1.2)*Math.abs(curl)*.035;
+   // Surface air entrainment where a fast current strikes exposed stone.
+   // A submerged pebble, an arbitrary wall or a quiet lake is not a source.
+   // Use the incoming face velocity and the fraction of obstructed flow;
+   // this tracer travels with the same mass flux as the water.
+   let impact=0;
+   const contact=this.contact,alongX=vx>0?east:west,alongZ=vz>0?north:south;
+   if(speed>.65&&contact[i]+contact[alongX]+contact[alongZ]>0){
+    // A partial footprint intercepts a fraction of the discharge, not
+    // that fraction of the speed squared. Only include near-surface
+    // contacts reachable by the incident head, not deep bed roughness.
+    const eta=core.surface(i),head=Math.min(.28,.04+speed*speed/19.62);
+    const exposed=j=>contact[j]*clamp(1+(this.contactTop[j]-eta)/head,0,1);
+    const incoming=Math.abs(vx)*exposed(alongX)+Math.abs(vz)*exposed(alongZ);
+    const turnover=Math.min(speed,Math.max(incoming,speed*exposed(i)))/dx;
+    const breaking=1-Math.exp(-.72*(speed*speed-.65*.65));
+    impact=2.1*turnover*breaking*breaking*Math.min(1,h[i]/.1)*(1-foam[i]);
+   }
    const F=Math.max(0,(this.oldH[i]*foam[i]-dt*transfer(foam,x,y,i))/h[i]);
-   this.nextFoam[i]=clamp(F*Math.exp(-dt/3.5)+dt*Math.min(2,production),0,1);
+   this.nextFoam[i]=clamp(F*Math.exp(-dt/3.5)+dt*Math.min(3,production+impact),0,1);
    const concentrationS=Math.max(0,(this.oldH[i]*sediment[i]-dt*transfer(sediment,x,y,i))/h[i]),stress=9.81*core.manning[i]**2*speed*speed/Math.cbrt(Math.max(.001,h[i]));
    this.nextSediment[i]=clamp(concentrationS*Math.exp(-dt*.006/Math.max(.05,h[i]))+dt*(Math.max(0,stress-.04)*.02/(h[i]+.1)+Math.max(0,rain)*.002),0,1);
   }

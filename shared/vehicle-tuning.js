@@ -2,6 +2,7 @@
 // Per-model road setup on top of the unmodified, pinned classic solver.
 // Both physics hosts call this same factory, including authority hand-offs.
 import { VEHICLE_HANDLING, VEHICLE_PHYSICS_STEP } from './driving-classic/vehicle-dynamics.mjs';
+import { applyBuild, spool } from './garage-tuning.js';
 import { sedanModel } from './vehicle-specs.js';
 import { wheelResistance } from './vehicle-surface.js';
 import { powerAfter } from './vehicle-power.js';
@@ -18,6 +19,13 @@ const setup = Object.freeze({
   apex: tune('sedan', 6.25, 52, 2.84, 0.29, 55, 1.85, 0.29),
   veloce: tune('sedan', 6.5, 56, 2.58, 0.21, 51, 1.6, 0.23),
   z32: tune('sedan', 5.91, 42, 2.32, 0.172, 47, 1.28, 0.198),
+  nsx: tune('sedan', 6.08, 47, 2.61, 0.215, 50, 1.51, 0.24),
+  gtr: tune('sedan', 6.91, 55, 2.47, 0.187, 56, 1.92, 0.33),
+  f40: tune('sedan', 6.62, 57, 2.77, 0.235, 54, 1.62, 0.22),
+  gt3: tune('sedan', 6.54, 54, 2.96, 0.316, 57, 2.08, 0.35),
+  f8: tune('sedan', 7.02, 59, 2.71, 0.254, 55, 1.99, 0.30),
+  p930: tune('sedan', 5.94, 44, 2.54, 0.154, 45, 1.18, 0.158),
+  rx7: tune('sedan', 5.95, 45, 2.72, 0.228, 48, 1.38, 0.21),
   compact: tune('car', 5.04, 32, 2.2, 0.105, 37),
   suv: tune('suv', 4.8, 30, 1.54, -0.06, 39),
   // The existing power reserve drives the front tires on the 4x4s. A
@@ -39,8 +47,8 @@ const setup = Object.freeze({
   taxi: tune('taxi', 5.0, 32, 1.72, -0.025, 37),
   bus: tune('bus', 2.7, 24, 1.06, -0.14, 35),
 });
-export function roadHandling(rig, id) {
-  return setup[rig.type === 'sedan' ? sedanModel(id) : rig.kind] || setup.compact;
+export function roadHandling(rig, id, build) {
+  return applyBuild(setup[rig.type === 'sedan' ? sedanModel(id) : rig.kind] || setup.compact, build);
 }
 // During a rolling update an older host still validates the coupes
 // against its 46.5 m/s sedan envelope. Keep the improved rack, traction
@@ -49,10 +57,11 @@ const transition = Object.freeze({
   apex: Object.freeze({ ...setup.apex, maxSpeed: 42 }),
   veloce: Object.freeze({ ...setup.veloce, maxSpeed: 44 }),
 });
-export function addRoadVehicle(dynamics, id, rig, position, rotationY, velocity, legacyHost = false) {
-  const handling = roadHandling(rig, id);
+export function addRoadVehicle(dynamics, id, rig, position, rotationY, velocity, legacyHost = false, build) {
+  const handling = roadHandling(rig, id, build);
   const v = dynamics.add(String(id), {
     type: rig.type,
+    mass: handling.mass,
     position,
     rotationY,
     velocity,
@@ -63,6 +72,10 @@ export function addRoadVehicle(dynamics, id, rig, position, rotationY, velocity,
     hullVertices: new Float32Array(rig.hull),
   });
   v.handling = legacyHost && rig.type === 'sedan' ? transition[sedanModel(id)] || handling : handling;
+  if (handling.induction===1||handling.induction===2) {
+    const big=handling.induction===2;
+    v.boost={peak:handling.acceleration,load:0,rate:big?1.86:3.8,lag:big ? .155 : .092};
+  }
   if (velocity) v.speed = velocity.x * Math.cos(rotationY) - velocity.z * Math.sin(rotationY);
   const c = v.controller,
     front = Math.max(...v.wheels.map((w) => w.x)),
@@ -115,7 +128,7 @@ function tireGrip(v, dt) {
   const reserve = v.handling.grip * Math.min(1, speed / 4, Math.max(0.12, (44 - speed) / 22));
   for (let i = 0; i < 4; i++) {
     const grip = v.contacts?.[i]?.grip ?? v.contacts?.[i]?.value.grip ?? 1;
-    if ((!v.handling.grip && grip === 1) || !c.wheelIsInContact(i)) continue;
+    if ((!v.handling.grip && !v.handling.braking && grip === 1) || !c.wheelIsInContact(i)) continue;
     const n = c.wheelContactNormal(i),
       p = c.wheelContactPoint(i);
     if (!n || !p || n.y < 0.7) continue;
@@ -134,6 +147,7 @@ function tireGrip(v, dt) {
 export function beforeRoadStep(dynamics, dt, surfaces) {
   for (const v of dynamics.vehicles.values()) {
     v.lastHeight = v.position.y;
+    spool(v, dt);
     rack(v, dt);
   }
   dynamics.beforeStep(dt);

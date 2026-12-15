@@ -10,7 +10,7 @@ import {RNG} from './rng.js';
 import {Island} from './terrain.js';
 import {buildLaneGraph,connectorPoints,curveSpeed,PathLane} from './lane-graph.js';
 import {DEFAULT_ROAD_PROFILES} from './roads.js';
-import {VEHICLE_KINDS as K, utilityModel, sedanModel, Z32_MODEL, VEHICLE_BODY_COLORS as BODY, VEHICLE_BUS_COLORS as BUS} from './vehicle-specs.js';
+import {VEHICLE_KINDS as K, utilityModel, coupeSize, VEHICLE_BODY_COLORS as BODY, VEHICLE_BUS_COLORS as BUS} from './vehicle-specs.js';
 const STOP=11.7,GAP=2.4,OFFSETS=[1.85,5],SUM=K.reduce((n,k)=>n+k.p,0);
 /** The city's lane centres and stop lines (m): the avenue's own lanes and the road kit's stop bars once the grid is widened
  *  to it (shared/city-roads.js), else today's 14 m street. */
@@ -111,7 +111,7 @@ export class VehicleTraffic {
   }
  }
  car(l,s){let x=this.random()*SUM,k=K.length-1;for(let i=0;i<K.length;i++){x-=K[i].p;if(x<0){k=i;break;}}const p=k===5?BUS:BODY;
-  const id=this.nextId++,c={id,k,s,len:k===2?utilityModel(id).L:k===0&&sedanModel(id)==='z32'?Z32_MODEL.L:K[k].L,v:K[k].v*.8,vmax:K[k].v*(.85+this.random()*.25),col:parseInt(p[(this.random()*p.length)|0].slice(1),16),mode:0,driver:0,lane:l};this.all.set(c.id,c);return c;
+  const id=this.nextId++,c={id,k,s,len:k===2?utilityModel(id).L:k===0?coupeSize(id).L:K[k].L,v:K[k].v*.8,vmax:K[k].v*(.85+this.random()*.25),col:parseInt(p[(this.random()*p.length)|0].slice(1),16),mode:0,driver:0,lane:l};this.all.set(c.id,c);return c;
  }
  /** Cars wanted on the roads beyond the city at this hour. */
  islandTarget(hour){return Math.round(Math.min(ISLAND_MAX,this.roadLen/ISLAND_SPACING)*trafficDensity(hour));}
