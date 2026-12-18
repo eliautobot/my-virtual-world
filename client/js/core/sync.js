@@ -45,7 +45,13 @@ export function applyPatches(patches, version) {
     else if (p.k === 'person' && p.person) { S.people[p.i] = p.person; overlayAt(p.i); app.agents.setAppearance(p.i, p.person.a); retiredBody(p.i, p.person); people = true; }
     else if (p.k === 'people-add') { for (const q of p.list || []) { S.people[q.i] = q; overlayAt(q.i); app.agents.setAppearance(q.i, q.a); } people = true; }
     else if (p.k === 'note' && p.text) app.toast?.(p.text);
-    else if (p.k === 'roads' && Array.isArray(p.roads)) roads = p.roads;
+    else if (p.k === 'roads' && Array.isArray(p.roads)) {
+      if (Array.isArray(p.cityControls)) W.cityControls = p.cityControls;
+      if (p.cityOnly) {
+        app.city?.rebuildRoads?.();
+        bus.emit('roads', W.roads || []);
+      } else roads = p.roads;
+    }
     else if (p.k === 'terrain' && p.terrain) terrain = p.terrain;
     else if (p.k === 'decor' && Array.isArray(p.decorations)) { W.decorations = p.decorations; decor = true; }
     else if (p.k === 'stations' && Array.isArray(p.stations)) { W.stations = p.stations; stations = true; }

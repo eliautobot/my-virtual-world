@@ -97,9 +97,10 @@ export function serviceView(app, dialog, pad, leave) {
     lift = 0.28,
     zoom = 1,
     spin = false,
+    wheel = false,
     record = null,
     span = 0;
-  const aim = new T.Vector3(),
+  const hub = new T.Matrix4(), aim = new T.Vector3(),
     pos = new T.Vector3();
   const setZoom = (k) => (zoom = clamp(zoom * k, 0.57, 1.3));
   const distance = () => {
@@ -118,6 +119,7 @@ export function serviceView(app, dialog, pad, leave) {
     if (!pt) return;
     if (pointers.size === 1) {
       yaw -= (e.clientX - pt.x) * 0.009;
+      if (wheel) yaw = clamp(yaw, .92, 2.16);
       lift = clamp(lift + (e.clientY - pt.y) * 0.004, 0.038, 0.68);
     }
     pt.x = e.clientX;
@@ -170,6 +172,21 @@ export function serviceView(app, dialog, pad, leave) {
       (rig.height * 0.66 + radius * lift * 0.78) / (height * Math.max(1.5, dist - 0.55 * radius))
     );
     a.fov = clamp(((Math.atan(tan) * 360) / Math.PI) * zoom, 28, 133);
+    // Inspect the actual foremost outside hub, including steering, pitch and
+    // suspension. Leave the camera alone until the first preview mesh exists.
+    const car = wheel && app.traffic?.privateCars?.drawn?.get(pad.id);
+    if (car?.wheels) {
+      const index = car.asset.wheels.findIndex(w => w.centre[2] > 0 && w.centre[0] > 0);
+      if (index >= 0) {
+        const radius = car.asset.wheel.radius;
+        car.wheels.getMatrixAt(index, hub);
+        aim.setFromMatrixPosition(hub).applyMatrix4(car.wheels.matrixWorld);
+        const d = Math.min(1.6, radius * 3.7);
+        pos.set(aim.x + d*Math.cos(theta), aim.y + d*lift, aim.z - d*Math.sin(theta));
+        const fit = radius * 1.39 / (d * Math.min(a.aspect * width, height));
+        a.fov = clamp(Math.atan(fit * zoom) * 360 / Math.PI, 25, 128);
+      }
+    }
     a.near = 0.04;
     a.position.copy(pos);
     a.lookAt(aim);
@@ -187,14 +204,15 @@ export function serviceView(app, dialog, pad, leave) {
       record = { id: pad.id, model: s.model, build: b, workshop: true, key: 'service:' + JSON.stringify(b) };
     },
     camera(k) {
+      wheel = k === 'wheel';
       if (k === 'spin') {
         spin = !spin;
         return;
       }
       spin = false;
       zoom = 1;
-      lift = 0.28;
-      yaw = { front: 0, side: Math.PI / 2, rear: Math.PI, reset: 0.75 }[k] ?? 0.75;
+      lift = wheel ? .10 : .28;
+      yaw = { wheel: 1.42, front: 0, side: Math.PI / 2, rear: Math.PI, reset: 0.75 }[k] ?? 0.75;
     },
     dispose() {
       off();

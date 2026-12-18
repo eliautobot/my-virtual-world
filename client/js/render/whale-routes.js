@@ -1,5 +1,6 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
 import { stream, clamp, habitat } from './ocean-habitat.js';
+import { marineCourse } from './marine-course.js';
 
 const { sin, cos, PI, atan2 }=Math;
 const tau=2*PI;
@@ -71,7 +72,15 @@ export function feeding(s,t){
   return {seed,center,sec,bank,surge};
 }
 
-export function podPose(s,n,t){
+export function podPose(s,n,t,atlas=s.atlas){
+  const p=orbit(s,n,t);
+  // Larger bodies need a longer glide into a climb; dolphins get closer
+  // knots so a narrow outcrop cannot fall between two fast passes.
+  const step=clamp(.27+.034*p.length,.36,1.35);
+  return marineCourse(s,n,p,t,atlas,p.length,step,time=>orbit(s,n,time));
+}
+
+function orbit(s,n,t){
   const {kind,sign}=s,info=PODS[kind],{period,speed,radius}=info;
   const orca=kind==='orca', large=info.length>12, dolphin=!large&&!orca;
   const rank=Math.ceil(n/2), flank=n%2?1:-1;
@@ -90,24 +99,41 @@ export function podPose(s,n,t){
   function depth(sec){
     if(dolphin){
       const kick=Math.max(0,cos(sec*tau/period));
-      return s.limit*(.86+.14*cos(sec*tau/period))-(s.limit-peak)*kick**7;
+      return s.limit*(.86+.14*cos(sec*tau/period))-(s.limit-peak)*kick**3.2;
     }
     const f=clamp((Math.abs(sec)/period-.055)*2.46,0,1);
     return peak+(s.limit-peak)*f*f*(3-2*f);
   }
-  let d=depth(age), pitch=atan2(depth(age+.05)-depth(age-.05),speed*.1);
-  let roll=-sign*(large?.052:.18)+.09*sin(a*3)+(kind==='spinner'?tau*clamp(.5+age/.91,0,1):0);
+  // Take a chord, not the instantaneous derivative at the blowhole.
+  // A long whale eases through the top of a dive; a dolphin still arcs.
+  const tangent=Math.hypot(sin(a),s.ratio*cos(a));
+  const pace=speed*R/radius*tangent;
+  const span=clamp(.17*length/pace,.24,2.1);
+  const climb=(depth(age+span)-depth(age-span))/(2*span);
+  let d=depth(age), pitch=atan2(climb,pace);
+  // Curvature of the ellipse. Bank towards the centre of the turn;
+  // leave room for the deeper, separately timed feeding roll.
+  const curve=sign*s.ratio/(R*tangent**3);
+  const bend=clamp(curve*length*.43,-.48,.48);
+  let roll=atan2(curve*pace*pace,large?5:4)+.034*sin(a*3+.44*n);
+  if(kind==='spinner')roll+=tau*ease(-.67,.67,age);
   let mode=Math.abs(age)<period*.065?'Idle':!large && d>s.limit*.87?'Forage':'Travel';
   let action=d<0?'Leaping':mode==='Idle'?'Breathing':mode==='Forage'?'Feeding':pitch<0?'Rising':'Diving';
-  let feedTime,rate;
+  // The outside flank swims farther; give the smaller animals quicker
+  // strokes. Modulate cadence through propulsion, coast and re-entry.
+  const drive=sin(.72*clock+.83*n);
+  let rate=.96+.42*(pace/speed-1)+.16*(1-length/info.length)+.12*drive
+    +.23*Math.abs(Math.sin(pitch));
+  if(dolphin)rate+=.18*ease(-1.8,-.84,age)*(1-ease(-.84,-.18,age))-.32*(1-ease(-.3,.6,d));
+  let feedTime;
   if(feed){
     const {sec,bank}=feed;
     roll+=bank*(ease(-3.5,-.5,sec)-ease(.36,4.5,sec));
     d-=1.7*(ease(-2.4,1.2,sec)-ease(1.25,6.8,sec));
     pitch-=.13*(ease(-3.1,-.67,sec)-ease(.25,2.65,sec));
-    rate=1+.68*ease(-5,-3,sec)*(1-ease(-2,0,sec))-.43*ease(0,2,sec)*(1-ease(5,8,sec));
+    rate*=1+.68*ease(-5,-3,sec)*(1-ease(-2,0,sec))-.43*ease(0,2,sec)*(1-ease(5,8,sec));
     if(sec>-4.8 && sec<6.4)action=sec<-1.6?'Lunging':sec<1.92?'Engulfing krill':'Filtering';
     if(sec>=-2.5 && sec<5.5){mode='Forage';feedTime=sec+2.5;}
   }
-  return {x,y:s.sea-d,z,yaw,pitch,roll,length,kind,age,mode,action,feedTime,rate,feed};
+  return {x,y:s.sea-d,z,yaw,pitch,roll,bend,length,kind,age,mode,action,feedTime,rate,feed};
 }

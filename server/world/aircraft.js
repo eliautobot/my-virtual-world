@@ -88,6 +88,7 @@ export class Fleet {
   board(ws, m) {
     const P = this.players, p = ws.pid != null ? P.byId.get(ws.pid) : null;
     const no = text => this.send(ws, { t: 'fstate', ok: false, text });
+    if (p?.vitals?.downMs) return no('Respawning');
     if (!p || !P.canPlay(ws)) return no('Enter Play mode to fly');
     if (p.vehicleId) return no('Leave the car first');
     if (p.aircraftId) return no('You are flying already');

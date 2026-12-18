@@ -17,6 +17,11 @@ import { toWorldAt, toFrame, rectAt } from './airport-layout.js';
  *  gang (gangway), float (floating dock), finger (floating finger between slips), courtesy (by the ramp). */
 const D = (s0, f0, s1, f1, kind, y0, y1 = y0, along = 's') => Object.freeze({ s0, f0, s1, f1, kind, y0, y1, along });
 
+// Metres from the actual lip. The mesh and the swimmer use the same tread
+// surface, pitch and centre line (not the placement marker in DOCKS).
+export const LADDER = Object.freeze({ first: .15, pitch: .29, out: .19, half: .29, bottom: 1.2 });
+export const rungTop = i => -LADDER.first - i * LADDER.pitch;
+
 export const DOCKS = Object.freeze({
   marina: Object.freeze({
     water: 'sea', boat: 'coastal',
@@ -35,11 +40,13 @@ export const DOCKS = Object.freeze({
       ...[4.6, 10, 15.4, 20.8, 26.2, 31.6].map(f => D(-46, f, -35, f + 1.2, 'finger', 0.45)),
       D(-24, -43, 0, -41.4, 'courtesy', 0.9, { l: 0 }), // the courtesy dock beside the ramp (its root up to the promenade)
     ]),
-    slips: Object.freeze([7.9, 13.3, 18.7, 24.1, 29.5].map((f, k) => Object.freeze({ id: `b${k + 1}`, s: -40.2, f, heading: -Math.PI / 2 }))),
+    slips: Object.freeze([7.9, 13.3, 18.7, 24.1, 29.5].map((f, k) => Object.freeze({ id: `b${k + 1}`, s: -40.38, f, heading: -Math.PI / 2 }))),
     // walls on the decks and the land (rails along the pier and the promenade's edge; the fuel kiosk; the cleaning
     // station's bench) — [s0, f0, s1, f1, h, base (as a deck's y)]
     walls: Object.freeze([
-      [-72, -6.12, -8, -6, 1.05, 1.6], [-72, -2, -35, -1.88, 1.05, 1.6], [-30, -2, -8, -1.88, 1.05, 1.6],
+      // The rail stops short of each ladder. Leave room for shoulders at the top.
+      [-72, -6.12, -50.65, -6, 1.05, 1.6], [-49.35, -6.12, -8, -6, 1.05, 1.6],
+      [-72, -2, -35, -1.88, 1.05, 1.6], [-30, -2, -20.65, -1.88, 1.05, 1.6], [-19.35, -2, -8, -1.88, 1.05, 1.6],
       [-72.12, -30, -72, -6, 1.05, 1.6], [-80, -30.12, -72, -30, 1.05, 1.6], [-80, -2, -72, -1.88, 1.05, 1.6], [-80, -30, -79.88, -16, 1.05, 1.6],
       [-79.2, -27, -77, -24, 2.7, 1.6],                                                                    // the fuel kiosk (boats take fuel alongside the head's open end)
       [-78.45, -28.8, -77.75, -28.2, 1.55, 1.6],                                                           // its pump, on the deck beside it (it stood out over the water)
@@ -95,8 +102,8 @@ export const DOCKS = Object.freeze({
       D(-15, 0, -12, 20.3, 'float', 0.35),
       ...[0.4, 4.2, 8, 11.8, 15.6, 19.4].map(f => D(-22, f, -15, f + 0.9, 'finger', 0.35)),
     ]),
-    slips: Object.freeze([2.75, 6.55, 10.35, 14.15, 17.95].map((f, k) => Object.freeze({ id: `b${k + 1}`, s: -17.7, f, heading: -Math.PI / 2 }))),
-    walls: Object.freeze([[2.4, -14, 3.8, -9, 0.95, { l: 0 }]].map(Object.freeze)),   // the cleaning bench
+    slips: Object.freeze([2.75, 6.55, 10.35, 14.15, 17.95].map((f, k) => Object.freeze({ id: `b${k + 1}`, s: -18.55, f, heading: -Math.PI / 2 }))),
+    walls: Object.freeze([[3.45, -14, 4.85, -9, 0.95, { l: 0 }]].map(Object.freeze)),   // the cleaning bench
     ladders: Object.freeze([[-27.9, -9], [-16, -5.1]].map(Object.freeze)),
     store: Object.freeze({ s0: 9, f0: 8, s1: 19, f1: 22, face: -1, floors: 1, name: 'Bait Shack' }),
     plan: Object.freeze({
@@ -181,9 +188,85 @@ export function deckTop(d, x, z, g = 0) {
   const u = d.along === 'f' ? (Math.max(-d.hd, Math.min(d.hd, f)) + d.hd) / (2 * d.hd) : (Math.max(-d.hw, Math.min(d.hw, s)) + d.hw) / (2 * d.hw);
   return d.y0 + (d.y1 - d.y0) * u;
 }
-/** The walls on a dock (rails, the kiosk, the cleaning bench): boxes { label, x, z, hw, hd, rot, y0, y1 }. */
+// Render fixtures and their walk/jump volumes use the same positions.
+export function pierLights(K) {
+  const pier = K.decks.find(d => d.kind === 'pier' && d.y0 === d.y1), lamps = [];
+  for (let s = pier.s1 - 6; s > pier.s0 + 2; s -= K.water === 'sea' ? 16 : 10) lamps.push([s, pier.f0 + .25]);
+  return lamps;
+}
+export function headBollards(K, head) {
+  const out = [];
+  for (let z = head.f0 + 1; z < head.f1; z += 4) {
+    if (K.walls.some(([s0,f0,,f1,h]) => s0 === head.s0 && h === 1.05 && z >= f0 && z <= f1)) continue;
+    if (!K.ladders.some(([s, f]) => Math.abs(s - head.s0) < .5 && Math.abs(f - z) < 1.1)) out.push(z);
+  }
+  return out;
+}
+
+/** The dock's obstacles. y0..y1 bound the whole object for vehicles. Walkers use the
+ *  local height of the rail: a single box would wall off the low end of a gangway. */
 export function dockWalls(m) {
-  return DOCKS[m.kind].walls.map(([s0, f0, s1, f1, h, base]) => { const y0 = levelAt(m, base); return { label: h > 2 ? 'the fuel kiosk' : h > 1 ? 'a rail' : 'a bench', ...rectAt(m, s0, f0, s1, f1), y0, y1: y0 + h }; });
+  const K = DOCKS[m.kind], walls = [], wy = waterOf(m);
+  const add = (label, s0, f0, s1, f1, y0, y1, extra) =>
+    walls.push({ dock: true, label, ...rectAt(m, s0, f0, s1, f1), y0, y1, ...extra });
+  for (const [s0, f0, s1, f1, h, base] of K.walls) {
+    const y = levelAt(m, base);
+    add(h > 2 ? 'the fuel kiosk' : h > 1.2 ? 'the fuel pump' : h > 1 ? 'a rail' : 'a bench', s0, f0, s1, f1, y, y + h);
+  }
+  const pier = K.decks.find(d => d.kind === 'pier' && d.y0 === d.y1), head = K.decks.find(d => d.kind === 'head');
+  const y = levelAt(m, pier.y0);
+  const post = (label, s, f, r, base, h) => add(label, s-r, f-r, s+r, f+r, base, base+h);
+  for (const [s,f] of pierLights(K)) post('a pier lamp', s, f, .12, y, K.water === 'sea' ? 4.2 : 3.4);
+  for (const f of headBollards(K, head)) post('a bollard', head.s0+.35, f, .2, y, .5);
+  post('a life ring', (pier.s0+pier.s1)/2, pier.f0+.2, .105, y, 1.5);
+  post('a life ring', head.s0+.3, head.f0+.2, .105, y, 1.5);
+  const [a,b,c,d] = K.walls.find(w => w[4] === .95);
+  for (const s of [a-.2,c+.2]) for (const f of [b-.2,d+.2]) post('a canopy post',s,f,.06,m.y,3.3);
+  for (const [s,f] of K.plan.benches) post('a bin', s+.4, f+1.4, .28, m.y, .92);
+  for (const [s,f] of K.plan.lamps) post('a lamp', s, f, .12, m.y, 6.5);
+  // The two sloped rails on each gangway and on the marina pier's approach.
+  for (const d of K.decks) {
+    const { s0, s1, f0, f1, kind } = d;
+    const start = levelAt(m, d.y0), end = levelAt(m, d.y1);
+    if (kind === 'gang' || (kind === 'pier' && m.kind === 'marina' && s1 === 0)) {
+      const h = kind === 'gang' ? 1 : 1.05;
+      const rail = (...rect) => add('a rail', ...rect, Math.min(start, end), Math.max(start, end) + h,
+        { slope: { along: d.along, start, end, h } });
+      if (kind === 'gang') {
+        rail(s0, f0, s0 + .1, f1);
+        rail(s1 - .1, f0, s1, f1);
+      } else {
+        rail(s0, f0 - .12, s1, f0);
+        rail(s0, f1, s1, f1 + .12);
+      }
+    }
+    if (kind === 'finger') {
+      // Keep the middle of even a narrow lake finger clear. Guide piles extend under water.
+      const s = (s0 + s1) / 2 - .1, f = (f0 + f1) / 2, bottom = wy - K.basin.depth - 1;
+      add('a power pedestal', s1 - .5, f0 - .08, s1 - .2, f0 + .15, start, start + 1.05);
+      add('a guide pile', s - .16, f0 - .2, s + .16, f0 + .12, bottom, start + 2.5);
+      add('a guide pile', s0, f - .2, s0 + .4, f + .2, bottom, start + 2.3);
+    }
+  }
+  return walls;
+}
+
+/** Top of the obstruction touching a body, in world metres; -Infinity if clear.
+ *  A swimmer can pass beneath the pier without running into the guard rail above.
+ *  Unknown feet (e.g. a spawn query) take the conservative solid footprint. */
+export function dockContact(b, x, z, pad, feet, slack = 0) {
+  const reach = b.hw + b.hd + 2 * pad;
+  if (Math.abs(x - b.x) > reach || Math.abs(z - b.z) > reach) return -Infinity;
+  const { s, f } = toFrame(b, x, z);
+  if (Math.abs(s) > b.hw + pad || Math.abs(f) > b.hd + pad) return -Infinity;
+  let base = b.y0, top = b.y1;
+  if (b.slope) {
+    const { along, start, end, h } = b.slope;
+    const u = .5 + .5 * (along === 's' ? s / b.hw : f / b.hd);
+    base = start + (end - start) * Math.min(1, Math.max(0, u));
+    top = base + h;
+  }
+  return Number.isFinite(feet) && feet + 1.74 - slack <= base ? -Infinity : top;
 }
 /** The ladders up a fixed pier from the water: [{ x, z, top }] (a swimmer at one climbs out on to the deck). */
 export function dockLadders(m) {

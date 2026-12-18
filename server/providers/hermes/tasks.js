@@ -1,4 +1,5 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+// My Virtual Office. Copyright (c) 2026 My Virtual Office. Upstream: GNU AGPL-3.0. This edition: PolyForm Noncommercial 1.0.0 by permission (see LICENSE).
 // A chat's background tasks on Hermes (docs/features/agent-providers.md §4 the side panel, §9): the subagents its agent
 // delegated work to from that session (delegate_task) — Hermes' subagent.list for the session (its live children), and
 // the subagent.start / progress / complete events it sends while they work — each with its goal, status, tools and
@@ -54,6 +55,15 @@ export class LinkTasks {
     Object.assign(this, { link, emit, kind, chat });
     this.kids = new Map();      // subagent id → { task, key, profile, sid }
     this.pending = new Map();
+    this.counted = new Map();   // profile → its helpers working, as last told (My Virtual World: its interns)
+  }
+  /** (My Virtual World) how many of a profile's helpers work now, whichever chat started them: to the bus when it changes. */
+  count(profile) {
+    if (!profile) return;
+    const n = [...this.kids.values()].filter(x => x.profile === profile && ['queued', 'running'].includes(x.task.status)).length;
+    if ((this.counted.get(profile) || 0) === n) return;
+    if (n) this.counted.set(profile, n); else this.counted.delete(profile);
+    try { this.emit({ type: 'agent.helpers', kind: this.kind, connectionId: this.link.connectionId, agentKey: profile, children: n }); } catch { /* the bus refused it */ }
   }
   sidFor(key) { const l = this.chat.live.get(key); return l && l.gen === this.link.gen ? l.sid : null; }
   remember(id, x) {
@@ -110,7 +120,7 @@ export class LinkTasks {
     const x = this.mine(p);
     const r = await this.link.request('subagent.tail', { session_id: x.sid, profile: x.profile, subagent_id: x.task.id }, { timeoutMs: 10000 }).catch(() => null);
     const text = r && r.available !== false ? String(r.text || '') : '';
-    return { messages: text ? [{ role: 'assistant', text: `${r.truncated ? '…\n' : ''}${text}`, ts: x.task.updatedAt || null }] : [] };
+    return { messages: text ? [{ role: 'assistant', text, ...(r.truncated ? { meta: { historyPreview: 'provider' } } : {}), ts: x.task.updatedAt || null }] : [] };
   }
   /** Words for a running child, taken into its next step (Hermes' subagent.steer: no interrupt). */
   async steer(p) {
@@ -124,7 +134,7 @@ export class LinkTasks {
     if (String(p.taskId || '').startsWith('cron:')) throw fail('bad_request', 'A scheduled job is paused from the provider\'s Automations page');
     const x = this.mine(p);
     const r = await this.link.request('subagent.interrupt', { session_id: x.sid, profile: x.profile, subagent_id: x.task.id });
-    if (r && r.found) { x.task = { ...x.task, status: 'cancelled', endedAt: Date.now(), execution: { state: 'finished' } }; this.tell(x); }
+    if (r && r.found) { x.task = { ...x.task, status: 'cancelled', endedAt: Date.now(), execution: { state: 'finished' } }; this.tell(x); this.count(x.profile); }
     return { cancelled: !!(r && r.found), ...(r && !r.found ? { reason: 'It had already finished' } : {}), task: x.task };
   }
 
@@ -139,6 +149,7 @@ export class LinkTasks {
     const x = { task: taskOf({ ...p, ...extra }, was ? was.task : {}, evt.type), key, profile: live ? live.profile : '', sid };
     this.remember(id, x);
     this.tell(x);
+    this.count(x.profile);
   }
   tell(x) {
     const open = this.chat.watched;
@@ -157,5 +168,9 @@ export class LinkTasks {
     }
   }
   send(e) { try { this.emit({ type: 'session.task', kind: this.kind, connectionId: this.link.connectionId, ...e }); } catch { /* the bus refused it */ } }
-  onDown() { for (const x of this.pending.values()) clearTimeout(x.timer); this.pending.clear(); }
+  onDown() {
+    for (const x of this.pending.values()) clearTimeout(x.timer);
+    this.pending.clear();
+    for (const profile of [...this.counted.keys()]) { this.counted.delete(profile); try { this.emit({ type: 'agent.helpers', kind: this.kind, connectionId: this.link.connectionId, agentKey: profile, children: 0 }); } catch { /* the bus refused it */ } }
+  }
 }

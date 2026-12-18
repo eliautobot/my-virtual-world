@@ -2,6 +2,7 @@
 // Tripo character clips (character lab). The server and the rest of the client keep MVW's clip ids (shared/anims.js +
 // anim.js CLIP_NAMES); each id is mapped to one baked Tripo clip here. Durations/strides are refreshed from the asset
 // manifest once it loads (see characters.js), the defaults below match the current bake.
+import { GAITS, LEAPS } from '../../../shared/foot-motion.js';
 import { A } from '../../../shared/anims.js';
 import { SPEECH, STANDING_SPEECH, SEATED_SPEECH, SPEECH_SECONDS } from '../../../shared/crowd-tuning.js';
 
@@ -29,10 +30,12 @@ export const TRIPO_CLIPS = ['idle', 'walk', 'run', 'sit', 'lie', 'jump', 'dance_
   'fish_hold_line', 'fish_hold_gill', 'fish_hold_two',
   // in a car (2026-11-16, tools/chars/extra-clips.mjs --set venue): a passenger, the legs into the footwell and the hands on
   // the thighs; the driver, both hands on the wheel, its frames the wheel turned full left to full right (shared/car-seat.js)
-  'car_ride', 'car_drive', ...SPEECH];
+  'car_ride', 'car_drive', ...SPEECH, ...Object.keys(GAITS), ...LEAPS];
 export const T = Object.freeze(Object.fromEntries(TRIPO_CLIPS.map((n, i) => [n, i])));
 export const TRIPO_DUR = {
+  ...Object.fromEntries(Object.entries(GAITS).map(([n, g]) => [n, g.dur])),
   ...Object.fromEntries(SPEECH.map(n => [n, SPEECH_SECONDS])),
+  leapL: 1.2, leapR: 1.2,
   idle: 12, walk: 2.3333, run: 1.25, sit: 7.1667, lie: 4, jump: 2.2083, cheer: 12, clap: 12, bow: 6, agree: 4, greet_02: 5.5833,
   wave_goodbye_01: 6.5833, make_a_call_01: 12, play_mobile_game: 12, look_around: 12, wait: 6, fold_arms: 12, laugh_01: 5.5833,
   warm_up: 12, scratch: 12, sit_work: 6.6667, sit_idle: 6.6667, sit_talk: 6.6667, call_stand: 6.6667, wave_stand: 4.75, wave_sit: 4.75, wait_02: 6.6667, clap_02: 2.5, jump_02: 2.5, idle_male: 6.6667, greet_male: 5.0833, stand_work: 6.6667, play_arcade: 6.6667, dance_01: 12, dance_02: 12, dance_03: 12, dance_04: 12, dance_05: 12, dance_06: 12,
@@ -47,6 +50,7 @@ export const TRIPO_DUR = {
 };
 /** A clip a character may lack (its added frames missing): played as this one instead. */
 export const TRIPO_FALLBACK = {
+  jog: 'run', stride: 'run', sprint: 'run', leapL: 'run', leapR: 'run',
   ...Object.fromEntries(STANDING_SPEECH.map(n => [n, 'wait_02'])),
   ...Object.fromEntries(SEATED_SPEECH.map(n => [n, 'sit_idle'])),
   swim_idle: 'idle', swim: 'walk', swim_under: 'walk', hold_walk: 'walk', hold_walk_phone: 'walk', hold_idle: 'idle', hold_phone: 'play_mobile_game',
@@ -64,18 +68,20 @@ export const TRIPO_FALLBACK = {
  * the arms out from the body for the bake's own clips) is left off while they play, or it would push the cup off the
  * lips and the hands off the burger (2026-10-07).
  */
-export const TRIPO_EXACT = new Set([...SPEECH, 'hold_phone', 'hold_walk_phone', 'hold_sit_phone', 'hold_sit_read', 'hold_drink', 'hold_sit_drink', 'eat_hands', 'eat_hand', 'eat_knife', 'eat_spoon', 'eat_lap', 'eat_stand', 'eat_stand_hands',
+export const TRIPO_EXACT = new Set([...Object.keys(GAITS), ...LEAPS, ...SPEECH, 'hold_phone', 'hold_walk_phone', 'hold_sit_phone', 'hold_sit_read', 'hold_drink', 'hold_sit_drink', 'eat_hands', 'eat_hand', 'eat_knife', 'eat_spoon', 'eat_lap', 'eat_stand', 'eat_stand_hands',
   'act_cook', 'act_prep',   // (and the spoon in the pan on the hob, the knife on the board)
   'fish_idle', 'fish_cast', 'fish_reel', 'fish_fight', 'fish_net', 'fish_show', 'fish_hold_line', 'fish_hold_gill', 'fish_hold_two',   // (both hands on the one rod, the net's handle, the fish)
   'car_ride', 'car_drive']);   // (the hands on the thighs, on the car's wheel)
-export const TRIPO_STRIDE = { walk: 2.708, run: 5.25, swim: 1.95, swim_under: 1.6, hold_walk: 2.708, hold_walk_phone: 2.708 };
+export const TRIPO_STRIDE = {
+  ...Object.fromEntries(Object.entries(GAITS).map(([n, g]) => [n, g.stride])),
+  walk: 2.708, run: 5.25, swim: 1.95, swim_under: 1.6, hold_walk: 2.708, hold_walk_phone: 2.708 };
 /** MVW clip name -> Tripo clip name. */
 export const OLD_TO_TRIPO = {
-  idle: 'idle', walk: 'walk', run: 'run', jog: 'run', sit: 'sit', sit_type: 'sit_work', sit_talk: 'seated_open', sit_eat: 'sit', sit_relax: 'sit_idle',
+  idle: 'idle', walk: 'walk', run: 'stride', jog: 'jog', sprint: 'sprint', sit: 'sit', sit_type: 'sit_work', sit_talk: 'seated_open', sit_eat: 'sit', sit_relax: 'sit_idle',
   sit_high: 'sit', sit_play: 'sit_work', sit_phone: 'hold_sit_phone', lie: 'lie', talk: 'speak_open', drink: 'hold_drink', use: 'act_use',
   cook: 'act_cook', wash: 'act_wash', browse: 'act_browse', phone: 'call_stand', wave: 'wave_stand',
   dance: 'dance_01', cheer: 'cheer', yoga: 'warm_up', lift: 'act_lift', pingpong: 'act_pingpong', play: 'play_arcade',
-  present: 'speak_open', wait: 'wait_02', staff: 'fold_arms', jump: 'jump_02', clap: 'clap_02', walk_hold: 'hold_walk', idle_hold: 'hold_idle',
+  present: 'speak_open', wait: 'wait_02', staff: 'fold_arms', jump: 'jump_02', leapL: 'leapL', leapR: 'leapR', clap: 'clap_02', walk_hold: 'hold_walk', idle_hold: 'hold_idle',
   sit_read: 'hold_sit_read', stand_work: 'stand_work', swim_idle: 'swim_idle', swim: 'swim', swim_under: 'swim_under',
   walk_phone: 'hold_walk_phone', phone_look: 'hold_phone', sit_drink: 'hold_sit_drink',
   eat_hands: 'eat_hands', eat_hand: 'eat_hand', eat_knife: 'eat_knife', eat_spoon: 'eat_spoon',

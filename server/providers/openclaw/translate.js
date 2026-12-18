@@ -1,8 +1,11 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+// My Virtual Office. Copyright (c) 2026 My Virtual Office. Upstream: GNU AGPL-3.0. This edition: PolyForm Noncommercial 1.0.0 by permission (see LICENSE).
 // OpenClaw → the universal chat (docs/features/agent-providers.md §4–§5). Pure functions, fed the gateway's frames as
 // OpenClaw 2026.9 sends them (tests/fixtures/openclaw/): a run's events become the provider bus's events, a session's
 // history becomes the chat window's messages, a session row and a model list become what its pickers and meter show.
 // Nothing here talks to the gateway.
+import { extendsPreview, replyNotice } from '../../chat/reply-text.js';
+import { isPreview } from './full-messages.js';
 import { splitMedia, mergeMedia, baseName, kindOfName } from '../media-lines.js';
 
 export { splitMedia, mergeMedia };
@@ -19,11 +22,12 @@ export const phaseText = p => PHASE_TEXT[p] || String(p || '').replace(/[_-]+/g,
 /** OpenClaw's tools that are the chat's own cards — the agent's questions (ask_user) and its plan (progress_card) — and
  *  its deferred-tool call that may carry one (tool_call { id }): shown as those cards, never also as steps. */
 export const CARD_TOOLS = new Set(['ask_user', 'progress_card']);
-const cardTool = (name, args) => CARD_TOOLS.has(String(name)) || (String(name) === 'tool_call' && args && CARD_TOOLS.has(String(args.id || '').replace(/^.*:/, '')));
+const cardTool = (name, args) => CARD_TOOLS.has(String(name)) || (WRAPPERS.has(String(name)) && args && CARD_TOOLS.has(String(args.id || '').replace(/^.*:/, '')));
 /** OpenClaw's deferred-tool call (tools offered by search): it calls another tool, which OpenClaw reports itself — with
  *  `parentToolCallId` naming the call — live and in the history. That tool is the step; the wrapper shows only when
  *  nothing came of it (a gateway that doesn't report it). */
-const WRAPPER = 'tool_call';
+// (OpenClaw 2026.9: tool_call; 2026.11 renamed it dispatch_action: the same { id, args })
+const WRAPPERS = new Set(['tool_call', 'dispatch_action']);
 /** The browser tab a browser tool's result leaves (its details: browserTab, or the tab it navigated): the chat shows a card
  *  for it, as OpenClaw's Control UI does. */
 export function tabOf(name, det) {
@@ -102,8 +106,10 @@ const OUT_MAX = 4000;
  * agentKey, sessionKey and runId). Returns true once the run has ended.
  */
 export class RunTranslator {
-  constructor({ emit }) {
-    this.emit = emit; this.text = ''; this.thinking = ''; this.tools = new Map(); this.model = null; this.ended = false;
+  /** itemEnds (My Virtual World): a run of another channel, followed — the gateway sends its followers the steps' items
+   *  (start, end) but their results only to the run's own client, so a step ends with its item. */
+  constructor({ emit, itemEnds = false }) {
+    this.emit = emit; this.itemEnds = itemEnds; this.text = ''; this.thinking = ''; this.tools = new Map(); this.model = null; this.ended = false;
     this.lastPhase = null; this.t0 = Date.now(); this.approvals = new Map();
   }
   feed(frame) {
@@ -141,10 +147,17 @@ export class RunTranslator {
     }
     if (p.state === 'final' || p.state === 'aborted' || p.state === 'error') {
       const fin = p.message && p.message.content !== undefined ? mediaOf(p.message.content) : { text: '', media: [] };
-      const sm = fin.text ? fin : { ...splitMedia(this.text), media: mergeMedia(fin.media, splitMedia(this.text).media) };
+      let sm = fin;
+      if (!fin.text || (isPreview(p.message) && extendsPreview(fin.text, this.text))) {
+        const stream = splitMedia(this.text);
+        sm = { ...stream, media: mergeMedia(fin.media, stream.media) };
+      }
       const status = p.state === 'final' ? 'ok' : p.state === 'aborted' ? 'stopped' : 'error';
       const u = p.usage || (p.message && p.message.usage) || null;
       const e = { type: 'run.end', status, text: sm.text, ms: Date.now() - this.t0 };
+      const notice = replyNotice(p.message) || replyNotice(p);
+      if (notice) e.historyPreview = notice;
+      else if (isPreview(p.message) && sm === fin) e.historyPreview = 'unavailable';
       if (sm.media.length) e.media = sm.media;
       if (this.model) e.model = this.model;
       if (this.thinking) e.thinking = this.thinking;
@@ -175,7 +188,12 @@ export class RunTranslator {
         // (a step that runs a command streams its output as command_output: its partial results would repeat it)
         if (d.commandBearing) t.streamed = true;
         // (a deferred-tool call shows once its arguments say what it calls; a card's own tool never shows)
-        if (d.phase === 'start' && !t.started && !cardTool(t.name) && t.name !== 'tool_call') this.startTool(t);
+        if (d.phase === 'start' && !t.started && !cardTool(t.name) && !WRAPPERS.has(t.name)) this.startTool(t);
+        if (d.phase === 'end' && this.itemEnds && t.started && !t.done && !t.hidden) {
+          const failed = d.status === 'failed' || d.status === 'error';
+          t.done = true;
+          this.emit({ type: 'tool.end', toolId: t.id, name: t.name, ok: !failed, status: failed ? 'failed' : 'completed', ...(t.title ? { title: t.title } : {}) });
+        }
         break;
       }
       case 'tool': {
@@ -184,7 +202,7 @@ export class RunTranslator {
         if (d.phase === 'start' && cardTool(t.name, d.args)) t.hidden = true;
         if (t.hidden) break;
         if (d.parentToolCallId && this.tools.has(String(d.parentToolCallId))) this.tools.get(String(d.parentToolCallId)).child = true;
-        if (t.name === WRAPPER && !(d.phase === 'result' && !t.child)) { if (d.phase === 'start') t.input = inputOf(d.args); break; }
+        if (WRAPPERS.has(t.name) && !(d.phase === 'result' && !t.child)) { if (d.phase === 'start') t.input = inputOf(d.args); break; }
         if (d.phase === 'start') {
           t.input = inputOf(d.args); t.raw = rawOf(d.args);
           if (!t.started) this.startTool(t); else if (t.input) this.emit({ type: 'tool.update', toolId: t.id, input: t.input, ...(t.raw ? { raw: t.raw } : {}) });
@@ -193,6 +211,7 @@ export class RunTranslator {
           const out = textOf(d.partialResult && d.partialResult.content);
           if (out) this.emit({ type: 'tool.update', toolId: t.id, text: clip(out, OUT_MAX), replace: true, status: 'running' });
         } else if (d.phase === 'result') {
+          if (t.done && this.itemEnds) break;   // (ended with its item already)
           const r = d.result || {}, det = r.details || {};
           if (!t.started) this.startTool(t);
           const e = { type: 'tool.end', toolId: t.id, name: t.name, ok: !d.isError, status: d.isError ? 'failed' : 'completed', text: clip(textOf(r.content) || String(det.aggregated || ''), OUT_MAX) };
@@ -285,24 +304,33 @@ export class RunTranslator {
  * assistant's turn between two of the person's, its text, the reasoning it showed and every step it took (a tool call
  * with its result) — with what it took.
  */
-export function historyOf(messages, identify = null) {
+export function historyOf(messages, options = {}) {
+  const { forkSessionId } = options;
+  const identify = typeof options === 'function' ? options : options.identify;
   const out = [];
   let turn = null;
   const close = () => { if (turn) { if (turn.text || turn.meta.steps.length || turn.meta.thinking || turn.meta.media.length) out.push(tidy(turn)); turn = null; } };
   for (const m of Array.isArray(messages) ? messages : []) {
     if (!m || typeof m !== 'object') continue;
-    const meta = m.__openclaw || {};
     const identity = () => identify ? { historyId: identify(m) } : {};
+    const meta = m.__openclaw || {};
     if (meta.kind === 'compaction') { close(); out.push({ ...identity(), role: 'system', text: 'The conversation was compacted here.', ts: m.timestamp || null, status: 'compaction' }); continue; }
     if (meta.kind === 'reset') { close(); out.push({ ...identity(), role: 'system', text: 'The session was reset here.', ts: m.timestamp || null, status: 'reset' }); continue; }
     if (m.role === 'user') {
       close();
       const files = Array.isArray(m.content) ? m.content.filter(p => p && (p.type === 'image' || p.type === 'file')).map(p => ({ name: p.fileName || p.alt || (p.type === 'image' ? 'image' : 'file'), mime: p.mimeType || '' })) : [];
-      out.push({ ...identity(), role: 'user', text: textOf(m.content), ts: m.timestamp || null, ...(files.length ? { meta: { files } } : {}) });
+      const userMeta = { ...(files.length ? { files } : {}), ...(isPreview(m) ? { historyPreview: true } : {}) };
+      // OpenClaw cuts BEFORE a real user input. An assistant turn may combine many
+      // transcript entries and a pending projection is not a committed message.
+      const entryId = forkSessionId && forkInputId(m);
+      out.push({ ...identity(), role: 'user', text: textOf(m.content), ts: m.timestamp || null, ...(files.length || userMeta.historyPreview ? { meta: userMeta } : {}),
+        ...(entryId ? { forkPoint: { entryId, sessionId: forkSessionId } } : {}) });
       continue;
     }
     if (m.role === 'assistant') {
       if (!turn) turn = { ...identity(), role: 'assistant', text: '', ts: m.timestamp || null, meta: { steps: [], thinking: '', media: [] } };
+      const notice = replyNotice(m);
+      if (notice || isPreview(m)) turn.meta.historyPreview = notice || (m.historyPreview === 'oversized' ? 'oversized' : 'unavailable');
       for (const p of Array.isArray(m.content) ? m.content : [{ type: 'text', text: String(m.content || '') }]) {
         if (!p) continue;
         if (MEDIA_KINDS.has(p.type)) turn.meta.media = mergeMedia(turn.meta.media, mediaBlocks([p]));
@@ -342,6 +370,12 @@ export function historyOf(messages, identify = null) {
   }
   close();
   return out;
+}
+/** Native transcript identity only. Never infer from a row index, preview, text or run id. */
+export function forkInputId(m) {
+  const meta = m?.__openclaw, id = meta?.id;
+  return m?.role === 'user' && m.display !== false && meta?.kind !== 'pending-send' && !meta?.truncated &&
+    typeof id === 'string' && id.length > 0 && id.length <= 512 && !/[\s\u0000-\u001f\u007f]/.test(id) && !id.startsWith('pending:') ? id : null;
 }
 /** A step of the history: the tool, what it was given. */
 function stepOf(p) {
@@ -398,6 +432,26 @@ export function commandsOf(r) {
     name: String(c.name), alias: Array.isArray(c.textAliases) && c.textAliases[0] ? String(c.textAliases[0]) : `/${c.name}`, description: String(c.description || '').slice(0, 200),
     category: c.category || null, args: Array.isArray(c.args) ? c.args.slice(0, 6).map(a => ({ name: String(a.name), description: String(a.description || '').slice(0, 120), required: !!a.required,
       choices: Array.isArray(a.choices) ? a.choices.slice(0, 12).map(x => String(x.value ?? x)) : undefined })) : [] }));
+}
+/**
+ * The context meter from the transcript when the session row has no total yet: OpenClaw 2026.11 leaves a new session's
+ * totalTokens unset (totalTokensFresh false) after its first turn and knows it from the second; the turn's own usage is
+ * on its assistant message ({ input, output, cacheRead, cacheWrite, cost }). The prompt side of the latest assistant
+ * message is the conversation's size now (as the row's totalTokens is); the cost is what its assistant messages cost.
+ */
+export function usageFromTranscript(messages, row) {
+  const size = row && Number.isFinite(row.contextTokens) ? row.contextTokens : null;
+  if (!Array.isArray(messages) || size === null) return null;
+  const n = v => (Number.isFinite(v) ? v : 0);
+  let last = null, cost = 0, priced = false;
+  for (const m of messages) {
+    const u = m && m.role === 'assistant' && m.usage && typeof m.usage === 'object' ? m.usage : null;
+    if (!u) continue;
+    if (Number.isFinite(u.input)) last = u;
+    if (u.cost && Number.isFinite(u.cost.total)) { cost += u.cost.total; priced = true; }
+  }
+  if (!last) return null;
+  return { used: n(last.input) + n(last.cacheRead) + n(last.cacheWrite), size, ...(priced ? { cost: Math.round(cost * 1e6) } : {}), fresh: false };
 }
 /** The context meter: tokens in the conversation now, of the model's window. */
 export function usageOf(row) {

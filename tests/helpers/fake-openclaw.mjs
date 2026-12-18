@@ -131,7 +131,14 @@ export async function startFakeOpenClaw({ token = 'gw-token', pairing = 'auto', 
       if (!r.announced) { r.announced = true; f.activity(r.key, true, runId); }
       while (r.at < r.frames.length) {
         const fr = r.frames[r.at++];
-        if (fr.event === 'exec.approval.requested') { r.waiting = fr.payload.id; f.toAll(fr.event, fr.payload); return; }
+        if (fr.event === 'exec.approval.requested') {
+          // Rebase the recorded approval's original TTL. Its captured absolute
+          // timestamps are expired, and live clients must reject expired requests.
+          const p = fr.payload, now = Date.now();
+          r.waiting = p.id;
+          f.toAll(fr.event, { ...p, createdAtMs: now, expiresAtMs: now + p.expiresAtMs - p.createdAtMs });
+          return;
+        }
         if (fr.event === 'question.requested') { r.waiting = fr.payload.id; r.asked = fr.payload; f.toSession(r.key, fr.event, fr.payload); return; }
         if (fr.event === 'question.resolved') continue;   // (sent by question.resolve)
         if (fr.event === 'agent' && fr.payload.stream === 'plan') { const x = f.sessions.get(r.key); x.card = { sessionKey: r.key, revision: 1, updatedAt: Date.now(), markdown: 'Reviewing the docs', steps: fr.payload.data.steps }; }
@@ -171,13 +178,20 @@ export async function startFakeOpenClaw({ token = 'gw-token', pairing = 'auto', 
         return { agentId, name: a.name || file.name || 'Assistant', nameSource: a.name ? 'config' : file.name ? 'workspace' : 'default', ...(emoji ? { emoji } : {}) };
       },
       'device.pair.remove': ({ deviceId }) => { const had = f.paired.delete(deviceId); return { ok: had, deviceId }; },
-      'sessions.create': ({ agentId }) => { const key = `agent:${agentId}:dashboard:${crypto.randomUUID()}`; f.sessions.set(key, { agentId, model: 'stub/stub-1', thinkingLevel: null, history: [], label: null, updatedAt: Date.now() }); return { ok: true, key, sessionId: crypto.randomUUID() }; },
+      'sessions.create': ({ agentId }) => { const key = `agent:${agentId}:dashboard:${crypto.randomUUID()}`; const sessionId = crypto.randomUUID(); f.sessions.set(key, { agentId, sessionId, model: 'stub/stub-1', thinkingLevel: null, history: [], label: null, updatedAt: Date.now() }); return { ok: true, key, sessionId }; },
       'sessions.messages.subscribe': ({ key }, conn, ws) => { if (!f.subs.has(ws)) f.subs.set(ws, new Set()); f.subs.get(ws).add(key); return { subscribed: true, key }; },
       'sessions.messages.unsubscribe': ({ key }, conn, ws) => { f.subs.get(ws)?.delete(key); return { ok: true }; },
       'sessions.list': ({ agentId }) => ({ sessions: [...f.sessions].filter(([, x]) => x.agentId === agentId).map(([key, x]) => ({ key, label: x.label, derivedTitle: x.history[0] ? 'A chat' : null,
         updatedAt: x.updatedAt, model: x.model.split('/')[1], modelProvider: 'stub', totalTokens: 15000, contextTokens: x.model === 'stub/stub-2' ? 32000 : 128000 })) }),
-      'sessions.patch': ({ key, model, thinkingLevel, label }) => {
+      'sessions.describe': ({ agentId, key }) => {
+        const x = f.sessions.get(key);
+        if (!x || agentId !== x.agentId) return {};
+        return {session:{key, agentId, label:x.label, sessionId:x.sessionId, lifecycleRevision:'r1'}};
+      },
+      'sessions.patch': ({ key, model, thinkingLevel, label, expectedSessionId, expectedLifecycleRevision }) => {
         const x = f.sessions.get(key); if (!x) throw Object.assign(new Error('unknown session'), { code: 'INVALID_REQUEST' });
+        if (label !== undefined && (expectedSessionId !== x.sessionId || expectedLifecycleRevision !== 'r1'))
+          throw Object.assign(new Error('stale session'), {code:'CONFLICT'});
         f.patches.push({ key, model, thinkingLevel, label });
         // (null clears the session's own choice, as on a gateway: back to the agent's model, the model's own thinking)
         if (model !== undefined) x.model = model === null ? 'stub/stub-1' : model;
@@ -188,11 +202,12 @@ export async function startFakeOpenClaw({ token = 'gw-token', pairing = 'auto', 
           x.thinkingLevel = thinkingLevel;
         }
         if (label !== undefined) x.label = label;
-        return { ok: true, key };
+        return { ok: true, key, entry: {sessionId:x.sessionId, label:x.label} };
       },
       'sessions.delete': ({ key }) => ({ ok: f.sessions.delete(key) }),
       'models.list': () => ({ models: MODELS }),
-      'chat.history': ({ sessionKey }) => { const x = f.sessions.get(sessionKey), fl = f.inFlight(sessionKey); return { sessionKey, ...(fl ? { inFlightRun: fl } : {}), messages: x ? x.history : [],
+      'chat.history': ({ sessionKey, inputRunIds }) => { const x = f.sessions.get(sessionKey), fl = f.inFlight(sessionKey); return { sessionKey, ...(fl ? { inFlightRun: fl } : {}), messages: x ? x.history : [],
+        inputReceipts: (inputRunIds || []).filter(id => x?.consumed?.has(id)).map(runId => ({runId,state:'consumed',consumedByEventId:x.consumed.get(runId)})),
         sessionInfo: x ? { key: sessionKey, model: x.model.split('/')[1], modelProvider: 'stub', thinkingLevel: x.thinkingLevel, totalTokens: 15000, contextTokens: x.model === 'stub/stub-2' ? 32000 : 128000 } : null } },
       'chat.send': ({ sessionKey, message, idempotencyKey, attachments, queueMode }) => {
         const x = f.sessions.get(sessionKey); if (!x) throw Object.assign(new Error('unknown session'), { code: 'INVALID_REQUEST' });
@@ -219,6 +234,8 @@ export async function startFakeOpenClaw({ token = 'gw-token', pairing = 'auto', 
         const active = [...f.runs.values()].find(r => r.key === sessionKey && !r.finished && !r.aborted);
         if (active && queueMode !== 'followup') {
           f.steered.push(idempotencyKey);
+          const target = f.sessions.get(sessionKey);
+          (target.consumed ||= new Map()).set(idempotencyKey, crypto.randomUUID());
           active.history.push({ role: 'user', content: message, timestamp: Date.now() },
             { role: 'assistant', content: [{ type: 'text', text: `Steered in: ${message}` }], timestamp: Date.now(), __openclaw: { runId: active.runId } });
           setTimeout(() => f.toSession(sessionKey, 'chat', { runId: idempotencyKey, sessionKey, seq: 1, state: 'final', message: { role: 'assistant', content: [] } }), 20);

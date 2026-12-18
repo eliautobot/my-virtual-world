@@ -57,8 +57,7 @@ export function init(a) {
   app = a;
   (app.playerTargets ||= []).push(target);
   app.hooks.key.unshift(onKey);
-  window.addEventListener('keydown', e => { if (B.active && !typing(e)) { B.keys.add(e.code); if (e.code === 'Space' && !e.repeat && !B.walk) pressed.neutral = true; if (e.code === 'KeyQ' && !e.repeat) pressed.anchor = true; } });
-  window.addEventListener('keyup', e => B.keys.delete(e.code));
+  window.addEventListener('keyup', e => B.keys.delete(e.code), true);
   window.addEventListener('blur', () => B.keys.clear());
   bus.on('msg:bstate', m => { app.net.take?.('bstate'); onState(m); });
   bus.on('msg:bcorr', m => { if (B.active && m.pose) { B.s.x = m.pose.x; B.s.z = m.pose.z; B.s.u = B.s.v = 0; B.prev?.p.set(m.pose.x, B.s.y, m.pose.z); } });
@@ -87,6 +86,7 @@ export function init(a) {
     get active() { return B.active; }, get type() { return B.type; }, get module() { return B.module; }, get id() { return B.id; },
     /** Reserved boat while free swimming; pose uses the harbour's x/y/z/h/p/r/v/l/an. */
     get diveBoat() { return B.diveBoat; },
+    get transfer() { return B.transfer; },
     get canReboard() { return !B.pending && inReach(); },
     dive, reboard,
     /** The boat drawn under you (render/motion-blur.js keeps it sharp while the water blurs past), or null. */
@@ -125,7 +125,7 @@ export function init(a) {
       const r = remote.get(id);
       return r ? { x: r.x, y: r.y, z: r.z, heading: r.h, pitch: r.p, roll: r.r, type: r.type } : null;
     },
-    debug: () => ({ keys: [...B.keys], t: B.s?.t, acc: B.acc, lastT: B.lastT, leaving: B.leaving, walk: B.walk && { ...B.walk }, top: B.top?.visible, topBox: B.topBox, 
+    debug: () => ({ keys: [...B.keys], t: B.s?.t, acc: B.acc, lastT: B.lastT, leaving: B.leaving, walk: B.walk && { ...B.walk }, top: B.top?.visible, topBox: B.topBox,
       cam: app.stage.camera.position.toArray().map(v => +v.toFixed(2)), boat: B.render?.p.toArray().map(v => +v.toFixed(2)), h: B.s?.heading }),
   };
 }
@@ -303,6 +303,7 @@ function animateTransfer(from, climb) {
       plan ??= planClimb(from,boat,P,app.agents.chars.bodyScale(X.app));
       if (elapsed >= plan.time) return stop();
       const a = climbFrame(plan,boat,P,elapsed);
+      app.diveSound?.rail(plan,a);
       // Only the rendered transform moves off deck. The authoritative
       // player and their seat stay on the reserved boat throughout.
       Object.assign(X,{x:a.x,y:a.y,z:a.z,yaw:a.yaw,clip:CLIP.jump,ph:a.u,
@@ -613,18 +614,27 @@ function toggleHelm(on) {
 }
 function onKey(e) {
   if ((!B.active && !B.diveBoat) || typing(e) || e.metaKey || e.altKey || e.ctrlKey) return false;
+  if (app.mapOpen || app.custOpen || document.querySelector('.modal-back:not(.hidden,.floating)')) return false;
   const c = e.code;
   if (c === 'KeyG') { if (!e.repeat) B.diveBoat ? reboard() : dive(); return true; }
   // Esc asks first (2026-11-20, the product owner: Esc "automatically takes me and the companions off the fishing game"):
   // back to the dock only on a yes; Esc again or Cancel stays aboard
   if (c === 'Escape') { if (!E.leave.classList.contains('hidden')) { if (!e.repeat) askLeave(false); return true; } if (app.cam.locked) return false; if (!e.repeat) askLeave(true); return true; }
   if (c === 'Enter' && !E.leave.classList.contains('hidden')) { if (!e.repeat) goLeave(); return true; }
+  if (!E.leave.classList.contains('hidden')) return true;
   if (!B.active) return false;
+  if (c === 'KeyR' && B.walk?.fish >= 0) return true; // reserved for the reel, even between casts
   if (B.transfer?.climb) return true;
   if (c === 'KeyB') { if (!e.repeat && !B.transfer && !(B.walk?.fish >= 0)) toggleHelm(!B.helmView); return true; }
   if (c === 'KeyE') { if (!e.repeat) exit(); return true; }
   if (c === 'KeyF') { if (!e.repeat) { if (B.guest) app.toast(`${B.guest.name} is at the wheel`, '', 2000); else setWalk(!B.walk); } return true; }
-  return ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ShiftLeft', 'ShiftRight'].includes(c);
+  if (!['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ShiftLeft', 'ShiftRight'].includes(c)) return false;
+  if (!e.repeat) {
+    B.keys.add(c);
+    if (c === 'Space' && !B.walk) pressed.neutral = true;
+    if (c === 'KeyQ') pressed.anchor = true;
+  }
+  return true;
 }
 
 // ------------------------------------------------------------------ on deck: walking about, fishing spots

@@ -99,11 +99,14 @@ function at(D, d, out) {
   out.yaw = Math.atan2(D.x[hi] - D.x[lo], D.z[hi] - D.z[lo]);
   return out;
 }
-function groundY(x, z) {
+import { driveLevel } from '/shared/flyovers.js';
+function groundY(x, z, yaw) {
   const g = app.city?.g;
   if (g && x >= g.minX && x <= g.maxX && z >= g.minZ && z <= g.maxZ) return 0;   // the city's streets
   // on an island road: its drawn surface exactly (the road's own profile), else the ground
   const R = app.terrain?.ground?.island?.roads, near = R?.net.nearest(x, z, 12);
+  const level = driveLevel(R, x, z, Math.sin(yaw), Math.cos(yaw));
+  if (level !== null) return level + ROAD_TOP - 0.04;
   if (near && near.dist <= R.half.get(near.id)) return R.surface(near.id, x, z) + ROAD_TOP - 0.04;
   return app.terrain ? app.terrain.heightAt(x, z) : 0;
 }
@@ -144,7 +147,7 @@ function each(t, fn) {
     if (Math.hypot(_e.x - cam.x, _e.z - cam.z) > FAR) continue;
     if (counts[D.k] >= MAX) continue; counts[D.k]++;
     _q.setFromAxisAngle(_up, _e.yaw);
-    _m.compose(_p.set(_e.x, groundY(_e.x, _e.z), _e.z), _q, _s);
+    _m.compose(_p.set(_e.x, groundY(_e.x, _e.z, _e.yaw), _e.z), _q, _s);
     fn(D, D.k, _m, { d, turn, wheel });
   }
 }
@@ -158,8 +161,9 @@ function update() {
     D.at = { x: m.elements[12], y: m.elements[13], z: m.elements[14], d, t };
     const distant = distantBody(D, _p.distanceToSquared(app.stage.camera.position), 54);
     if(D.taxi){
-      taxis.show(D.taxi.n,D.key,m,distant,
-        d/D.taxi.wheelRadius,t<D.tIn || (t>D.tOut && t<D.tOut+8));
+      const spin = d / D.taxi.wheelRadius;
+      const root = taxis.show(D.taxi.n,D.key,m,distant,spin,t<D.tIn || (t>D.tOut && t<D.tOut+8));
+      if (root) app.motionBlur?.wheels?.track(D, root, 0, D.taxi.wheelRadius, spin);
       rides++;return;
     }
     if (distant) {
@@ -170,7 +174,8 @@ function update() {
       const car=fitted.show(D.record), spin=wheelSpinAngle(d, car.asset.wheel.radius);
       car.precision?.update(_p.distanceToSquared(app.stage.camera.position));
       car.pose(m,open,-Math.atan(turn * 2.7),Math.floor(D.i / 3),null,t);
-      for (let w=0; w<4; w++) car.wheels.setMatrixAt(w,composeVehicleWheelMatrix(m,car.asset.wheels[w].centre,spin,_w));
+      for (let w=0; w<4; w++) car.setWheel(w,composeVehicleWheelMatrix(m,car.asset.wheels[w].centre,spin,_w),spin);
+      app.motionBlur?.wheels?.track(D, car.wheels, 0, car.asset.wheel.radius, d / car.asset.wheel.radius, car.calipers);
       car.wheels.instanceMatrix.needsUpdate=true;
       app.traffic?.projector?.offer(car.asset,m);
       rides++; return;
@@ -186,6 +191,7 @@ function update() {
     const spin = wheelSpinAngle(d, kk.asset.wheel.radius);
     for (let w = 0; w < 4; w++) kk.wheels.setMatrixAt(idx * 4 + w, composeVehicleWheelMatrix(m, kk.asset.wheels[w].centre, spin, _w));
     app.traffic?.projector?.offer(kk.asset, m);
+    app.motionBlur?.wheels?.track(D, kk.wheels, idx * 4, kk.asset.wheel.radius, d / kk.asset.wheel.radius);
     kk.beams.setMatrixAt(idx, m);
   });
   let shown = 0;

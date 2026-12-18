@@ -403,7 +403,8 @@ const providerTest = CFG.providerTest;
 const registry = new Registry({ allowTest: providerTest });
 const providerBus = new EventBus({ log });
 const adapterPath = f => fileURLToPath(new URL(`./providers/${f}`, import.meta.url));
-const host = new ProviderHost({ adapters: [adapterPath('openai-decisions.js'), adapterPath('typesafe-decisions.js'), adapterPath('models.js'), adapterPath('voice.js'), (CFG.twilioTestUrl ? { path: adapterPath('twilio.js'), options: { hosts: { api: CFG.twilioTestUrl, serverless: CFG.twilioTestUrl, upload: CFG.twilioTestUrl } } } : adapterPath('twilio.js')), adapterPath('openclaw/adapter.js'), adapterPath('hermes/adapter.js'), ...(providerTest ? [adapterPath('mock.js'), adapterPath('decisions-mock.js')] : [])], bus: providerBus, registry, log,
+const host = new ProviderHost({ adapters: [adapterPath('openai-decisions.js'), adapterPath('typesafe-decisions.js'), adapterPath('models.js'), adapterPath('voice.js'), (CFG.twilioTestUrl ? { path: adapterPath('twilio.js'), options: { hosts: { api: CFG.twilioTestUrl, serverless: CFG.twilioTestUrl, upload: CFG.twilioTestUrl } } } : adapterPath('twilio.js')), adapterPath('openclaw/adapter.js'), adapterPath('hermes/adapter.js'),
+  ...['mausbot', 'nanobot', 'agent-zero', 'letta', 'paperclip'].map(kind => adapterPath(kind + '/adapter.js')), ...(providerTest ? [adapterPath('mock.js'), adapterPath('decisions-mock.js')] : [])], bus: providerBus, registry, log,
   runTimeoutMs: providerTest && CFG.providerRunTimeoutMs ? CFG.providerRunTimeoutMs : undefined });
 host.start().catch(e => log.warn('[providers] the helper did not start:', e.message));
 const connections = new Connections(dbs, { box, registry, host, can: (P, cap) => perms.allowed(P, cap), audit, log });
@@ -429,7 +430,7 @@ const pushWhere = (pred, frame) => {
 };
 const agentProviders = new AgentProviders({ connections, registry, host, bus: providerBus, agents, push: pushWhere, audit, log }).start();
 const attachments = new Attachments(dbs, path.join(DATA, 'attachments'), {
-  limits: () => ({ maxBytes: Number(perms.setting('chat.attachmentMaxMb', '25')) * 1048576, quotaBytes: Number(perms.setting('chat.attachmentQuotaMb', '2048')) * 1048576 }),
+  limits: () => ({ maxBytes: Number(perms.setting('chat.attachmentMaxMb', 'quota')) * 1048576 || null, quotaBytes: Number(perms.setting('chat.attachmentQuotaMb', '2048')) * 1048576 }),
 });
 const references = new References(dbs);
 // an agent's work (docs/features/CHAT.md §13): its job brief, its work notes and the files it knows — what it answers from
@@ -442,6 +443,10 @@ const providerMedia = new ProviderMedia({ dbs, box, dir: path.join(DATA, 'provid
 const chat = new Chat({ media: providerMedia, agents, connections, registry, host, bus: providerBus, sessions: new Sessions(dbs), transcripts: new Transcripts(dbs, { root: path.join(DATA, 'chat'), log }), attachments, references, projects: new Projects(dbs), work,
   agentOk: id => agentOk(id), agentShown: id => agentShown(id), send: sendToAccount, log, seeOf: (account, o) => eyes.ask(account, o), groups,
   inproc: { agentapi: (c, method, params) => agentApiAdapter(agentApi)(c, method, params) } });
+// A manual reconnect must not interrupt a chat; a new send must not race a reconnect.
+chat.reconnecting = agentProviders.reconnecting;
+connections.isAnswering = agentProviders.isAnswering = id => [...chat.runs.values()].some(r => !r.done && !r.uncertain && r.connectionId === String(id));
+
 
 // Notifications (docs/features/CHAT.md §8): what an account is told — kept for its bell, shown on its open pages, pushed
 // to its browsers and phones when it has none open. notifyAccount sends a live frame as before and turns the ones worth
@@ -672,7 +677,7 @@ function worldHomeView() {
 function worldPayload() {
   const home = worldHomeView();   // the installation's default home view (WP1.9, C44); the cache key includes it
   if (!worldCache || worldCache.version !== world.version || worldCache.home !== home) {
-    const body = JSON.stringify({ version: world.version, world: { ...world, home, roofAccess: true }, serverVersion: VERSION });
+    const body = JSON.stringify({ version: world.version, world: { ...world, home, roofAccess: true, roadStudio: true, protectedStreets: true }, serverVersion: VERSION });
     worldCache = { version: world.version, home, body, gz: zlib.gzipSync(body, { level: 6 }) };
   }
   return worldCache;
@@ -704,12 +709,12 @@ const app = {
   // floors added or taken out between others (edit.js bld.floorAdd / bld.floorDel, and their undo): a venue's business
   // follows its floor (before economy.worldChanged syncs the venues, below)
   onFloorsMoved(moves) { const bz = economy?.econ?.parts?.businesses; if (bz) { const n = bz.moveFloors(moves); if (n) log.info?.(`[economy] ${n} venue business${n === 1 ? '' : 'es'} followed ${n === 1 ? 'its floor' : 'their floors'}`); } },
-  onPatches(patches, who) {
+  onPatches(patches, who, { labelsOnly = false } = {}) {
     worldCache = null; peopleCache = {};
     broadcast({ t: 'patch', version: world.version, patches, who });
     if (patches.some(p => p.k === 'bld') && lotsChanged) lotsChanged();   // the lot map's built/vacant states
     if (economy && patches.some(p => p.k === 'bld' || p.k === 'lvl' || p.k === 'level')) economy.worldChanged();   // venues open and close with their floors
-    if (vehicles) { try { vehicles.worldChanged(); } catch (e) { log.error('[vehicles] after an edit', e.message); } }
+    if (vehicles && !labelsOnly) { try { vehicles.worldChanged(); } catch (e) { log.error('[vehicles] after an edit', e.message); } }
     if (players) { try { players.worldChanged(patches); } catch (e) { log.error('[players] after an edit', e.message); } }   // move players out of new walls (C62)
     if (fleet && patches.some(p => p.k === 'wmods' || p.k === 'bld')) { try { fleet.sync(); } catch (e) { log.error('[aircraft] after an edit', e.message); } }   // airports placed, moved, removed
     if (harbour && patches.some(p => p.k === 'wmods')) { try { harbour.sync(); } catch (e) { log.error('[boats] after an edit', e.message); } }   // docks placed, moved, removed

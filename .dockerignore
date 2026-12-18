@@ -5,6 +5,8 @@
 node_modules
 data
 backups
+# Local assistant workspace and backup copies are not product files.
+.openclaw
 logs
 tests
 release.json

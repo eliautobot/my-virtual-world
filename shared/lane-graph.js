@@ -4,6 +4,7 @@
 // moves a driver may make (straight, left from the inner lane, right from the outer lane; a turnaround at a dead end),
 // with the connectors that cross or merge marked as conflicting so only one of them is used at a time. Road ends on a
 // city's edge are "portals", where the city's own lanes link in. Pure data and geometry: VehicleTraffic drives on it.
+import { allows, lanesOf, speedOf, controlAt, permittedPairs, laneKey, defaultLink } from './road-flow.js';
 import { pointAt } from './roads.js';
 import { profileAt, FORMATION } from './island-roads.js';
 
@@ -146,9 +147,10 @@ export function buildLaneGraph(roads, { isPortal = () => false, portalTrim = POR
     }
     for (const { s0, s1, a, b } of iv) {
       if (s1 - s0 < 1) continue;
-      P.lanes.forEach((ln, index) => {
+      lanesOf(P).forEach((ln, index) => {
         for (const dir of [1, -1]) {
-          const lane = new RoadLane({ id: `${r.id}:${Math.round(s0)}:${dir > 0 ? 'f' : 'b'}${index}`, road: r.id, G, prof, off: ln.offset * UM, dir, s0, s1, limit: P.speedLimit, index });
+          if (!allows(r, P, dir)) continue;
+          const lane = new RoadLane({ id: `${r.id}:${Math.round(s0)}:${dir > 0 ? 'f' : 'b'}${index}`, road: r.id, G, prof, off: ln.offset * UM, dir, s0, s1, limit: speedOf(r, P), index });
           roadLanes.push(lane);
           // forward lanes leave cut a and arrive at cut b; backward lanes the other way round
           const [from, to] = dir > 0 ? [a, b] : [b, a];
@@ -167,21 +169,21 @@ export function buildLaneGraph(roads, { isPortal = () => false, portalTrim = POR
       portals.push({ x: j.x, z: j.z, ux: arm.dirX, uz: arm.dirZ, out: leave, in: arrive });
       return;
     }
-    const made = [];
+    const made = [], rule = controlAt(net, j);
+    const custom = rule?.links.length ? new Set(permittedPairs(net, j, rule).map(({ a, b }) => a.key + '>' + b.key)) : null;
+    const key = L => laneKey(L.road, L.dir, L.index);
     // at a signalled junction each lane coming in obeys its approach's light (shared/road-kit.js signalFor)
     if (j.plan?.signalized) for (const A of arrive) { const arm = j.plan.arms.findIndex(x => x.id === A.road && x.along === -A.dir); if (arm >= 0) A.signal = { plan: j.plan, arm }; }
     // a stop sign on an approach (shared/road-kit.js signs): a car comes to a stop at its bar before it goes on
     else if (j.plan?.signs?.length) for (const A of arrive) { const arm = j.plan.arms.findIndex(x => x.id === A.road && x.along === -A.dir); if (arm >= 0 && j.plan.arms[arm].stopSign) A.stopSign = true; }
     for (const A of arrive) {
-      const a = A.end(true), lastA = Math.max(...profiles[net.get(A.road).profile].lanes.map((_, i) => i));
+      const a = A.end(true), countA = lanesOf(net.profileOf(A.road)).length;
       for (const B of leave) {
         const sameRoadBack = B.road === A.road && B.dir !== A.dir && Math.abs((B.dir > 0 ? B.s0 : B.s1) - (A.dir > 0 ? A.s1 : A.s0)) < 0.5;
         if (j.kind === 'end' ? !sameRoadBack || B.index !== A.index : sameRoadBack) continue;
-        const b = B.end(false), dyaw = wrap(yawOf(b.dx, b.dz) - yawOf(a.dx, a.dz)), lastB = Math.max(...profiles[net.get(B.road).profile].lanes.map((_, i) => i));
+        const b = B.end(false), dyaw = wrap(yawOf(b.dx, b.dz) - yawOf(a.dx, a.dz)), countB = lanesOf(net.profileOf(B.road)).length;
         const turn = j.kind === 'end' ? 'around' : Math.abs(dyaw) < 0.45 ? 'straight' : dyaw > 0 ? 'left' : 'right';
-        if (turn === 'straight' && Math.min(A.index, lastB) !== Math.min(B.index, lastA)) continue;
-        if (turn === 'left' && (A.index !== 0 || B.index !== 0)) continue;
-        if (turn === 'right' && (A.index !== lastA || B.index !== lastB)) continue;
+        if (custom ? !custom.has(key(A) + '>' + key(B)) : !defaultLink(j.arms.length === 2 ? 'straight' : turn, A.index, countA, B.index, countB)) continue;
         const pts = turn === 'around' && j.circle ? turnaroundPoints(a, b, j.circle) : connectorPoints(a, b), C = new PathLane({ id: `${j.key}:${A.id}>${B.id}`, pts, limit: curveSpeed(pts, Math.min(A.limit, B.limit)), junction: j.key, from: A, to: B, turn });
         A.next.push(C); B.feeders.push(C); made.push(C); connectors.push(C);
       }

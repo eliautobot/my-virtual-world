@@ -441,6 +441,7 @@ class Builder:
                 other.name = "Rolling hub  /  " + str(i + 1)
                 x, y, z = b["centre"]
                 other.location = (x, -z, y)
+                other.rotation_euler.z = pi if x < 0 else 0
                 if i:
                     other["Studio stream"] = -1
         self.batches.append((part, ob))

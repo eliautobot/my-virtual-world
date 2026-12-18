@@ -870,6 +870,12 @@ function wheels({ pen, steps, panel, patch }) {
       ],
       alloy
     );
+    if (s < 0) {
+      // Inboard bead, uninterrupted barrel and back of the hub, no second face.
+      sweep([[0.127, 0.268], [0.106, 0.259], [-0.036, 0.23]], 0x30353d);
+      sweep([[-0.036, 0.23], [-0.071, 0.012]], 0x464b54);
+      continue;
+    }
     sweep(
       [
         [0.127, 0.268],

@@ -1,4 +1,5 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+// My Virtual Office. Copyright (c) 2026 My Virtual Office. Upstream: GNU AGPL-3.0. This edition: PolyForm Noncommercial 1.0.0 by permission (see LICENSE).
 // Hermes' sub-menu in Agent Providers (docs/features/agent-providers.md §9): its backend, its agents (profiles), models,
 // tools, skills, automations, MCP servers, sessions and every setting it has — what Hermes' own dashboard and Desktop
 // settings offer, through its backend. Every call goes through the server (POST /api/agent-providers/call: the
@@ -11,14 +12,15 @@ export const TABS = Object.freeze([
   { id: 'overview', label: 'Overview', icon: '📊' }, { id: 'agents', label: 'Agents', icon: '🤖' }, { id: 'models', label: 'Models', icon: '🧠' },
   { id: 'tools', label: 'Tools', icon: '🔧' }, { id: 'skills', label: 'Skills', icon: '🧩' }, { id: 'automations', label: 'Automations', icon: '⏰' },
   { id: 'mcp', label: 'MCP servers', icon: '🔌' }, { id: 'sessions', label: 'Sessions', icon: '💬' }, { id: 'settings', label: 'Settings', icon: '⚙️' },
+  { id: 'keys', label: 'Keys', icon: '🔑' },
 ]);
-const PAGES = { overview, agents, models, tools, skills, automations, mcp, sessions, settings };
+const PAGES = { overview, agents, models, tools, skills, automations, mcp, sessions, settings, keys };
 
 /** Draws page `tab` into `el`. ctx: { call(method, params), confirm({ title, rows, details, note, yes }), toast(text, kind), openChat(nativeId, sessionKey) }. */
 export async function render(tab, el, ctx) {
   el.innerHTML = '<p class="hint">Loading…</p>';
   try { await PAGES[tab](el, ctx); }
-  catch (e) { el.innerHTML = `<div class="ap-card bad"><h4>Could not read it</h4><p>${esc(e.message)}</p></div>`; }
+  catch (e) { el.innerHTML = `<div class="ap-card bad"><h4 data-i18n>Could not read it</h4><p>${esc(e.message)}</p></div>`; }
 }
 
 // ------------------------------------------------------------------ small helpers
@@ -51,13 +53,13 @@ async function overview(el, ctx) {
   const c = st.components || {}, m = st.memory || {}, d = st.disk || {};
   const tot = an && (an.totals || an.summary) || null;
   el.innerHTML = `<div class="op-grid">
-    <div class="ap-card"><h4>🤖 Hermes</h4>${kv('Version', st.version)}${kv('Released', st.release_date)}${kv('Overall', st.overall)}${kv('Sign-in', st.auth_required ? 'Engaged (username and password, or OAuth)' : 'This machine only (session token)')}
-      ${kv('Agents', Array.isArray(st.profiles) ? st.profiles.length : '')}${st.can_update_hermes && st.update_available ? '<p class="hint">An update is available: run <code>hermes update</code> on Hermes\' machine. My Virtual World reconnects by itself afterwards.</p>' : ''}</div>
-    <div class="ap-card"><h4>📡 Messaging gateway</h4>${kv('Running', st.gateway_running ? 'Yes' : 'No')}${kv('State', st.gateway_state)}${kv('Mode', st.gateway_mode)}${kv('Agents at work', st.active_agents)}
+    <div class="ap-card"><h4 data-i18n>🤖 Hermes</h4>${kv('Version', st.version)}${kv('Released', st.release_date)}${kv('Overall', st.overall)}${kv('Sign-in', st.auth_required ? 'Engaged (username and password, or OAuth)' : 'This machine only (session token)')}
+      ${kv('Agents', Array.isArray(st.profiles) ? st.profiles.length : '')}${st.can_update_hermes && st.update_available ? '<p class="hint">An update is available: run <code>hermes update</code> on Hermes\' machine. My Virtual Office reconnects by itself afterwards.</p>' : ''}</div>
+    <div class="ap-card"><h4 data-i18n>📡 Messaging gateway</h4>${kv('Running', st.gateway_running ? 'Yes' : 'No')}${kv('State', st.gateway_state)}${kv('Mode', st.gateway_mode)}${kv('Agents at work', st.active_agents)}
       ${kv('Channels', c.platforms ? `${c.platforms.connected ?? 0} of ${c.platforms.configured ?? 0} connected` : '')}${st.gateway_exit_reason ? `<p class="hint op-err">${esc(st.gateway_exit_reason)}</p>` : ''}</div>
-    <div class="ap-card"><h4>🖥️ Machine</h4>${kv('Memory', Number.isFinite(m.system_total_mb) ? `${mb(m.system_total_mb - (m.system_available_mb || 0))} of ${mb(m.system_total_mb)} in use` : m.pressure)}
+    <div class="ap-card"><h4 data-i18n>🖥️ Machine</h4>${kv('Memory', Number.isFinite(m.system_total_mb) ? `${mb(m.system_total_mb - (m.system_available_mb || 0))} of ${mb(m.system_total_mb)} in use` : m.pressure)}
       ${kv('Disk', Number.isFinite(d.total_mb) ? `${mb(d.free_mb)} free of ${mb(d.total_mb)} (${d.pressure})` : '')}${kv('Hermes home', st.hermes_home)}</div>
-    ${tot ? `<div class="ap-card"><h4>📈 Last 30 days</h4>${kv('Sessions', tot.sessions ?? tot.session_count)}${kv('Input tokens', tot.input_tokens)}${kv('Output tokens', tot.output_tokens)}${kv('Cost', Number.isFinite(tot.cost ?? tot.estimated_cost_usd) ? `$${(tot.cost ?? tot.estimated_cost_usd).toFixed(2)}` : '')}</div>` : ''}
+    ${tot ? `<div class="ap-card"><h4 data-i18n>📈 Last 30 days</h4>${kv('Sessions', tot.sessions ?? tot.session_count)}${kv('Input tokens', tot.input_tokens)}${kv('Output tokens', tot.output_tokens)}${kv('Cost', Number.isFinite(tot.cost ?? tot.estimated_cost_usd) ? `$${(tot.cost ?? tot.estimated_cost_usd).toFixed(2)}` : '')}</div>` : ''}
   </div>`;
 }
 
@@ -96,7 +98,7 @@ async function agents(el, ctx) {
     const n = el.querySelector('.op-name').value.trim(), description = el.querySelector('.op-desc').value.trim(), clone = el.querySelector('.op-clone').value;
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(n)) return ctx.toast('A name of letters, digits, - and _', 'bad');
     if (!await ctx.confirm({ title: 'Create an agent', rows: [{ label: 'Hermes profile', from: '', to: n }, ...(description ? [{ label: 'Description', from: '', to: description }] : []), { label: 'Settings', from: '', to: clone ? `copied from ${clone}` : 'fresh' }],
-      note: 'Hermes makes a new profile with its own home folder; it joins the chat window and the city as an agent.' })) return;
+      note: 'Hermes makes a new profile with its own home folder; it joins the chat window as an agent.' })) return;
     if (await act(ctx, e.submitter, () => ctx.call('profiles.create', { name: n, ...(description ? { description } : {}), ...(clone ? { clone_from: clone } : {}) }), `Created ${n}`)) render('agents', el, ctx);
   };
 }
@@ -106,7 +108,7 @@ async function models(el, ctx) {
   const P = await withProfile(el, ctx);
   const r = await ctx.call('models.options', { profile: P.name });
   const provs = (r.providers || []).filter(p => p && (p.authenticated !== false || p.is_current));
-  el.innerHTML = `${P.picker}<div class="ap-card"><h4>In use</h4>${kv('Model', r.model)}${kv('Provider', r.provider)}<p class="hint">New chats of this agent use it; a chat may choose another in the chat window (for that chat only).</p></div>
+  el.innerHTML = `${P.picker}<div class="ap-card"><h4 data-i18n>In use</h4>${kv('Model', r.model)}${kv('Provider', r.provider)}<p class="hint">New chats of this agent use it; a chat may choose another in the chat window (for that chat only).</p></div>
     <input type="search" class="input op-search" placeholder="Search models"><div class="op-models"></div>
     <p class="hint">Sign in to more model providers in Hermes (<code>hermes model</code>, or its dashboard → Models).</p>`;
   const draw = q => {
@@ -224,8 +226,55 @@ async function mcp(el, ctx) {
   });
 }
 
+// ------------------------------------------------------------------ Keys (the office's: Hermes' keys file)
+// env.list names each key and says only whether it is set; no value ever comes back. env.set { profile, key, value } is
+// a change: asked first here (from -> to, the value hidden), then the office passcode if the server wants it again.
+async function keys(el, ctx) {
+  const P = await withProfile(el, ctx);
+  const r = await ctx.call('env.list', { profile: P.name });
+  const list = ((r && r.keys) || []).filter(k => k && typeof k.key === 'string' && k.key);
+  const S = { q: '', all: false, open: '' };
+  el.innerHTML = `${P.picker}<p class="hint">The keys Hermes uses for its model providers and tools. Their values never come back here: each key only shows whether it is set.</p>
+    <div class="row op-keybar"><input class="input op-ksearch" type="search" placeholder="Find a key" aria-label="Find a key">
+      <label class="row"><input type="checkbox" class="op-kall"> Show advanced keys</label><span class="dim op-kcount"></span></div><div class="op-keys"></div>`;
+  pickable(el, ctx, 'keys');
+  const link = u => (/^https?:\/\//i.test(u || '') ? ` · <a href="${esc(u)}" target="_blank" rel="noopener noreferrer">Get one</a>` : '');
+  const editor = k => `<form class="op-inline row op-keyedit"><input class="input op-kval" type="${k.secret === false ? 'text' : 'password'}" autocomplete="new-password" spellcheck="false" maxlength="8192" aria-label="New value for ${esc(k.key)}">
+    <button class="btn small primary" type="submit">Save</button><button type="button" class="btn small" data-do="cancel">Cancel</button></form>`;
+  const row = k => `<div class="op-row op-key" data-key="${esc(k.key)}"><span class="op-main"><b><code>${esc(k.key)}</code></b> <span class="tag${k.set ? ' set' : ''}">${k.set ? 'Set' : 'Not set'}</span>
+      <small>${esc(k.providerLabel || '')}${k.providerLabel && k.description ? ' · ' : ''}${esc(k.description || '')}${link(k.url)}</small>${S.open === k.key ? editor(k) : ''}</span>
+    <span class="op-acts">${S.open === k.key ? '' : `<button type="button" class="btn small" data-do="open">${k.set ? 'Change' : 'Set'}</button>`}</span></div>`;
+  const paint = () => {
+    const q = S.q.trim().toLowerCase();
+    const hit = k => !q || [k.key, k.description, k.providerLabel, k.category].some(t => String(t || '').toLowerCase().includes(q));
+    const rows = list.filter(k => (S.all || !k.advanced || k.set || q) && hit(k));
+    const cats = Array.from(new Set(rows.map(k => k.category || '')));
+    el.querySelector('.op-keys').innerHTML = cats.map(c => `${c ? `<h4>${esc(words(c))}</h4>` : ''}<div class="op-list">${rows.filter(k => (k.category || '') === c).map(row).join('')}</div>`).join('')
+      || `<p class="hint">${list.length ? 'No key matches.' : 'Hermes listed no keys.'}</p>`;
+    el.querySelector('.op-kcount').textContent = `${list.filter(k => k.set).length} of ${list.length} set`;
+  };
+  const save = async b => {
+    const rowEl = b.closest('.op-key'), k = list.find(x => x.key === rowEl.dataset.key), inp = rowEl.querySelector('.op-kval'), value = inp ? inp.value : '';
+    if (!k) return;
+    if (!value) return ctx.toast("Type the key's new value.", 'bad');
+    if (!await ctx.confirm({ title: 'Set a key in Hermes', yes: 'Save', rows: [{ label: k.key, from: k.set ? 'Set' : 'Not set', to: k.secret === false ? value : 'a new value (hidden)' }],
+      note: 'Hermes keeps it in its own keys file. A session that is already open may need a new session to use it.' })) return;
+    const ok = await act(ctx, b, () => ctx.call('env.set', { profile: P.name, key: k.key, value }), `${k.key} is set`);
+    if (inp) inp.value = '';
+    if (ok) { k.set = true; S.open = ''; paint(); }
+  };
+  wire(el, {
+    open: b => { S.open = b.closest('.op-key').dataset.key; paint(); el.querySelector('.op-kval')?.focus(); },
+    cancel: () => { S.open = ''; paint(); },
+  });
+  el.onsubmit = e => { if (e.target.classList?.contains('op-keyedit')) { e.preventDefault(); save(e.target.querySelector('[type="submit"]')); } };
+  el.querySelector('.op-ksearch').oninput = e => { S.q = e.target.value; paint(); };
+  el.querySelector('.op-kall').onchange = e => { S.all = e.target.checked; paint(); };
+  paint();
+}
+
 // ------------------------------------------------------------------ Sessions
-const SOURCE = { myvirtualworld: 'My Virtual World', desktop: 'Hermes Desktop', tui: 'Terminal', cli: 'Terminal', cron: 'Scheduled job', api_server: 'API', telegram: 'Telegram', discord: 'Discord', slack: 'Slack', whatsapp: 'WhatsApp', signal: 'Signal', email: 'Email', sms: 'SMS' };
+const SOURCE = { myvirtualoffice: 'My Virtual Office', myvirtualworld: 'My Virtual World', desktop: 'Hermes Desktop', tui: 'Terminal', cli: 'Terminal', cron: 'Scheduled job', api_server: 'API', telegram: 'Telegram', discord: 'Discord', slack: 'Slack', whatsapp: 'WhatsApp', signal: 'Signal', email: 'Email', sms: 'SMS' };
 async function sessions(el, ctx) {
   const P = await withProfile(el, ctx);
   const r = await ctx.call('sessions.list', { profile: P.name, limit: 100 });
@@ -250,16 +299,16 @@ const at = (o, path) => path.split('.').reduce((v, k) => (v === undefined || v =
 const SECRET = /(^|[._-])(api[_-]?key|key|token|secret|password|passwd|credential|private[_-]?key|client[_-]?secret|cookie|bearer)s?$/i;
 /** The hint this installation suggests for its own chats (Hermes' platform_hints: its sessions here are tagged
  *  'myvirtualworld', a channel Hermes has no built-in hint for). */
-export const OWN_HINT = 'You are chatting in My Virtual World, a graphical chat window. Markdown renders (tables, code, lists). Send a file by writing MEDIA:/absolute/path/to/file on its own line: pictures, video and audio show in the chat; other files become a download.';
+export const OWN_HINT = 'You are chatting in My Virtual Office, a graphical chat window. Markdown renders (tables, code, lists). Send a file by writing MEDIA:/absolute/path/to/file on its own line: pictures, video and audio show in the chat; other files become a download.';
 async function settings(el, ctx) {
   const P = await withProfile(el, ctx);
   const [schema, cfg] = await Promise.all([ctx.call('config.schema', { profile: P.name }), ctx.call('config.get', { profile: P.name })]);
   const fields = schema.fields || {}, order = schema.category_order || [];
   const cats = [...new Set([...order, ...Object.values(fields).map(f => f.category || 'general')])].filter(c => Object.values(fields).some(f => (f.category || 'general') === c));
   const S = { cfg: cfg.config || {}, cat: null, pending: new Map() };
-  const hint = at(S.cfg, 'platform_hints.myvirtualworld');
+  const hint = at(S.cfg, 'platform_hints.myvirtualoffice');
   el.innerHTML = `${P.picker}
-    <div class="ap-card${hint ? '' : ' wait'}"><h4>This chat window, for Hermes</h4><p class="hint">Hermes tells an agent how each channel shows its answers. It has no hint of its own for My Virtual World (its chats here are tagged "myvirtualworld"): ${hint ? 'this agent has one.' : 'add one so the agent knows Markdown renders and files can be sent.'}</p>
+    <div class="ap-card${hint ? '' : ' wait'}"><h4 data-i18n>This chat window, for Hermes</h4><p class="hint">Hermes tells an agent how each channel shows its answers. It has no hint of its own for My Virtual Office (its chats here are tagged "myvirtualoffice"): ${hint ? 'this agent has one.' : 'add one so the agent knows Markdown renders and files can be sent.'}</p>
       ${hint ? '' : '<div class="row"><button type="button" class="btn small primary" data-do="hint">Add the hint</button></div>'}</div>
     <div class="op-set"><nav class="op-secs">${cats.map(c => `<button type="button" class="op-sec" data-do="sec" data-cat="${esc(c)}">${esc(words(c))}</button>`).join('')}</nav>
       <section class="op-pane"><p class="hint">Choose a section. Every change is shown to you before it is saved.</p></section></div>
@@ -286,7 +335,7 @@ async function settings(el, ctx) {
   wire(el, {
     sec: b => open(b.dataset.cat),
     discard: () => { S.pending.clear(); paintBar(); if (S.cat) open(S.cat); },
-    hint: async b => { if (await save(b, { 'platform_hints.myvirtualworld': { replace: OWN_HINT } }, 'Tell Hermes about this chat window', 'Hermes adds it to what this agent is told in its chats here, from their next session on.')) render('settings', el, ctx); },
+    hint: async b => { if (await save(b, { 'platform_hints.myvirtualoffice': { replace: OWN_HINT } }, 'Tell Hermes about this chat window', 'Hermes adds it to what this agent is told in its chats here, from their next session on.')) render('settings', el, ctx); },
     review: async b => {
       const changes = Object.fromEntries([...S.pending].map(([p, x]) => [p, x.value]));
       if (await save(b, changes, 'Save these settings to Hermes', 'Most take effect in new sessions; some need Hermes to restart.')) { S.pending.clear(); paintBar(); if (S.cat) open(S.cat); }

@@ -14,6 +14,7 @@
 //   country roads' poles stand beyond their shoulders); where a road only meets itself, stop signs — on the side
 //   branch where the road carries on through (two-way stop), on every approach where it doesn't (all-way stop).
 //   (lanesPerDir: kept for the record of the old rule, multi-lane or curbed only.)
+import { controlAt, lanesOf, allows, speedOf } from './road-flow.js';
 import { pointAt } from './roads.js';
 import { SIG_CYCLE, PED_WIN } from './constants.js';
 
@@ -34,13 +35,13 @@ const ARC_STEPS = 14;
 export function sectionOf(P) {
   const laneEdge = Math.max(...P.lanes.map(l => l.offset + l.width / 2)) * UM, carriage = P.carriageHalf * UM, gutter = (P.gutter || 0) * UM;
   const curb = (P.curb || 0) * UM, side = (P.sidewalk || 0) * UM, shoulderEnd = carriage - gutter;
-  const lanes = [...P.lanes].map(l => ({ o: l.offset * UM, w: l.width * UM })).sort((a, b) => a.o - b.o);
+  const lanes = lanesOf(P).map(l => ({ o: l.offset * UM, w: l.width * UM })).sort((a, b) => a.o - b.o);
   const laneLines = []; for (let i = 0; i + 1 < lanes.length; i++) laneLines.push((lanes[i].o + lanes[i].w / 2 + lanes[i + 1].o - lanes[i + 1].w / 2) / 2);
   const shoulderW = shoulderEnd - laneEdge;
   return {
-    id: P.id, laneEdge, carriage, outer: P.outerHalf * UM, lanes, laneLines,
+    id: P.id, oneWay: P.oneWay, median: P.highway && !P.oneWay ? P.centre * UM / 2 : 0, laneEdge, carriage, outer: P.outerHalf * UM, lanes, laneLines,
     centre: P.centreLine || (lanes.length >= 2 ? 'double' : 'dashed'),
-    shoulder: shoulderW > 0.05 ? { o0: laneEdge, o1: shoulderEnd, kind: P.parking ? 'parking' : curb > 0 ? 'paved' : 'gravel' } : null,
+    shoulder: shoulderW > 0.05 ? { o0: laneEdge, o1: shoulderEnd, kind: P.parking ? 'parking' : curb > 0 || P.highway ? 'paved' : 'gravel' } : null,
     gutter: gutter > 0 ? { o0: shoulderEnd, o1: carriage } : null,
     curb: curb > 0 ? { o0: carriage, o1: carriage + curb } : null,
     sidewalk: side > 0 ? { o0: carriage + curb, o1: carriage + curb + side } : null,
@@ -57,6 +58,17 @@ export function returnRadius(a, b) {
 }
 
 // ---------------------------------------------------------------- junction plans
+// Spend only the original 34-second vehicle window. Do not move the
+// 20-second pedestrian scramble or its offset: walks already in progress,
+// curb returns, stop bars and the diagonal crossings stay valid.
+function cityTiming(bias) {
+  if (!bias) return null;
+  const split = bias === 'streets' ? 14 : bias === 'avenues' ? 20 : 17;
+  const left = bias === 'left' ? 6 : 4;
+  const axis = (a,b) => ({ g:[a,b-left-3], y:[b-left-3,b-left-1], l:[b-left-1,b-1] });
+  return { cycle:SIG_CYCLE, axes:[axis(0,split),axis(split,PED_WIN[0])], ped:PED_WIN, flash:46 };
+}
+
 /**
  * The plan of every junction of a RoadNetwork where two or more roads (or one road's two ends) meet:
  * { key, x, z, kind, arms: [{ id, s, d (out of the junction), n (left of d), along, sec, mouth (m from the centre
@@ -71,7 +83,20 @@ export function junctionPlans(net, profiles, { skip = () => false, rules = () =>
   for (const j of net.junctions()) {
     if (j.kind === 'end' || j.kind === 'joint' || skip(j)) continue;
     if (j.arms.length < 2) continue;
-    const plan = planJunction(net, profiles, j, rules(j) || {});
+    const opts = rules(j) || {}, rule = controlAt(net, j), mode = rule?.mode;
+    if (opts.scramble && mode) {
+      // On the fixed grid stop signs are phased, not unsignalized. A signed
+      // approach must stop before entering on its turn, never on WALK.
+      opts.timing = cityTiming(rule.bias);
+      opts.phasedStop = mode === 'stop' || mode === 'priority';
+      opts.stopAll = mode === 'stop';
+    } else if (mode && mode !== 'auto') {
+      opts.signalized = mode === 'signal';
+      opts.stopAll = mode === 'stop';
+      // A manual signal uses the standard cycle, not module gate timing.
+      delete opts.timing; delete opts.phaseOf;
+    }
+    const plan = planJunction(net, profiles, j, opts);
     if (plan) out.push(plan);
   }
   return out;
@@ -86,7 +111,7 @@ function planJunction(net, profiles, j, rules = {}) {
   const arms = [...j.arms].sort((a, b) => a.angle - b.angle).map(a => {
     const G = net.geometry(a.id), t = pointAt(G, a.s, {}), along = a.dirX * t.dx + a.dirZ * t.dz >= 0 ? 1 : -1;
     const P = profiles[net.get(a.id).profile];
-    return { id: a.id, s: a.s, d: { x: a.dirX, z: a.dirZ }, n: { x: -a.dirZ, z: a.dirX }, along, angle: a.angle, sec: sectionOf(P), rank: P.lanes.length * 1000 + (P.speedLimit || 0), mouth: 0 };
+    return { id: a.id, s: a.s, d: { x: a.dirX, z: a.dirZ }, n: { x: -a.dirZ, z: a.dirX }, along, angle: a.angle, sec: sectionOf(P), incoming: allows(net.get(a.id), P, -along), rank: lanesOf(P).length * 1000 + speedOf(net.get(a.id), P), mouth: 0 };
   });
   const N = arms.length, corners = [];
   for (let i = 0; i < N; i++) {
@@ -162,11 +187,12 @@ function planJunction(net, profiles, j, rules = {}) {
   // without signals: a stop sign on each approach that gives way — the through road is the busiest pair of arms facing
   // each other (more lanes, then the faster road); with no such pair, every approach stops (all-way)
   let through = null;
-  if (!signalized && N >= 3) {
+  const signed = !signalized || rules.phasedStop;
+  if (signed && N >= 3 && !rules.stopAll) {
     const opp = (a, b) => Math.abs(Math.abs(((a.angle - b.angle) % TAU + TAU) % TAU - Math.PI)) < 0.5;
     for (let i = 0; i < N; i++) for (let k = i + 1; k < N; k++) if (opp(arms[i], arms[k])) { const r = Math.min(arms[i].rank, arms[k].rank) + (arms[i].id === arms[k].id ? 0.5 : 0); if (!through || r > through.r) through = { i, k, r }; }
   }
-  const allWay = !signalized && N >= 3 && !through;
+  const allWay = signed && N >= 3 && !through;
   arms.forEach((A, i) => {
     const left = corners[i], right = corners[(i - 1 + N) % N];
     const walkable = !!(left.bands.sidewalk && right.bands.sidewalk) && A.sec.raised;
@@ -176,7 +202,8 @@ function planJunction(net, profiles, j, rules = {}) {
     // them), so the lanes coming in end there too (A.stopAt: where a car's front stops, shared/lane-graph.js)
     const armAt = A.mouth + 1.2, sb0 = walkable ? Math.max(cw0 + CROSSWALK_W + 0.6, rules.crosswalkAt !== undefined ? 0 : A.mouth + 0.3) : A.mouth + 0.6;
     const sb = signalized ? Math.max(sb0, armAt + 2.2) : sb0;
-    const sign = !signalized && N >= 3 && (allWay || (i !== through.i && i !== through.k));
+    if (!A.incoming) return;
+    const sign = signed && N >= 3 && (allWay || (i !== through.i && i !== through.k));
     if (signalized || sign) A.stopAt = sb + 0.75;
     if (sign) {
       // the sign on the right of the lanes coming in, at the stop bar, facing the traffic
@@ -184,7 +211,8 @@ function planJunction(net, profiles, j, rules = {}) {
       const p = add(add(C, A.d, sb + 0.4), A.n, -(A.sec.carriage + (A.sec.curb ? 0.55 : 1.3)));
       signs.push({ arm: i, x: p.x, z: p.z, yaw: Math.atan2(A.d.x, A.d.z), allWay, raised: A.sec.raised });
     }
-    stops.push({ arm: i, poly: across(C, A, sb, sb + 0.45, -A.sec.laneEdge, -0.12) });   // the lanes coming in are right of travel: −n
+    if (signalized || sign || (!rules.stopAll && rules.signalized !== false && !A.sec.oneWay))
+      stops.push({ arm: i, poly: across(C, A, sb, sb + 0.45, -A.sec.laneEdge, A.sec.oneWay ? A.sec.laneEdge : -(A.sec.median || 0.12)) });   // the lanes coming in are right of travel: −n
     if (signalized) {
       // a pole on the corner of the incoming lanes' side, its mast arm reaching over all of them (past the innermost
       // lane's head, so no head hangs in the air)

@@ -150,6 +150,7 @@ export class TaxiModels {
     r.open+=Math.max(-step,Math.min(step,Number(open)-r.open));r.at=this.now;
     animate(r.root,r.open*r.open*(3-2*r.open),spin,r.steer);
     r.display(label || (open?'Welcome aboard':'In service'));
+    return r.root;
   }
   end() {
     for (const mesh of this.far.values())if(mesh.count)mesh.instanceMatrix.needsUpdate=true;

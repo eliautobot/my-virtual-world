@@ -301,7 +301,7 @@ function blades(f, kind) {
   for (let k = 0; k < n; k++) {
     const a = k / n * TAU + r() * 0.54, u = Math.cos(a), v = Math.sin(a), d = 0.025 + r() * (reed ? 0.26 : 0.14);
     const h = reed ? 0.84 + 0.86 * r() : (sea ? 0.55 : 0.39) + 0.48 * r();
-    const lean = (reed ? 0.1 : 0.16) + r() * (sea ? 0.25 : 0.42);
+    const lean = sea ? .035+.082*r() : (reed ? 0.1 : 0.16) + r()*.42;
     const width = (reed ? 0.038 : 0.027) + 0.017 * r();
     const vert = (t, reach, side, colour) => {
       f.c = [...colour, 1];
@@ -310,7 +310,16 @@ function blades(f, kind) {
         u * 0.34 - v * side * 0.24, 1, v * 0.34 + u * side * 0.24, 1 + side * 0.085);
     };
     let l = vert(0, 0, -1, root), q = vert(0, 0, 1, root);
-    if (sea || reed || k % 4 === 0) {
+    if (sea) {
+      // More sections for the short sand-bed ribbons. The current sets
+      // the lean in world space; here the leaves only fan at the sheath.
+      for (let j = 1; j <= 5; j++) {
+        const t=j/6, w=.69+.26*Math.sin(Math.PI*t)-.43*t*t;
+        const c=root.map((v,i)=>(1-t)*v+t*tip[i]);
+        const ml=vert(t,t*t,-w,c),mr=vert(t,t*t,w,c);
+        f.tri(l,q,ml); f.tri(ml,q,mr); l=ml; q=mr;
+      }
+    } else if (reed || k % 4 === 0) {
       const ml = vert(0.62, 0.31, -0.71, mid), mr = vert(0.62, 0.31, 0.71, mid);
       f.tri(l, q, ml); f.tri(ml, q, mr); l = ml; q = mr;
     }

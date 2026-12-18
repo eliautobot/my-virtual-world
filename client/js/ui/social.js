@@ -195,6 +195,8 @@ function onChat(m) {
 }
 function onKey(e) {
   if (e.key !== 'Enter' || e.ctrlKey || e.metaKey || e.altKey) return;
+  // Enter on a focused HUD button or in the Play dropdown activates it, not proximity chat.
+  if (app.focus?.menu || e.target?.closest?.('#focus-hud button, [data-focus-party], #party button, .party-menu button, .cv-menu button')) return;
   const t = e.target;
   if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
   if (t?.closest?.('.psc-view')) return;   // (typing on an agent's own screen: its keys — provider-screen.js)

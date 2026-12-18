@@ -267,15 +267,17 @@ const response = `
   #endif
 `;
 function nearFinish(original, paint, build) {
-  const satin = build?.finish === 1,
-    pearl = build?.finish === 2;
+  const [metalness, roughness, clearcoat, clearcoatRoughness] = [
+    [0.39, 0.29, 0.77, 0.225],
+    [0.095, 0.78, 0.065, 0.53],
+    [0.68, 0.178, 0.77, 0.225],
+    [0.02, 0.94, 0.015, 0.81],
+    [0.84, 0.4, 0.23, 0.36],
+    [0.25, 0.135, 1, 0.095],
+    [0.48, 0.245, 0.88, 0.18],
+  ][build?.finish || 0];
   const mat = paint
-    ? new T.MeshPhysicalMaterial({
-        metalness: satin ? 0.095 : pearl ? 0.68 : 0.39,
-        roughness: satin ? 0.78 : pearl ? 0.178 : 0.29,
-        clearcoat: satin ? 0.065 : 0.77,
-        clearcoatRoughness: satin ? 0.53 : 0.225,
-      })
+    ? new T.MeshPhysicalMaterial({ metalness, roughness, clearcoat, clearcoatRoughness })
     : new T.MeshStandardMaterial();
   mat.color.copy(original.color);
   mat.vertexColors = true;
@@ -328,7 +330,7 @@ class Studio {
     }
     return this.pending;
   }
-  bind(parts, build, wheels) {
+  bind(parts, build, wheels, clearBrake) {
     const street = parts.map((p) => p.geometry),
       rolling = wheels?.geometry;
     const meshes = [parts[0], parts[1], ...(!build?.rim && wheels ? [wheels] : [])];
@@ -349,6 +351,7 @@ class Studio {
           for (const [k, a] of Object.entries(p.attributes)) g.setAttribute(k, a);
           for (const k of ['iOpen', 'iTrim']) g.setAttribute(k, base.attributes[k]);
           g.setIndex(p.index);
+          if (i === 1) clearBrake?.(g);
           g.boundingBox = p.boundingBox;
           g.boundingSphere = p.boundingSphere;
           return g;

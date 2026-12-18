@@ -1,4 +1,6 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+import { RUN_SPEED } from '/shared/playernav.js';
+import { SPRINT_SPEED } from '/shared/vitals.js';
 import { onRoof } from '/shared/constants.js';
 // Agents: evaluates every server motion plan each frame (piecewise-linear segments in absolute sim time), decides who
 // is visible (outdoors, parks, the focused floor), animates them (gait phase locked to distance travelled, clip
@@ -10,7 +12,8 @@ import { InteractionPoses } from './interaction-pose.js';
 import { Characters } from './characters.js';
 import { bubbleClip } from './charClips.js';
 import { FACE_SHIFT, FaceDirector } from './face-director.js';
-import { CLIP, CLIP_NAMES, CLIP_DUR, CLIP_STRIDE } from './anim.js';
+import { blendMotion, stepPhase } from './motion-blend.js';
+import { CLIP, CLIP_NAMES, CLIP_DUR, CLIP_STRIDE, onFoot } from './anim.js';
 import { holdClip, eatClip } from './char-props.js';
 import { FoodTable, sideDrink } from './food-table.js';
 import { ContactShadows } from './contact-shadows.js';
@@ -25,8 +28,8 @@ export const PLAYER_APP = 12000;
  *  after the players' (player/remote.js counts up from PLAYER_APP + 1). */
 export const EVENT_APP = PLAYER_APP + 4000;
 const LOOK_AT_PHONE = new Set([USE_ID.task_phone]);   // (working on a task by phone: always looking at it, never a call)
-const GAIT_V = new Float32Array(64);
-GAIT_V[CLIP.walk] = GAIT_V[CLIP.walk_hold] = GAIT_V[CLIP.walk_phone] = 1.35; GAIT_V[CLIP.run] = 3.4; GAIT_V[CLIP.jog] = 2.6;
+const GAIT_V = new Float32Array(CLIP_NAMES.length);
+GAIT_V[CLIP.walk] = GAIT_V[CLIP.walk_hold] = GAIT_V[CLIP.walk_phone] = 1.35; GAIT_V[CLIP.run] = 3.4; GAIT_V[CLIP.jog] = 2.6; GAIT_V[CLIP.sprint] = SPRINT_SPEED;
 const FADE = 0.28, TAU = Math.PI * 2;
 // A bartender makes a drink when someone orders (2026-10-24, the product owner: "bar tenders should be mixing drinks only
 // when ordered"): someone sitting down at a bar (a stool: sit_high) orders; the nearest bartender within ORDER_R on that
@@ -56,6 +59,7 @@ export class Agents {
     this.stats = { out: 0, inside: 0, moving: 0, under: 0, drawn: 0 };
     this.extra = [];
     this.chars.gestures = new InteractionPoses();
+    this.motion = []; // allocated once per drawn agent, not per frame
     this.panelReach = new Map(); // visual-only front-panel stance (furniture-motion.js)
     this.operators = [];   // stationary people on visible levels, even just behind the close-up camera
     this.parkB = new Uint8Array(0);
@@ -93,10 +97,10 @@ export class Agents {
     this.ctx = grow(this.ctx, Int32Array); this.vis = grow(this.vis, Uint8Array); this.use = grow(this.use, Uint8Array);
     this.fl = grow(this.fl, Uint8Array); this.mov = grow(this.mov, Uint8Array);
     this.fx = grow(this.fx, Float32Array); this.fz = grow(this.fz, Float32Array); this.fy = grow(this.fy, Float32Array);
-    this.clip = grow(this.clip, Int16Array); this.pclip = grow(this.pclip, Int16Array);
-    this.pph = grow(this.pph, Float32Array); this.lph = grow(this.lph, Float32Array);
-    this.fadeT = grow(this.fadeT, Float64Array); this.last = grow(this.last, Int32Array); this.carF = grow(this.carF, Int32Array);
-    for (let i = old; i < m; i++) { this.fx[i] = NaN; this.clip[i] = -1; this.ctx[i] = -2; this.last[i] = -9; this.fadeT[i] = -1e9; this.carF[i] = -9; }
+    this.clip = grow(this.clip, Int16Array);
+    this.lph = grow(this.lph, Float32Array);
+    this.last = grow(this.last, Int32Array); this.carF = grow(this.carF, Int32Array);
+    for (let i = old; i < m; i++) { this.fx[i] = NaN; this.clip[i] = -1; this.ctx[i] = -2; this.last[i] = -9; this.carF[i] = -9; }
     this.drawn = new Int32Array(m);
     this.n = m;
   }
@@ -227,6 +231,7 @@ export class Agents {
         x += ox; y += oy; z += oz;
       }
       if (this.carSeats?.replacing.has(i)) { this.fl[i] = fl; this.vis[i] = 0; under++; continue; }
+      const lastX = this.rx[i], lastZ = this.rz[i];
       this.rx[i] = x; this.ry[i] = y; this.rz[i] = z;
       this.ctx[i] = c; this.use[i] = p.use[k]; this.fl[i] = fl;
       const segLen = p.d0[k + 1] - p.d0[k];
@@ -270,7 +275,8 @@ export class Agents {
       // yaw
       const target = F ? F.yaw : p.yaw[k];
       let yw;
-      if (this.last[i] !== frame - 1) yw = target;
+      if(contact?.swim)yw=contact.yaw;
+      else if (this.last[i] !== frame - 1) yw = target;
       else { yw = this.yaw[i]; let d = target - yw; d -= Math.round(d / TAU) * TAU; yw += d * ky; }
       const wasDrawn = this.last[i] === frame - 1;
       this.yaw[i] = yw; this.last[i] = frame;
@@ -290,21 +296,27 @@ export class Agents {
       else if (a === CLIP.dj && S.radioTalk?.size && S.radioTalk.has(i)) a = CLIP.talk;   // the studio's DJ at the decks, their line on air (2026-10-28)
       let ph;
       if (contact?.swim) a = !contact.bracing && (mv || F?.clip === CLIP.swim) ? CLIP.swim : CLIP.swim_idle;
+      // Match the server's sprint segment (server/companions/vitals.js).
+      // Never infer a sprint from the camera rate, a warp or a hit reaction.
+      if (!F && a === CLIP.run && !(fl & F_SNAP) && segLen > .02 &&
+          T[k + 1] > T[k] && segLen > (RUN_SPEED + .01) * (T[k + 1] - T[k])) a = CLIP.sprint;
       const stride = CLIP_STRIDE[a];
-      if (stride > 0) ph = (segLen > 0.02 && u < 1 ? (p.d0[k] + segLen * u) / stride : t * GAIT_V[a] / stride) + (i * 0.618034) % 1;
+      const motion = this.motion[i] ??= {};
+      const inStride = !F && wasDrawn && !(fl & F_SNAP) && segLen > .02;
+      const travel = inStride && (onFoot(a) || onFoot(motion.clip)) ? Math.hypot(x - lastX, z - lastZ) : 0;
+      if (inStride && onFoot(a) && (onFoot(motion.clip) || (motion.w && onFoot(motion.pclip))))
+        ph = stepPhase(motion, a, travel);
+      else if (stride > 0) ph = (segLen > 0.02 && u < 1 ? (p.d0[k] + segLen * u) / stride : t * GAIT_V[a] / stride) + (i * 0.618034) % 1;
       else ph = phAt >= 0 ? phAt : t / Math.max(0.3, CLIP_DUR[a]) + (i * 0.381966) % 1;
       ph -= Math.floor(ph);
-      if (a !== this.clip[i]) {
-        if (this.clip[i] >= 0 && wasDrawn && !(fl & F_SNAP)) { this.pclip[i] = this.clip[i]; this.pph[i] = this.lph[i]; this.fadeT[i] = now; }
-        else this.fadeT[i] = -1e9;
-        this.clip[i] = a;
-      }
-      this.lph[i] = ph;
-      let w = Math.max(0, 1 - (now - this.fadeT[i]) / FADE);
+      blendMotion(motion, a, ph, now, travel, !wasDrawn || !!(fl & F_SNAP), FADE);
+      this.clip[i] = a = motion.clip;
+      this.lph[i] = ph = motion.ph;
+      let w = motion.w;
       // A contact step is a render offset only. Keep rx/rz, plan, clip
       // history, player input and seat anchors at their canonical positions.
       const step = c === -1 && this.hitSteps?.size && this.hitSteps.get(i);
-      let blend = w > 0 ? this.pclip[i] : a, blendPhase = this.pph[i];
+      let blend = w > 0 ? motion.pclip : a, blendPhase = motion.pph;
       if (step) {
         x += step.x; z += step.z;
         yw += Math.atan2(Math.sin(step.face - yw), Math.cos(step.face - yw)) * step.weight;
@@ -318,7 +330,7 @@ export class Agents {
       const row = !ghost && lod < 2 && d2 < 16 * 16
         ? this.faces.track(i, !!S.people?.[i]?.v, x, y, z, yw, c, CLIP_NAMES[a], S.says?.get(i), S.expressions?.get(i)) : 0;
       chars.close = d2 < LC;
-      const stationTools = chars.push(lod, x, y, z, yw, a, ph, blend, blendPhase, w, i, prop, (i === sel ? 2 : i === hov ? 1 : 0) | (indoor ? 4 : 0) | (row << FACE_SHIFT), item, ghost);
+      const stationTools = chars.push(lod, x, y, z, yw, a, ph, blend, blendPhase, w, i, prop, (i === sel ? 2 : i === hov ? 1 : 0) | (indoor ? 4 : 0) | (row << FACE_SHIFT), item, ghost, 0, contact?.swim ? contact.fins : undefined);
       chars.close = false;
       if (lod < 2 && !ghost && (indoor ? blobIn : blobOut)) this.blobs.add(x, y, z, indoor);
       if (!stationTools && item && lod < 2) {
@@ -340,7 +352,7 @@ export class Agents {
       const dx = e.x - cp.x, dy = e.y + 0.9 - cp.y, dz = e.z - cp.z, d2 = dx * dx + dy * dy + dz * dz;
       const lod = d2 < L0own ? 0 : d2 < L1 ? 1 : 2;   // (a player: a model of their own)
       const stationTools = chars.push(lod, e.x, e.y, e.z, e.yaw, e.clip, e.ph, e.pclip ?? e.clip, e.pph ?? 0, e.w ?? 0, e.app, e.prop || 0, e.flags || 0, e.item || 0, false, 0, e.swimTilt, e.diveKit);
-      if (lod < 2 && ((e.flags & 4) ? blobIn : blobOut)) this.blobs.add(e.x, e.y, e.z, !!(e.flags & 4));
+      if (lod < 2 && e.shadowY !== null && ((e.flags & 4) ? blobIn : blobOut)) this.blobs.add(e.x, e.shadowY ?? e.y, e.z, !!(e.flags & 4));
       // (a player's meal at their seat — player/meals.js: the plate in front of them, as a resident's)
       if (!stationTools && e.food && lod < 2) this.food.place(e.x, e.y, e.z, e.yaw, e.raw ?? e.clip, e.clip, e.food, e.food2 || 0);
     }

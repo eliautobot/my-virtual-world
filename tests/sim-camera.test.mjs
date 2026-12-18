@@ -31,6 +31,37 @@ function rig({ w = 1152, h = 720, floor = 0, room = true, surface = 0, dist = 1 
 }
 const near = (x, y, eps = 1e-5) => assert.ok(Math.abs(x - y) < eps, x + ' should be near ' + y);
 
+test('swim: the chase arm rolls through the waterline without leveling the swim command',()=>{
+  for(const dist of [3.9,13]){
+    const {c,cam,terrain,tick}=rig({dist,room:false});
+    const wet={level:0,kind:'sea'};
+    terrain.ground={height:()=>-22,water:()=>wet};
+    cam.swimWater=wet;cam.surfaceSwim=true;
+    cam.follow=()=>({x:0,y:-cam.swimDepth,z:0});
+    cam.swimDepth=0;cam.swimRise=0;
+    cam.pitch=cam.goalPitch=.86;tick();
+    let prev=c.position.clone(),jump=0;
+    const step=()=>{
+      tick(1);jump=Math.max(jump,c.position.distanceTo(prev));prev.copy(c.position);
+    };
+    cam.swimView=true;cam.surfaceSwim=false;
+    for(let i=1;i<=170;i++){
+      cam.swimDepth=i*.04;cam.swimRise=-2.4;step();
+    }
+    assert.ok(c.position.y< -2);near(cam.pitch,.86);near(cam.goalPitch,.86);
+    cam.goalPitch=-1.03;cam.swimRise=0;tick(60);prev.copy(c.position);
+    for(let i=169;i>=4;i--){
+      cam.swimDepth=i*.04;cam.swimRise=2.4;step();
+    }
+    cam.swimView=false;cam.surfaceSwim=true;cam.swimDepth=0;cam.goalPitch=.12;
+    for(let i=0;i<95;i++)step();
+    assert.ok(c.position.y>=1.32);
+    assert.ok(jump<.42,'largest frame travel '+jump+' m with '+dist+' m orbit');
+    cam.swimWater=null;cam.surfaceSwim=false;tick(1);
+    assert.equal(cam.waterPitch,null);
+  }
+});
+
 test('Sim: the actual reception monitor fits at a shallow angle on floor 1, upstairs and on a phone', () => {
   for (const floor of [floorAt({}, 0), floorAt({}, 2)]) {
     for (const [w, h, dist] of [[1152, 720, 0.85], [390, 844, 2.15]]) {

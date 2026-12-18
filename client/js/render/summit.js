@@ -1023,22 +1023,6 @@ function wheel({ pen, patch, panel, steps }) {
       ],
       metal
     );
-    strip(
-      [
-        [0.154, 0.244],
-        [0.069, 0.212],
-        [0.073, 0.064],
-      ],
-      ink
-    );
-    strip(
-      [
-        [0.098, 0.205],
-        [0.101, 0.055],
-      ],
-      0x32353b,
-      steps(16, 0, Math.PI * 2)
-    );
     // Directional shoulder blocks wrap onto the crown. Share the vertices
     // of the side and tread faces to keep the four rolling wheels cheap.
     for (let j = 0; j < 24; j++) {
@@ -1056,6 +1040,28 @@ function wheel({ pen, patch, panel, steps }) {
         s > 0
       );
     }
+    if (s < 0) {
+      // Inboard bead, uninterrupted barrel and back of the hub, no second face.
+      strip([[0.154, 0.244], [0.133, 0.235], [-0.069, 0.212]], 0x30353d);
+      strip([[-0.069, 0.212], [-0.068, 0.012]], 0x464b54);
+      continue;
+    }
+    strip(
+      [
+        [0.154, 0.244],
+        [0.069, 0.212],
+        [0.073, 0.064],
+      ],
+      ink
+    );
+    strip(
+      [
+        [0.098, 0.205],
+        [0.101, 0.055],
+      ],
+      0x32353b,
+      steps(16, 0, Math.PI * 2)
+    );
     for (let i = 0; i < 6; i++) {
       const t = circle[4 * i],
         q = (r, a, x) => p(r, t + a, x);

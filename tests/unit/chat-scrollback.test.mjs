@@ -2,6 +2,7 @@
 // Exercise the real history coordinator and translators without an external provider.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { fileEcho } from '../../server/providers/file-drop.js';
 import { Chat } from '../../server/chat/chat.js';
 import { HistoryTickets } from '../../server/chat/scrollback.js';
 import { Sessions } from '../../server/chat/sessions.js';
@@ -156,4 +157,81 @@ test('pagination state is bounded and scoped', () => {
   assert.equal(tickets.read('a', first).position.id, 2);
   for (let i = 0; i < 2048; i++) tickets.issue('a', 'mirror', { id: i });
   assert.equal(tickets.read('a', first), null);
+});
+
+function localFile(name) {
+  return { meta: { attachments: [{ name }], fileDelivery: { native: 1, shared: 0 } } };
+}
+const chips = rows => rows.filter(m => m.role === 'user').map(m =>
+  [m.meta?.attachments?.[0]?.name || null, m.meta?.fileDelivery?.native || 0]);
+
+test('a repeated prompt counts preceding and intervening plain turns before restoring local upload receipts', async t => {
+  const rows = [1, 2, 3, 4].map(i => ({ ...raw(i), content:'same' }));
+  const { read, add } = fixture(t, 'openclaw', gateway(async () => ({ messages: rows })));
+  add('same', 985); add('same', 1980, localFile('model.zip')); add('same', 2990); add('same', 3980, localFile('pic.jpg'));
+  assert.deepEqual(chips((await read(null, 8)).messages), [[null,0], ['model.zip',1], [null,0], ['pic.jpg',1]]);
+});
+
+test('a partial, extra or rewritten repeated turn never steals a receipt', async t => {
+  const rows = [1, 2].map(i => ({ ...raw(i), content:'same' }));
+  const { read, add } = fixture(t, 'openclaw', gateway(async () => ({ messages: rows })));
+  add('same', 985); add('same', 1980, localFile('photo.png'));
+  rows.pop();
+  assert.deepEqual(chips((await read()).messages), [[null,0]]);
+  rows.push({ ...raw(2), content:'same' }, { ...raw(3), content:'same' });
+  assert.deepEqual(chips((await read()).messages), [[null,0],[null,0],[null,0]]);
+  rows[1].content='edited';
+  rows.pop();
+  assert.deepEqual(chips((await read()).messages), [[null,0],[null,0]]);
+});
+
+test('a provider append between pages does not move an upload to the same plain prompt on another page', async t => {
+  const rows = [1, 2, 3, 4, 5, 6].map(i => ({ ...raw(i), content:'same' }));
+  const { read, add } = fixture(t, 'openclaw', gateway(async (_, { offset, limit }) => {
+    const end = rows.length - offset;
+    return { sessionId:'s', messages:rows.slice(Math.max(0,end-limit),end), hasMore:end>limit, nextOffset:offset+limit };
+  }));
+  for (let i=1; i<=6; i++) add('same', i*1000-10, i===2 || i===5 ? localFile('file'+i) : undefined);
+  const a=await read(null,2);
+  rows.push({ ...raw(7), content:'same' });
+  const all=[...a.messages];
+  let next=a.before;
+  for(let n=0;next && n<6;n++) {
+    const page=await read(next,2);
+    all.unshift(...page.messages);
+    next=page.before;
+  }
+  assert.equal(next,null);
+  assert.deepEqual(chips(all), [[null,0],['file2',1],[null,0],[null,0],['file5',1],[null,0]]);
+});
+
+test('equal timestamps split across pages suppress ambiguous local receipts rather than moving them', async t => {
+  const rows=[1,2].map(i=>({ ...raw(i), content:'same', timestamp:1000 }));
+  const { read, add }=fixture(t, 'openclaw', gateway(async () => ({ messages:rows })));
+  add('same',1000);add('same',1000,localFile('second'));
+  const a=await read(null,1), b=await read(a.before,1);
+  assert.deepEqual(chips([...b.messages,...a.messages]),[[null,0],[null,0]]);
+});
+
+test('an upload followed by identical plain text keeps its original receipt even with a provider echo', async t => {
+  const rows = [{ ...raw(1), content: 'same with a native file reference' }, { ...raw(2), content: 'same' }];
+  const { read, add } = fixture(t, 'openclaw', gateway(async () => ({ messages: rows })));
+  const first = localFile('first.blend');
+  first.meta.fileEcho = fileEcho(rows[0].content);
+  add('same', 990, first);
+  add('same', 1990);
+  const page = await read();
+  assert.deepEqual(texts(page), ['same', 'same']);
+  assert.deepEqual(chips(page.messages), [['first.blend', 1], [null, 0]]);
+  rows[0].content = 'same';
+  assert.deepEqual(chips((await read()).messages), [['first.blend', 1], [null, 0]]);
+});
+
+test('a truncated preview cannot claim a file just because the visible text is the same', async t => {
+  const row = { ...raw(1), content: 'same', __openclaw: { id: 'native-1', truncated: true, reason: 'display-cap' } };
+  const { read, add } = fixture(t, 'openclaw', gateway(async () => ({ messages: [row] })));
+  add('same', 980, localFile('private.zip'));
+  const page = await read();
+  assert.equal(page.messages[0].meta.historyPreview, true);
+  assert.deepEqual(chips(page.messages), [[null, 0]]);
 });

@@ -12,6 +12,7 @@ import { handover, borders, signS, signOffset, lotExit } from './showroom.js';
 import { makeGrid } from './city.js';
 import { GROUND_Y } from './constants.js';
 import { CATALOG } from './catalog.js';
+import { squareCityApproach } from './module-roads.js';
 import { PAD, STRUCTURES, DOOR, ROAD_END, AIRCRAFT_SOLIDS, SURFACES as AIRPORT_SURFACES, LANDSIDE, toWorldAt, toFrame, rectAt, standsAt } from './airport-layout.js';
 import { RADIO_PAD, RADIO_STUDIO, RADIO_TOWER, RADIO_DOOR, RADIO_ROAD_END, RADIO_SURFACES, RADIO_PARKING, RADIO_DRIVE } from './radio-layout.js';
 import { ARTC_PAD, ARTC_HALL, ARTC_DOOR, ARTC_ROAD_END, ARTC_SURFACES, ARTC_FLOORS, ARTC_PRISM, ARTC_FOUNTAIN, ARTC_BEDS, ARTC_BOARD, prismFrontS } from './artcenter-layout.js';
@@ -265,9 +266,13 @@ export function accessRoadPath(m, roads, o = {}) {
   const needOf = P => { if (!o.heightAt || !Number.isFinite(level)) return 0; const q = P.at(-1); return Math.abs(o.heightAt(q.x, q.z) - level) / (ACCESS_GRADE * 0.85); };
   const pick = () => {
     if (!cands.length) return null;
-    if (!o.heightAt || !Number.isFinite(level)) return cands[0];
+    // Fit the final perpendicular approach BEFORE testing the grade.
+    // Do not shorten or divert a route after it has passed the checks.
+    const fitted = roads.target ? cands.map(P => squareCityApproach(P,roads)).filter(Boolean) : cands;
+    if (!fitted.length) return null;
+    if (!o.heightAt || !Number.isFinite(level)) return fitted[0];
     let best = null;
-    for (const P of cands) {
+    for (const P of fitted) {
       const q = P.at(-1), lie = lieOf(P, o.heightAt, level, o.heightAt(q.x, q.z));
       if (lie.ok) return P;
       const bad = Math.max(0, lie.grade / ACCESS_GRADE - 1) + Math.max(0, lie.cut / CUT_MAX - 1);
@@ -281,7 +286,7 @@ export function accessRoadPath(m, roads, o = {}) {
     const hit = roads.nearest(e.x + ox * d, e.z + oz * d, 1.2);
     if (hit) { cands.push([E, end(hit)]); break; }
   }
-  if (cands.length && !o.heightAt) return cands[0];
+  if (cands.length && !o.heightAt && !roads.target) return cands[0];
   // a route through corner points: clear of the module (8 m; but the first 15 m out of its entrance) and of every road
   // but where it meets its own at the end (the road's half width and some), and a curve at each corner that fits its
   // stretches (at least 15 m round, 8 m straight out of the entrance), or null
@@ -293,7 +298,7 @@ export function accessRoadPath(m, roads, o = {}) {
         const x = a.x + (b.x - a.x) * k / n, z = a.z + (b.z - a.z) * k / n;
         if (Math.hypot(x - e.x, z - e.z) >= 15 && inRect(pad, x, z, 8)) return null;
         if (o.heightAt && Math.hypot(x - last.x, z - last.z) > 14) {   // (across another road on the way; the last leg may run in to its own)
-          const hit = roads.nearest(x, z, 9);
+          const hit = roads.obstacle ? roads.obstacle(x,z,9) : roads.nearest(x,z,9);
           if (hit && (i + 2 < P.length || hit.id !== joins)) return null;
         }
       }
@@ -312,13 +317,13 @@ export function accessRoadPath(m, roads, o = {}) {
   };
   for (const L of [40, 70, 110, 160]) {   // out, then round to the nearest road
     const p1 = { x: e.x + ox * L, z: e.z + oz * L }, near = roads.nearest(p1.x, p1.z, K.roadReach);
-    const R = near && route([p1, near]); if (R) { cands.push(R); if (!o.heightAt) return R; }
+    const R = near && route([p1, near]); if (R) { cands.push(R); if (!o.heightAt && !roads.target) return R; }
   }
   // round the module: out, along it past its nearer end (towards the nearest road first), on to the road from there
   const S = K.roadEnd, f0 = toFrame(m, near0.x, near0.z).f, sides = f0 < 0 ? [-1, 1] : [1, -1];
   for (const side of sides) for (const L of [40, 80]) {
     const p1 = toWorldAt(m, S.s + L, S.f), p2 = toWorldAt(m, S.s + L, side * (K.pad.hf + 35)), near = roads.nearest(p2.x, p2.z, K.roadReach);
-    const R = near && route([p1, p2, near]); if (R) { cands.push(R); if (!o.heightAt) return R; }
+    const R = near && route([p1, p2, near]); if (R) { cands.push(R); if (!o.heightAt && !roads.target) return R; }
   }
   // (only when the climb counts) out a little and along beside it, gaining height alongside the road above, then up to it
   // (square on to that road where the last bend has room; else meeting it further along, slanting up to it)
@@ -326,6 +331,7 @@ export function accessRoadPath(m, roads, o = {}) {
     const p1 = toWorldAt(m, S.s + L, S.f), p2 = toWorldAt(m, S.s + L, S.f + side * D), ahead = slant ? toWorldAt(m, S.s + L, S.f + side * (D + 45)) : p2, near = roads.nearest(ahead.x, ahead.z, K.roadReach);
     const R = near && route([p1, p2, near]); if (R) cands.push(R);
   }
+  if (roads.target?.(near0)) { cands.push([E, end(near0)]); return pick(); }
   return pick() || [E, end(near0)];   // (none of those: straight to the nearest, as before — the road rules will say why not)
 }
 /** A module's own outdoor things as the world's decorations (a dock's benches, picnic tables, trees: dockDecor). */
@@ -506,9 +512,11 @@ export function checkWorldModule(world, m, env, { ignoreId = null, lotsUnder = n
   if (lotsUnder && lotsUnder(rectCorners(pad, 2)).length) return `There are lots on that land; ${a} ${K.label.toLowerCase()} goes on open land`;
   if (env.roads) {
     const e = roadEndOf(m), near = env.roads.nearest(e.x, e.z, K.roadReach);
+    if (!near && env.roads.cityOnly) return 'No open city junction in reach. Move closer to a street end or choose Auto.';
     if (!near) return `No road within ${(K.roadReach / 1000).toFixed(1)} km; its car park must be joined to a road`;
     // its access road must be able to climb from its land to the road it joins (2026-10-14: a marina's 20 m wall of a road)
     const R = accessRoadPath(m, env.roads, { heightAt: env.heightAt, level });
+    if (near.dist >= 2 && !R && env.roads.target) return 'Leave more room for a straight approach to the city junction';
     if (R?.steep) return R.steep.grade > ACCESS_GRADE * 102 ? `The nearest road is ${R.steep.dh} m ${env.heightAt(R.at(-1).x, R.at(-1).z) > level ? 'above' : 'below'} its land: its road can't climb that cleanly (about ${R.steep.need} m of road needed; the best way here is ${R.steep.len} m) — place it where the shore is lower or the road further off`
       : `Its road would cut ${R.steep.cut} m into the ground (or stand that high on a bank) on its way to the nearest road — place it where the land between is flatter`;
   }

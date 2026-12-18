@@ -4,13 +4,14 @@
 // furniture, kiosks and park hedges and keeps the body clear of walls — so every position it produces passes here; this
 // module only has to refuse what no honest client sends: standing inside a building's walls, walking through an
 // interior wall, off the floor plan, or changing floor or building without a door or an elevator.
+import { dockContact } from './dock-layout.js';
 import { moduleBoxes, aircraftSolids } from './world-modules.js';
 import { ROOF, onRoof, WALL_T } from './constants.js';
 import { toLocal, toWorld, footprint, inItemRect } from './geom.js';
 import { CATALOG } from './catalog.js';
 import { makeGrid } from './city.js';
 import { buildGrid, lineFree, walkable, wallBetween, nearestFree, cellCenter, furnitureOnly, ITEM_CLEAR } from './navgrid.js';
-import { tallUnder, STAND_TOL } from './standable.js';
+import { tallUnder, STEP, STAND_TOL } from './standable.js';
 import { interiorBounds } from './edit.js';
 import { liftStops, roofLevel, roofPoint, validFloor } from './roof-access.js';
 
@@ -81,7 +82,7 @@ export class PlayerNav {
   /** Outside: on the island's dry land (or within the city's edge on a world without terrain) and not inside a
    *  building's walls (a doorway is open). up: how high the feet are above the ground — a body that high may stand on
    *  decorations no taller than that (shared/standable.js). */
-  outsideOk(x, z, up = 0) {
+  outsideOk(x, z, up = 0, feet) {
     const g = this.g;
     const nearCity = x > g.minX - 40 && x < g.maxX + 40 && z > g.minZ - 40 && z < g.maxZ + 40;
     if (!nearCity) {
@@ -90,7 +91,14 @@ export class PlayerNav {
       if (Math.abs(x - t.center.x) > r || Math.abs(z - t.center.z) > r) return false;
       // water: swum in (2026-10-05) — anywhere within the island's reach
     }
-    for (const b of this.mboxes) if (inItemRect(x, z, b.x, b.z, b.rot, [-b.hw, -b.hd, b.hw, b.hd], -0.12)) return false;
+    for (const b of this.mboxes) {
+      // Dock rails are thinner than the usual wall tolerance. Use the actual feet
+      // height, not up: the ground beneath a rail can be a deck or the lake bed.
+      if (b.dock) {
+        const top = dockContact(b, x, z, .12, feet, STAND_TOL);
+        if (top > -Infinity && (!Number.isFinite(feet) || top > feet + STEP + STAND_TOL)) return false;
+      } else if (inItemRect(x, z, b.x, b.z, b.rot, [-b.hw, -b.hd, b.hw, b.hd], -0.12)) return false;
+    }
     for (const a of this.planes) if (Math.abs(x - a.x) < 9 && Math.abs(z - a.z) < 9 && inItemRect(x, z, a.x, a.z, a.rot, a.rect, -0.3)) return false;
     for (const d of this.decorNear(x, z)) if (inItemRect(x, z, d.x, d.z, d.r || 0, CATALOG[d.t].rect, 0.12) && tallUnder([d], x, z, 0.12, up + STAND_TOL)) return false;   // decorations (WP4.7), lower than a step above the feet: stood on
     for (const B of this.near(x, z)) {
@@ -116,9 +124,9 @@ export class PlayerNav {
     return furnitureOnly(g, l.x, l.z) && !tallUnder(g.items, l.x, l.z, ITEM_CLEAR, up + STAND_TOL);
   }
   /** up: the feet's height above the ground or floor (0: standing on it) — higher, a body may stand on things. */
-  ok(x, z, ctx, up = 0) {
+  ok(x, z, ctx, up = 0, feet) {
     if (!Number.isFinite(x) || !Number.isFinite(z)) return false;
-    return ctx < 0 ? this.outsideOk(x, z, up) : this.insideOk(this.world.buildings[ctx >> 6], ctx & 63, x, z, up);
+    return ctx < 0 ? this.outsideOk(x, z, up, feet) : this.insideOk(this.world.buildings[ctx >> 6], ctx & 63, x, z, up);
   }
   /** Whether a straight move inside a floor passes through one of its interior walls. */
   wallCrossed(ctx, x0, z0, x1, z1) {

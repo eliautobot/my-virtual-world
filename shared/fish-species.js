@@ -244,7 +244,7 @@ export const FINDS = Object.freeze([
   { id: 'can', name: 'Rusty Can', icon: '🥫', kind: 'junk', w: 30, val: 0.1, kg: 0.3 },
   { id: 'bottle', name: 'Message in a Bottle', icon: '🍾', kind: 'map', w: 8, val: 1, kg: 0.6 },
   { id: 'pouch', name: 'Coin Pouch', icon: '💰', kind: 'coins', w: 4, val: 12, kg: 0.8 },
-  { id: 'goldenlure', name: 'Golden Lure', icon: '✨', kind: 'lure', w: 0.6, val: 0, kg: 0.05 },
+  { id: 'goldenlure', name: 'Golden Lure', icon: '✨', kind: 'lure', w: 0.6, val: 28, score: 0, kg: 0.05 },
 ].map(Object.freeze));
 export const findOf = id => FINDS.find(f => f.id === id) || null;
 

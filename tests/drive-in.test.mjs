@@ -249,7 +249,7 @@ test('In-seat checkout requires a current delivery, title holder, live driver so
 test('In-place fit charges once, retains seats and ID, persists and broadcasts only the public build', (t) => {
   const { g, data, v, c, m, fit, driver, rider } = shop(t);
   const before = g.view(10),
-    req = fit({ paint: '#cc4212', nose: 1, rim: 5, glow: 1, induction: 1, suspension: 1 });
+    req = fit({ paint: '#cc4212', caliper: 3, caliperPaint: 17, caliperHex: '#03bdcc', nose: 1, rim: 5, glow: 1, induction: 1, suspension: 1 });
   const after = g.checkout(10, req);
   assert.ok(req.total > 0);
   assert.equal(after.balance, before.balance - req.total);

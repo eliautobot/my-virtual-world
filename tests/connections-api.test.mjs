@@ -19,7 +19,12 @@ const me = async c => (await c.get('/api/auth/me')).json.account.id;
 
 test('the kinds that work are listed (none still to come, no work package named), and the helper is running (I8.1)', async () => {
   const r = (await ann.get('/api/providers')).json;
-  assert.deepEqual(r.kinds.map(k => k.id).filter(k => k !== 'mock' && k !== 'decisions-mock'), ['openclaw', 'hermes', 'models', 'openai-decisions', 'typesafe-decisions', 'voice', 'twilio', 'browser', 'search', 'agentapi']);
+  assert.deepEqual(r.kinds.map(k => k.id).filter(k => k !== 'mock' && k !== 'decisions-mock'), ['openclaw', 'agent-zero', 'letta', 'paperclip', 'nanobot', 'mausbot', 'hermes', 'models', 'openai-decisions', 'typesafe-decisions', 'voice', 'twilio', 'browser', 'search', 'agentapi']);
+  for (const id of ['agent-zero', 'letta', 'paperclip', 'nanobot', 'mausbot']) {
+    const k = r.kinds.find(x => x.id === id);
+    assert.ok(k.fields.some(f => f.type === 'secret' && !f.system), id + ' has a protected credential field');
+    assert.ok(!k.fields.some(f => f.system), id + ' has no editable internal fields');
+  }
   // (agents' phones, docs/features/phone.md: a member adds their own Twilio account; its token is a secret field)
   const tw = r.kinds.find(k => k.id === 'twilio');
   assert.deepEqual([tw.implemented, tw.byok, tw.fields.map(f => `${f.key}:${f.type}`).join(',')], [true, true, 'accountSid:text,apiKeySid:text,authToken:secret']);

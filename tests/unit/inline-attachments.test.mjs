@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { LinkChat as OpenClawChat } from '../../server/providers/openclaw/chat.js';
+import { prepareFiles } from '../../server/providers/openclaw/file-drop.js';
 import { LinkChat as HermesChat } from '../../server/providers/hermes/chat.js';
 
 const BYTES = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(700, 3)]);
@@ -18,12 +18,15 @@ test('OpenClaw: a picture with the message goes as the gateway takes a file — 
   try {
     const onDisk = path.join(dir, 'a.png');
     fs.writeFileSync(onDisk, Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]));
-    const chat = new OpenClawChat({ hello: { policy: { attachments: { maxImageBytes: 5 * 1048576, maxBytes: 5 * 1048576 }, maxPayload: 25 * 1048576 } } }, { emit: () => {}, kind: 'openclaw' });
-    const out = await chat.files([inline, { name: 'a.png', mime: 'image/png', size: 7, path: onDisk }]);
+    const chat = { hello: { policy: { attachments: { maxImageBytes: 5 * 1048576, maxBytes: 5 * 1048576 }, maxPayload: 25 * 1048576 } } };
+    const {attachments:out, fileDelivery} = await prepareFiles(chat, {attachments:[inline, { name: 'a.png', mime: 'image/png', size: 7, path: onDisk }]});
+    assert.deepEqual(fileDelivery, {native:2, shared:0});
     assert.deepEqual(out[0], { type: 'image', mimeType: 'image/jpeg', fileName: 'what-you-see.jpg', origin: 'file', content: BYTES.toString('base64'), sizeBytes: BYTES.length });
     assert.equal(out[1].content, fs.readFileSync(onDisk).toString('base64'), 'a file on disk as before');
-    const small = new OpenClawChat({ hello: { policy: { attachments: { maxImageBytes: 100 } } } }, { emit: () => {}, kind: 'openclaw' });
-    await assert.rejects(() => small.files([inline]), e => e.code === 'too_large', 'its limits apply to it too');
+    await assert.rejects(() => prepareFiles(chat,{attachments:[{...inline, data: inline.data.slice(0,-4)}]}), {code:'bad_attachment'});
+    await assert.rejects(() => prepareFiles(chat,{attachments:[{...inline, path:onDisk}]}), {code:'bad_attachment'});
+    const small = { hello: { policy: { attachments: { maxImageBytes: 100 } } } };
+    await assert.rejects(() => prepareFiles(small,{attachments:[inline]}), e => e.code === 'too_large', 'its limits apply to it too');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 

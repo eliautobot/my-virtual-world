@@ -17,6 +17,8 @@ import { rectAt, RUNWAY, STRUCTURES } from '/shared/airport-layout.js';
 import { DOCKS, fitToShore, rampOf } from '/shared/dock-layout.js';
 import { protectedWhy } from '/shared/coasts.js';
 import { RoadNetwork } from '/shared/roads.js';
+import { moduleRoads } from '/shared/module-roads.js';
+import { protectedStreets } from '/shared/city-roads.js';
 
 const T = { kind: null, moving: null, rot: 0, at: null, why: '', checkedAt: 0, busy: false };
 let app = null, E = {}, ghost = null, ptr = { x: 0, y: 0, moved: false };
@@ -31,12 +33,17 @@ export function init(a) {
   slot.appendChild(h(`<div class="wmods">
     <p class="hint">Big play modules that take up world space. Only administrators place them; players find them in the world and play them. Each is joined to the nearest road.</p>
     <div class="wm-radio hidden"><button type="button" class="btn primary sm wm-rs">📻 Radio Stations</button><span class="hint">Its stations, their songs and the music library, in one place</span></div>
+    <label class="row wm-road-choice">Road link <select class="wm-connect"><option value="auto">Auto · nearest road</option><option value="city">City edge · sidewalks</option></select></label>
     <div class="wm-kinds"></div>
     <div class="row wm-place hidden"><button type="button" class="btn sm wm-l" title="Turn left (Shift+R)">⟲</button> <button type="button" class="btn sm wm-r" title="Turn right (R)">⟳</button> <button type="button" class="btn sm wm-x">✕ Cancel</button></div>
     <p class="hint wm-stat"></p>
     <h5 class="wm-h hidden">Placed</h5><div class="wm-list"></div></div>`));
   const q = s => slot.querySelector(s);
   E = { kinds: q('.wm-kinds'), place: q('.wm-place'), stat: q('.wm-stat'), list: q('.wm-list'), head: q('.wm-h'), radio: q('.wm-radio') };
+  E.connect = q('.wm-connect');
+  E.streetKit = !!S.world?.protectedStreets && protectedStreets(S.world.grid);
+  q('.wm-road-choice').classList.toggle('hidden', !E.streetKit);
+  E.connect.onchange = () => { if (T.kind) draw(true); };
   // (MVW Radio's one home, 2026-11-25: its stations — studios in a Radio Station — their songs and the library: ui/radio-stations.js)
   q('.wm-rs').onclick = () => app.radioStations?.open();
   // Old standalone mechanics remain readable; new workshops are one Body Shop.
@@ -79,9 +86,9 @@ async function onList(e) {
   if (b.dataset.move) { start(m.kind, m); return; }
   try {
     if (b.dataset.road) {
-      if (!app.terrain?.roadNet) return;
+      if (!app.terrain?.roadNet && !E.streetKit) return;
       const { ops, pts } = roadOps(m, m);
-      if (!pts) { say('A road is already right at its entrance.'); return; }
+      if (!pts) { say('No new connection fits. Check the entrance or choose Auto.',true); return; }
       await post('/api/edit', { ops, atomic: true }); say(`Its access road was laid again (${Math.round(roadLength(pts))} m). You can undo it.`);
     } else if (b.dataset.rename) { const name = prompt('Name', m.name); if (name && name.trim() !== m.name) await post('/api/edit', { ops: [{ op: 'wmod.set', id: m.id, name: name.trim() }] }); }
     else if (b.dataset.del && confirm(`Remove ${m.name}? Its ${DOCKS[m.kind] ? 'boats and store go' : 'aircraft go'} with it. You can undo it.`)) await post('/api/edit', { ops: [{ op: 'wmod.del', id: m.id }] });
@@ -99,10 +106,16 @@ function start(kind, moving = null) {
 }
 function stop(text) { T.kind = null; T.moving = null; T.at = null; clear(); E.place.classList.add('hidden'); if (text !== undefined) say(text); }
 function turn(d) { T.rot = (T.rot + d * STEP + 2 * Math.PI) % (2 * Math.PI); T.manual = true; T.checkedAt = 0; draw(true); }
+const cityOnly = () => E.streetKit && E.connect.value === 'city';
+function moduleNet(old) {
+  const remove = old ? accessRoadsOf(S.world,old) : [], outside = app.terrain?.roadNet;
+  if (E.streetKit) return moduleRoads(S.world,outside,{remove,cityOnly:cityOnly()});
+  return remove.length ? RoadNetwork.fromJSON((S.world.roads || []).filter(r => !remove.includes(r))) : outside;
+}
 function env() {
   const t = app.terrain;
   return { heightAt: (x, z) => t.pointHeight(x, z), isWater: (x, z) => t.isWater(x, z), waterAt: (x, z) => t.ground?.water(x, z) || null,
-    coastWhy: (x, z) => (t.ground ? protectedWhy(t.ground.island, x, z, 0) : null), roads: t.roadNet };
+    coastWhy: (x, z) => (t.ground ? protectedWhy(t.ground.island, x, z, 0) : null), roads: moduleNet(T.moving) };
 }
 function draft() { return T.at ? normalizeWorldModule({ kind: T.kind, x: T.at.x, z: T.at.z, rot: T.rot }) : null; }
 function groundAt(cx, cy) { const p = app.terrain?.rayHit(app.cam.rayAt(cx, cy)); return p ? { x: p.x, z: p.z } : null; }
@@ -110,8 +123,7 @@ function clear() { for (const m of [...ghost.children]) { ghost.remove(m); m.geo
 /** The access road: square out of the module's entrance, round to the nearest road, long enough to climb from its land
  *  to that road (shared/world-modules.js accessRoadPath): its points, or null when a road is right there. */
 function accessRoad(m, old = null) {
-  const gone = old ? new Set(accessRoadsOf(S.world, old).map(r => r.id)) : null;   // (moving it: not to its old road, which goes)
-  const net = gone?.size ? RoadNetwork.fromJSON((S.world.roads || []).filter(r => !gone.has(r.id))) : app.terrain?.roadNet;
+  const net = moduleNet(old);
   const E = env(), level = Number.isFinite(m.y) && !T.kind ? m.y : placeLevel(m, E);
   return accessRoadPath(m, net, { heightAt: E.heightAt, level });
 }
@@ -119,7 +131,7 @@ const roadLength = pts => pts.reduce((L, p, k) => (k ? L + Math.hypot(p.x - pts[
 /** The edit that lays a module's access road: the old one(s) out (moving it, laying it again), the new one in. */
 function roadOps(m, old) {
   const pts = accessRoad(m, old), ops = (old ? accessRoadsOf(S.world, old) : []).map(r => ({ op: 'road.del', id: r.id }));
-  if (pts) ops.push({ op: 'road.set', road: { profile: 'country', name: `${WORLD_KINDS[m.kind].label} Road`, pts: pts.map(p => (p.r ? { x: um(p.x), z: um(p.z), r: um(p.r) } : { x: um(p.x), z: um(p.z) })) } });
+  if (pts) ops.push({ op: 'road.set', road: { profile: moduleNet(old)?.target?.(pts.at(-1)) ? 'two-lane' : 'country', name: `${WORLD_KINDS[m.kind].label} Road`, pts: pts.map(p => (p.r ? { x: um(p.x), z: um(p.z), r: um(p.r) } : { x: um(p.x), z: um(p.z) })) } });
   return { ops, pts };
 }
 function draw(check) {
@@ -140,9 +152,9 @@ function draw(check) {
     if (m.kind === 'airport') fill(rectAt(m, -RUNWAY.w / 2, -RUNWAY.len / 2, RUNWAY.w / 2, RUNWAY.len / 2), 0x30343a, 0.75);
     for (const B of WORLD_KINDS[m.kind].structures) fill(rectAt(m, B.s0, B.f0, B.s1, B.f1), 0xdddddd, 0.6);   // (its buildings, a radio station's tower)
   }
-  const road = accessRoad(m, T.moving);
+  const road = accessRoad(m, T.moving), port = road && moduleNet(T.moving)?.target?.(road.at(-1));
   if (road) { const g = new THREE.BufferGeometry().setFromPoints(road.map((p, k) => new THREE.Vector3(p.x, k ? app.terrain.pointHeight(p.x, p.z) + 1.5 : y, p.z))); const l = new THREE.Line(g, new THREE.LineBasicMaterial({ color: 0xffd166, depthTest: false })); l.renderOrder = 6; ghost.add(l); }
-  say(T.why ? `⚠️ ${T.why}` : `It fits.${road ? ` A ${Math.round(roadLength(road))} m road (yellow) joins it to the nearest road.` : ''} Click to ${T.moving ? 'move it here' : 'place it'}.`, !!T.why);
+  say(T.why ? `⚠️ ${T.why}` : `It fits.${road ? ` A ${Math.round(roadLength(road))} m road (yellow) joins ${port ? port.name + ' with sidewalks' : 'the nearest road'}.` : ''} Click to ${T.moving ? 'move it here' : 'place it'}.`, !!T.why);
 }
 function frame() {
   if (!T.kind || !ptr.moved) return;
@@ -161,7 +173,10 @@ async function place() {
   if (why) { say(`⚠️ ${why}`, true); return; }
   // moving it: its old access road goes first (else it would cross where it now stands), then the module, then the new road
   const { ops: rops, pts: road } = roadOps(m, T.moving), dels = rops.filter(o => o.op === 'road.del'), adds = rops.filter(o => o.op !== 'road.del');
-  const ops = [...dels, T.moving ? { op: 'wmod.set', id: T.moving.id, x: m.x, z: m.z, rot: m.rot } : { op: 'wmod.add', module: m }, ...adds];
+  const joined = road && moduleNet(T.moving)?.target?.(road.at(-1));
+  if (cityOnly() && !joined) { say('No connection to an open city junction.',true); return; }
+  const link = joined ? { cityLink: true } : {};
+  const ops = [...dels, T.moving ? { op: 'wmod.set', id: T.moving.id, x: m.x, z: m.z, rot: m.rot, ...link } : { op: 'wmod.add', module: m, ...link }, ...adds];
   T.busy = true; say(T.moving ? 'Moving…' : 'Placing…');
   try {
     const r = await post('/api/edit', { ops, atomic: true });

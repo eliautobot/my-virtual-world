@@ -3,7 +3,11 @@
 // independent depth-contour wave train, painted crest, or timed shoreline foam strip.
 import * as THREE from 'three';
 import { GU } from './scene.js';
+import { SunTransport } from './sun-transport.js';
 import { caustics, marine } from './reef-light.js';
+import { microRelief } from './reef-relief.js';
+import { geology, sediment } from './seabed.js';
+import { bedForm } from './bed-form.js';
 import { seaState } from './ocean-fft.js';
 import { WATER_GLSL, waterOutput } from './water-optics.js';
 import { MARKS_U, MARKS_GLSL, hullsUpdate } from './water-marks.js';
@@ -46,9 +50,46 @@ uniform vec4 uWind;
 uniform sampler2D uDepth,uDepthN,uDepthF;
 uniform vec4 uDepthRect,uDepthRectN,uDepthRectF;
 `;
+// The analytic ocean's shortest buoyancy wave is almost 4 m. Add only
+// sub-grid slopes: millimetres of wind chop should refract light but not
+// lift a boat. Fixed world directions, variable energy: turning the wind
+// never pivots a wave around the origin. Both optical paths filter each
+// wavelength against their own footprint before taking the derivative.
+function windPacket(wavelengths,angle) {
+  const dir=wavelengths.map((_,i)=>angle+i*1.69+i*i*.047);
+  const vec=values=>'vec4('+values.map(n=>n.toFixed(6)).join(',')+')';
+  const k=wavelengths.map(l=>2*Math.PI/l);
+  return `{
+    const vec4 dx=${vec(dir.map(Math.cos))}, dz=${vec(dir.map(Math.sin))};
+    const vec4 L=${vec(wavelengths)}, k=${vec(k)}, omega=${vec(k.map(n=>Math.sqrt(9.81*n)))};
+    vec4 lead=max(vec4(0.),wind.x*dx+wind.y*dz);
+    vec4 band=(.47+.61*lead*lead)*(1.-smoothstep(.13*L,.48*L,vec4(px)));
+    vec4 phase=k*(p.x*dx+p.y*dz)-omega*uTime+vec4(2.1,.8,5.2,3.4);
+    vec4 projected=band*cos(phase);
+    sum+=vec2(dot(dx,projected),dot(dz,projected));
+    // Horizontal orbital displacement advects the shorter crests.
+    vec4 drift=projected*L;
+    p-=.030*vec2(dot(dx,drift),dot(dz,drift));
+  }`;
+}
+const shortSea=/* glsl */`
+vec2 windChop(vec2 p,float px) {
+  float speed=length(uWind.xz);
+  vec2 wind=uWind.xz/max(.05,speed),sum=vec2(0.);
+  ${windPacket([1.37,1.01,.89,1.16],.18)}
+  ${windPacket([.69,.53,.78,.42],1.01)}
+  ${windPacket([.262,.356,.204,.314],2.12)}
+  if(px<.089) {
+    ${windPacket([.134,.091,.162,.117],.58)}
+  }
+  return sum*(.055*smoothstep(.0,2.1,speed)+.022*smoothstep(2.,8.,speed));
+}
+`;
+
 export class Ocean {
   constructor(seaLevel, normalMap, uSurf={value:1}, waves=null, {renderer=waves?.r,quality=waves?.n>=128?'high':waves?'medium':'low'}={}) {
     this.quality=quality;
+    this.renderer=renderer;
     const blank=()=>{const t=new THREE.DataTexture(new Uint16Array(2),1,1,THREE.RGFormat,THREE.HalfFloatType);t.unpackAlignment=4;t.needsUpdate=true;return t;};
     this.depthTex=blank();this.depthTexN=blank();this.depthTexF=blank();
     this.depthAtlas=new WaterDepthAtlas();
@@ -63,8 +104,33 @@ export class Ocean {
   }
   _surface(seaLevel) {
     const fft=!!this.waves,hi=this.quality==='high';
-    const field=DECL+BATHY_GLSL+COAST_GLSL+oceanFieldGLSL(fft)+RIPPLE_GLSL+'uniform float uWaterLevel;\n';
+    const field=DECL+BATHY_GLSL+COAST_GLSL+oceanFieldGLSL(fft)+(fft?'':shortSea)+RIPPLE_GLSL+'uniform float uWaterLevel;\n';
+    // Identical FFT / Gerstner, shoreline, wake and ripple normals in
+    // the visible surface and the photon transport pass.
+    const normal=/* glsl */`
+        vec2 slope=vec2(0),stretch=vec2(0);float caps=0.0;
+        ${fft?'ocSurf(vOcSample,px,slope,stretch,caps);':'vec3 gn;float gc;gerstner(vOcSample,gn,gc);slope=-gn.xz/max(gn.y,.3);caps=smoothstep(.12,.32,gc);'}
+        slope/=max(vec2(.35),vec2(1)+stretch);
+        if(cw>0.001){
+          // The coarse wet/dry grid owns the long surface, NOT the sub-grid wind ripples. Subtract its resolvable
+          // band before adding detail; simply adding the offshore normal would double the large waves.
+          float coarsePx=max(px,2.0*uCoastRect.w);
+          ${fft?'vec4 cg=ocGradient(vOcSample,coarsePx);vec2 coarseSlope=cg.xy/max(vec2(.35),vec2(1)+cg.zw);':'vec3 cn;float cc;gerstnerFiltered(vOcSample,coarsePx,cn,cc);vec2 coarseSlope=-cn.xz/max(cn.y,.3);'}
+          float rippleWet=smoothstep(.015,.3,depth)*mix(1.0,.35,swCalm(vOcP));
+          vec2 rippleSlope=(slope-coarseSlope)*rippleWet;
+          slope=mix(slope,coastSlope(vOcP)+rippleSlope,cw);
+        }
+        ${fft?'':`if(px<.66) {
+          float exposed=smoothstep(.025,.32,depth)*(1.-.73*swCalm(vOcP));
+          slope+=windChop(vOcP,px)*exposed*clamp(1.+gc*1.6,.65,1.35);
+        }`}
+        slope+=rippleAt(vOcP,uWaterLevel).gb*smoothstep(.02,.35,depth);
+        float mkF,mkA;vec2 mkS;mkAt(vOcP,mkF,mkA,mkS);slope+=mkS;
+        float bodyFoam=mkBody(vOcP,uWaterLevel,px,uTime,slope);
+        vec3 waterNormal=normalize(vec3(-slope.x,1,-slope.y));
+    `;
     const u=Object.assign(this.u,this.waves?.uniforms||{},RIPPLE_U,{uOcDay:GU.uDay,uWaterLevel:{value:seaLevel}});
+    this.light=new SunTransport(this.renderer,this.quality,u,field+MARKS_GLSL,normal);
     const m=this.material=new THREE.MeshPhysicalMaterial({color:0xffffff,roughness:.08,metalness:0,ior:1.333,transparent:true,premultipliedAlpha:true,depthWrite:false,envMapIntensity:1});
     m.onBeforeCompile=sh=>{
       Object.assign(sh.uniforms,u);
@@ -99,21 +165,7 @@ export class Ocean {
             *(1.-smoothstep(.18,1.2,px))*(1.-smoothstep(2.,5.,depth));
         }
         vec4 surf=cw>.001?coastSurf(vOcP+warp*min(.85,uCoastRect.w*.62)):vec4(0.);
-        vec2 slope=vec2(0),stretch=vec2(0);float caps=0.0;
-        ${fft?'ocSurf(vOcSample,px,slope,stretch,caps);':'vec3 gn;float gc;gerstner(vOcSample,gn,gc);slope=-gn.xz/max(gn.y,.3);caps=smoothstep(.12,.32,gc);'}
-        slope/=max(vec2(.35),vec2(1)+stretch);
-        if(cw>0.001){
-          // The coarse wet/dry grid owns the long surface, NOT the sub-grid wind ripples. Subtract its resolvable
-          // band before adding detail; simply adding the offshore normal would double the large waves.
-          float coarsePx=max(px,2.0*uCoastRect.w);
-          ${fft?'vec4 cg=ocGradient(vOcSample,coarsePx);vec2 coarseSlope=cg.xy/max(vec2(.35),vec2(1)+cg.zw);':'vec3 cn;float cc;gerstnerFiltered(vOcSample,coarsePx,cn,cc);vec2 coarseSlope=-cn.xz/max(cn.y,.3);'}
-          float rippleWet=smoothstep(.015,.3,depth)*mix(1.0,.35,swCalm(vOcP));
-          vec2 rippleSlope=(slope-coarseSlope)*rippleWet;
-          slope=mix(slope,coastSlope(vOcP)+rippleSlope,cw);
-        }
-        slope+=rippleAt(vOcP,uWaterLevel).gb*smoothstep(.02,.35,depth);
-        float mkF,mkA;vec2 mkS;mkAt(vOcP,mkF,mkA,mkS);slope+=mkS;
-        vec3 waterNormal=normalize(vec3(-slope.x,1,-slope.y));
+        ${normal}
         float wEdge=support*smoothstep(0.,clamp(fwidth(depth)*.65,.006,.052),depth);
         // Foam comes from actual surface compression/current, never a separate phase or depth contour.
         float froude=length(cs.gb)/sqrt(shelfGravity(od,od)*max(depth,.06));
@@ -172,7 +224,7 @@ export class Ocean {
           float lather=mix(.045+.79*patches,.63+.36*patches,mass);
           wFoam=max(wFoam,cw*smoothstep(.012,.36,white)*lather);
         }
-        wFoam=max(wFoam,mkFoam(vOcP,mkF,px,uTime,mkA,uWaterLevel));
+        wFoam=max(wFoam,max(bodyFoam,mkFoam(vOcP,mkF,px,uTime,mkA,uWaterLevel)));
         float angle=max(abs(normalize(cameraPosition-vOPos).y),.22);
         float suspended=1.-exp(-sediment*depth*1.15/angle);
         float wBody=max(waterOpacity(depth,angle,0.0),max(wFoam*.98,mkA*.6));
@@ -253,7 +305,7 @@ export class Ocean {
     }
     this.coast?.update(camPos, dt);
   }
-  dispose() { this.coast?.dispose(); this.waves?.dispose(); this.depthAtlas.dispose(); this.material.dispose(); this.mesh.geometry.dispose(); for (const t of [this.depthTex,this.depthTexN,this.depthTexF,this.blankCoast]) t.dispose(); }
+  dispose() { this.light?.dispose(); this.coast?.dispose(); this.waves?.dispose(); this.depthAtlas.dispose(); this.material.dispose(); this.mesh.geometry.dispose(); for (const t of [this.depthTex,this.depthTexN,this.depthTexF,this.blankCoast]) t.dispose(); }
 }
 
 /** Fine rings through the surf, then progressively coarser out to the horizon. */
@@ -307,8 +359,9 @@ export function withUnderside(material, pos, ocean = false) {
     ${ocean ? `
     // Use the actual local wave slope for both the edge of the sky
     // window and the sun glitter, not a static circle around the camera.
-    uwN = normalize(-waterNormal + vec3(uwA,0.,uwB)*.021);
-    uwRip = .13*uwRip + min(.82,2.9*length(waterNormal.xz));
+    uwN = -waterNormal;
+    uwSwell = clamp(.5+.92*dot(waterNormal.xz,uWetSun.xz),.0,1.);
+    uwRip = mix(.22,min(.93,3.1*length(waterNormal.xz)),smoothstep(.045,.47,uwV.y));
     uwWin = smoothstep(.623,.709,dot(uwV,-uwN));
     ` : ''}
     vec3 uwT = refract(uwV, uwN, 1.333);
@@ -359,13 +412,63 @@ export function withUnderside(material, pos, ocean = false) {
  */
 export function underwater(material, seaLevel, { clarity = 1, floor = false, coral = false } = {}) {
   const prev = material.onBeforeCompile;
+  if(floor)material.userData.bedReach={value:0};
   material.onBeforeCompile = (sh, r) => {
     prev?.call(material, sh, r);
     if (floor || coral) Object.assign(sh.uniforms, marine);
-    sh.uniforms.uReefClock = GU.uTime;
+    if(coral){
+      const surface=bedForm+'varying vec3 vReefRest; varying float vReefFoot;\n';
+      sh.vertexShader='attribute float aReefFoot;\n'+surface+sh.vertexShader;
+      sh.fragmentShader=surface+sh.fragmentShader;
+    }
+    if (floor) {
+      sh.uniforms.uLavaClock=GU.uTime;
+      sh.uniforms.uBedReach=material.userData.bedReach;
+      sh.vertexShader=`uniform float uUwSea, uBedReach;
+        varying float vLift;
+        ${bedForm}
+      `+sh.vertexShader.replace('#include <project_vertex>',`
+        vLift=0.;
+        if(uBedReach>0.){
+          vec3 rest=(modelMatrix*vec4(transformed,1.)).xyz;
+          vLift=sandOffset(rest,normal,cameraPosition,uUwSea,uBedReach);
+          transformed.y+=vLift;
+        }
+        #include <project_vertex>`);
+      // After the terrain's normal maps, before Standard's lights: sand,
+      // silt and rock receive shadows and specular as actual materials.
+      sh.fragmentShader = sh.fragmentShader
+        .replace('#include <common>', `#include <common>
+          varying float vLift;
+          ${geology}
+          ${sediment}`)
+        .replace('#include <lights_physical_fragment>', `
+          float bedEmber=0., bedSky=1.;
+          if(uUnder>.5) {
+            vec3 rest=vGPos-vec3(0.,vLift,0.);
+            float dep=uUwSea-rest.y;
+            float px=length(fwidth(vViewPosition));
+            float cover=smoothstep(.09,.92,dep)*(1.-smoothstep(36.,61.,length(vViewPosition)));
+            vec3 bedGradient=vec3(0.);
+            if(cover>0.) {
+              vec3 slope=normalize(transpose(mat3(viewMatrix))*vNormal);
+              bedSky=openWater(vGPos);
+              Bed bed=seabed(rest,slope,dep,px,bedSky,uLavaClock);
+              diffuseColor.rgb=mix(diffuseColor.rgb,bed.colour,cover);
+              // The land shader has already added gravel and grit to the
+              // normal. Replace it below the surf, rather than embossing
+              // dry grit a second time under the marine material.
+              normal=normalize(mix(normal,normalize(vNormal),cover));
+              bedGradient=mat3(viewMatrix)*bed.slope*cover;
+              bedEmber=bed.ember*cover;
+            }
+            normal=bedNormal(normal,bedGradient);
+          }
+          #include <lights_physical_fragment>`);
+    }
     sh.uniforms.uUwSea = { value: seaLevel }; sh.uniforms.uUwDay = GU.uDay; sh.uniforms.uUwK = { value: 1 / clarity }; sh.uniforms.uUnder = GU.uUnder;
     // (the pixel's place in the world from its place in the view: works whatever the material did to its vertices)
-    sh.fragmentShader = (floor || coral ? caustics : '') + 'uniform float uReefClock, uUwSea, uUwDay, uUwK, uUnder;\n' + sh.fragmentShader.replace('#include <opaque_fragment>', `
+    sh.fragmentShader = (floor || coral ? caustics : '') + (coral ? microRelief : '') + 'uniform float uLavaClock, uUwSea, uUwDay, uUwK, uUnder;\n' + sh.fragmentShader.replace('#include <opaque_fragment>', `
   {
     vec3 uwP = cameraPosition + transpose(mat3(viewMatrix)) * (-vViewPosition);
     float uwD = uUwSea - uwP.y;
@@ -373,37 +476,48 @@ export function underwater(material, seaLevel, { clarity = 1, floor = false, cor
       ${floor ? `if (uUnder > 0.5 && uwD > .7) {
         float uwRange = distance(cameraPosition, uwP);
         float beam = (1.0-smoothstep(7.0,26.0,uwRange))*smoothstep(.7,2.4,uwD);
-        float sky = openWater(uwP);
+        float sky = bedSky;
         outgoingLight *= .27 + .73*sky;
         if (beam > .001 && sky > .01) {
-          vec2 patchUV = surfacePoint(uwP,uwD);
-          float focus = reefSun(patchUV, uReefClock);
-          float cloud = sin(patchUV.x*1.44+.32*uReefClock+sin(patchUV.y))*.3 + .82;
-          outgoingLight *= 1.0 + beam*uWetSun.w*sky*exp(-uwD*.064)*(1.74*focus+cloud-.96);
+          float focus = reefSun(uwP);
+          outgoingLight *= 1.0 + beam*uWetSun.w*sky*exp(-uwD*.042)*1.08*focus;
         }
       }` : ''}
       ${coral ? `
       // Preserve polyp colour at diving distance. Project wandering grooves
       // in three dimensions; the older brain corals have no texture coords.
-      vec3 q=uwP*24.+.54*sin(uwP.yzx*9.);
+      vec3 q=vReefRest*15.+.42*sin(vReefRest.yzx*7.);
       vec3 wn=transpose(mat3(viewMatrix))*normal;
-      float lobe=sin(uwP.x*2.75+sin(uwP.z*2.2)+uwP.y*2.);
-      vec3 base=mix(vec3(.38,.061,.41),vec3(.98,.27,.034),smoothstep(-.48,.53,lobe));
+      vec2 textureBed=calyx(vReefRest,smoothstep(.05,.17,diffuseColor.g-diffuseColor.b),true);
+      vec3 polyp=reliefNormal(normal,-vViewPosition,textureBed.x);
+      // Keep each colony's growth tips, rock base and calyx pigments distinct.
+      vec3 base=diffuseColor.rgb;
+      float foot=1.-smoothstep(5.,13.,length(vViewPosition));
+      if(vReefFoot>.5 && foot>0.){
+        vec4 u,v,cut,lip;
+        vec4 layer=rockFold(uwP,u,v,cut,lip);
+        vec4 z=axisAt(uwP,vec3(.22,1.,.17));
+        vec4 chip=stratum(u*9.3+z*4.,v*7.81+z*11.6+.68*lip);
+        vec4 shells=stratum(u*31.+v*15.,z*42.+v*36.+.51*chip);
+        vec3 g=layer.xyz+.011*chip.xyz+.003*shells.xyz;
+        wn=normalize(wn-foot*(g-wn*dot(g,wn))*.82);
+        base*=1.+foot*(.28*chip.w+.28*shells.w+.22*lip.w-.49*cut.w);
+        textureBed=vec2(0.,1.);
+      }else wn=transpose(mat3(viewMatrix))*polyp;
+      normal=mat3(viewMatrix)*wn;
       float band=dot(sin(q),cos(q.yzx));
       float aa=clamp(fwidth(band),.02,1.5);
       float channel=smoothstep(.04,.41+aa,abs(band));
       float lip=exp(-13.*pow(abs(abs(band)-.52),2.));
-      // Rows of stippled polyps between paired cream ridges. Fade them
-      // before one row projects smaller than a couple of phone pixels.
-      vec3 pits=sin(q*2.58+1.1*cos(q.zxy));
-      float pores=smoothstep(.13,.88,dot(pits,pits));
-      float relief=mix(.38,1.,channel)+lip*.41;
-      relief*=mix(.55+.45*pores,1.,smoothstep(.11,.49,aa));
-      float detail=1.-smoothstep(.24,.96,aa);
+      // Calyx already resolves the fine relief. Do not add a second
+      // layer of unfiltered stipples over it or the stone beneath it.
+      float relief=mix(.82,1.,channel)+lip*.13;
+      float pigment=max(base.r,max(base.g,base.b))-min(base.r,min(base.g,base.b));
+      float detail=(1.-vReefFoot)*(1.-smoothstep(.18,.86,aa))*smoothstep(.026,.14,pigment);
       float sunlight=.11+uWetSun.w*openWater(uwP)*(.33+.77*max(0.,dot(wn,uWetSun.xyz)));
       float distanceFade=1.-smoothstep(6.,19.,length(vViewPosition));
-      float net=distanceFade>0.?reefSun(surfacePoint(uwP,uwD),uReefClock)*distanceFade:0.;
-      vec3 colony=base*mix(.9,relief,detail)+detail*vec3(.31,.18,.061)*lip;
+      float net=distanceFade>0.?reefSun(uwP)*distanceFade:0.;
+      vec3 colony=base*mix(.9,relief,detail)*textureBed.y+detail*vec3(.061,.035,.019)*lip;
       outgoingLight=(outgoingLight*.46+colony*sunlight*.67)*(1.+.74*net);
       ` : ''}
       vec3 uwV = normalize(cameraPosition - uwP);
@@ -411,34 +525,43 @@ export function underwater(material, seaLevel, { clarity = 1, floor = false, cor
       // to the eye (uUwK < 1: things that should keep their colours, the reefs' corals)
       float uwPath = (uwD + (uUnder > 0.5 ? 0.6 * distance(cameraPosition, uwP) : uwD / max(uwV.y, 0.15))) * uUwK;   // (clear water: 2026-10-06)
       vec3 uwT = exp(-vec3(0.20, 0.038, 0.022) * uwPath);
+      ${floor?`// A short return path preserves warm shell and mineral highlights.
+      if(uUnder>.5)uwT.r=mix(uwT.r,exp(-.135*uwPath),1.-smoothstep(2.,7.,length(vViewPosition)));`:''}
       outgoingLight = outgoingLight * uwT + vec3(0.002, 0.07, 0.085) * (0.12 + 0.88 * uUwDay) * (1.0 - uwT);
+      ${floor||coral?`
+      if(uUnder>.5) {
+        vec3 n=transpose(mat3(viewMatrix))*normal;
+        vec3 spill=colonyLight(uwP,n);
+        outgoingLight*=mix(vec3(1.),vec3(.81,1.07,.81),uProvince.x);
+        outgoingLight+=spill*(diffuseColor.rgb*1.73+.038);
+        // The same near-field lamp reveals relief on night dives.
+        float beam=headlamp(uwP)*(1.-smoothstep(16.,32.,uwD));
+        outgoingLight+=diffuseColor.rgb*vec3(1.02,.92,.77)*beam*(.15+.89*max(0.,dot(n,normalize(uLampOrigin-uwP))));
+      }`:''}
       ${floor ? `if (uUnder > .5 && uwD>16.) {
         float abyss=smoothstep(16.,54.,uwD);
-        vec2 p=uwP.xz;
-        float light=headlamp(uwP);
-        float rim=.5+.5*dot(normal,normalize(mat3(viewMatrix)*vec3(.6,.7,-.5)));
-        vec2 rock=p+1.07*sin(.79*p.yx)+.23*sin(p*3.+p.yx*1.41);
-        float grain=.74+.11*sin(3.*rock.x+.8*cos(rock.y*3.))*cos(4.*rock.y)+.036*cos(11.*rock.x+rock.y);
-        float bands=sin(uwP.y*3.7+sin(p.y*1.7)+.27*p.x);
-        vec3 slate=mix(vec3(.043,.069,.115),vec3(.19,.24,.25),rim)*grain*(.81+.19*bands);
-        vec3 bed=slate*(vec3(.04,.17,.26)+light*vec3(.71,.87,1.08));
-        float heat=smoothstep(78.,94.,uwD)*smoothstep(-.28,.36,cos(.03*p.y+.031*p.x));
-        if (heat>0.) {
-          vec2 r=p+.54*sin(p.yx*1.48)+.17*cos(p*3.43)+.054*sin(8.*p.yx+cos(3.*p));
-          float fracture=abs(sin(.52*r.x+.91*sin(.66*r.y))+.71*cos(.74*r.y+.27*r.x));
-          float flow=.5+.5*cos(r.x*.59-r.y*.88+uReefClock*.78);
-          float glow=(.12+.88*smoothstep(-.3,.58,sin(.41*r.y)+cos(.56*r.x)))*
-            (exp(-fracture*5.)*.32+exp(-fracture*24.)*(.93+1.5*flow));
-          bed+=heat*(glow*vec3(1.65,.182,.009)+vec3(.043,.006,.002)*grain);
-        }
+        // At depth the lamp travels to the bed and back, not down
+        // from the surface. Keep relief visible even in reflected light.
+        vec3 wn=transpose(mat3(viewMatrix))*normal;
+        float rim=.5+.5*dot(wn,vec3(.51,.73,-.45));
+        vec3 lightMix=mix(vec3(.062,.173,.31),vec3(.23,.048,.019),uProvince.w);
+        float bounce=mix(1.,.13,smoothstep(57.,248.,uwD))*(.47+.53*bedSky);
+        vec3 bed=diffuseColor.rgb*lightMix*(.22+.85*rim)*mix(bounce,.91,uProvince.w);
         outgoingLight=mix(outgoingLight,bed,abyss);
+        outgoingLight+=abyss*colonyLight(uwP,wn)*(.038+1.73*diffuseColor.rgb);
+        outgoingLight+=diffuseColor.rgb*lampScatter(uwP,wn)*smoothstep(48.,140.,uwD);
+        float lamp=headlamp(uwP)*(.24+.89*max(0.,dot(wn,normalize(uLampOrigin-uwP))));
+        outgoingLight+=diffuseColor.rgb*lamp*smoothstep(16.,32.,uwD)*vec3(1.,.97,.88);
+        if(bedEmber>0.) {
+          outgoingLight+=incandescence(bedEmber);
+        }
       }` : ''}
     }
   }
   #include <opaque_fragment>`);
   };
   const key = material.customProgramCacheKey?.bind(material);
-  material.customProgramCacheKey = () => `${key ? key() : ''}|uw${floor ? '-sand' : coral ? '-coral' : ''}`;
+  material.customProgramCacheKey = () => `${key ? key() : ''}|uw${floor ? '-seabed' : coral ? '-coral' : ''}`;
   return material;
 }
 

@@ -51,7 +51,7 @@ export async function init(a) {
   app.inspHooks.building.push(buildingCard);
   app.hooks?.key.push(e => {
     if (e.ctrlKey || e.metaKey || e.altKey || !enabled()) return false;
-    if (e.code === 'KeyK' && !e.repeat) { openCity(); return true; }
+    if (S.mode !== 'play' && e.code === 'KeyK' && !e.repeat) { openCity(); return true; }
     return false;
   });
 }
@@ -220,7 +220,10 @@ async function openWallet(tab = 'activity') {
       body = `${me.approvals.length ? `<h4>Waiting for your approval</h4><div class="lib-list">${me.approvals.map(p => `<div class="lib-row due"><div class="lib-main"><b>🤖 ${esc(p.agent.name)}: ${esc(p.action === 'buy' ? 'buy' : 'pay')} ${vc(p.amount)}</b><span class="dim">${p.action === 'pay' && p.payload.memo ? `“${esc(p.payload.memo)}” · ` : ''}asked ${when(p.created)}</span></div><div class="lib-acts"><button type="button" class="btn small primary" data-w="approve" data-id="${esc(p.id)}">Approve</button><button type="button" class="btn small" data-w="refuse" data-id="${esc(p.id)}">Decline</button></div></div>`).join('')}</div>` : ''}
         ${me.agents.length ? me.agents.map(agentBlock).join('') : '<p class="hint">Agents you own have their own wallets; they show here with the limits you set for them.</p>'}`;
     }
-    box.innerHTML = `<h3><span>${coin('lg')} Wallet</span><button type="button" class="btn small" data-w="close" aria-label="Close">✕</button></h3>
+    const pack = tab === 'items' && S.mode === 'play';
+    box.classList.toggle('play-pack', pack);
+    box.setAttribute('aria-label', pack ? 'Inventory' : 'Wallet');
+    box.innerHTML = `<h3><span>${pack ? '📦 Inventory' : coin('lg')+' Wallet'}</span>${pack ? '<button type="button" class="btn small" data-tab="activity">Wallet</button>' : ''}<button type="button" class="btn small" data-w="close" aria-label="Close">✕</button></h3>
       <div class="ec-bal"><div><span>Virtual Coin</span><b>${vc(w.balance)}</b>${w.held ? `<small>${vc(w.available)} available · ${vc(w.held)} set aside</small>` : ''}${w.status === 'frozen' ? `<small class="bad">🧊 Frozen${w.frozenWhy ? `: ${esc(w.frozenWhy)}` : ''}</small>` : ''}</div>
         <div class="ec-bal-acts"><button type="button" class="btn small" data-w="city">📊 City economy</button></div></div>
       <div class="seg wl-tabs" role="tablist">${TABS.map(([k, t]) => `<button type="button" class="btn small${tab === k ? ' on' : ''}" data-tab="${k}">${t}${k === 'requests' && reqs ? ` <span class="badge">${reqs}</span>` : ''}${k === 'agents' && appr ? ` <span class="badge">${appr}</span>` : ''}</button>`).join('')}</div>

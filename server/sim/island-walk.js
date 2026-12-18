@@ -5,8 +5,9 @@
 // Buildings beyond the city reach it by a short path from the door (Nav.accessFor). Points carry the ground's height, so
 // walkers follow the roads' rises and falls. Routes are searched on demand (Dijkstra, cached per start point); routes
 // from the city's edge are kept, since every trip between the city and the island passes one of them.
+import { FORMATION } from '../../shared/island-roads.js';
 import { pointAt } from '../../shared/roads.js';
-import { WALK_SPEED, CROSS_SPEED } from '../../shared/constants.js';
+import { WALK_SPEED, CROSS_SPEED, WALK_BAND } from '../../shared/constants.js';
 import { MinHeap } from './minheap.js';
 import { timetable } from '../../shared/ferries.js';
 import { sectionOf, CROSSWALK_W } from '../../shared/road-kit.js';
@@ -39,7 +40,12 @@ export class IslandWalk {
     const X = [], Z = [], Y = [], R = [], adj = [];
     this.roadIds = [];
     const roadIx = new Map();
-    const node = (x, z, rid, raise = 0) => { X.push(x); Z.push(z); Y.push(heightAt(x, z) + raise); R.push(rid); adj.push([]); return X.length - 1; };
+    const node = (x, z, rid, raise = 0) => {
+      const id = this.roadIds[rid];
+      const ground = id && net.crossings?.length && roads.deckAt(x, z) != null
+        ? roads.surface(id, x, z) - FORMATION : heightAt(x, z);
+      X.push(x); Z.push(z); Y.push(ground + raise); R.push(rid); adj.push([]); return X.length - 1;
+    };
     const link = (a, b, cost) => { if (a === b) return; adj[a].push(b, cost); adj[b].push(a, cost); };
     const walk = (a, b) => link(a, b, hyp(X[a], Z[a], X[b], Z[b]) / WALK_SPEED);
     const cross = (a, b) => link(a, b, hyp(X[a], Z[a], X[b], Z[b]) / CROSS_SPEED + WAIT);
@@ -50,14 +56,27 @@ export class IslandWalk {
     // Where junctions cut each road, and how far short of them its footpaths stop (the crossing road's back edge).
     const J = net.junctions().filter(j => j.kind !== 'joint' || new Set(j.arms.map(a => a.id)).size > 1);
     const cuts = new Map(), ends = J.map(() => []);
+    const joins = new Map();
     J.forEach((j, ji) => {
       const half = Math.max(...j.arms.map(a => profiles[net.get(a.id).profile].outerHalf * UM));
       const trim = j.kind === 'end' ? (city.trim && city.isEdge(j.x, j.z) ? city.trim : 0) : j.kind === 'joint' ? 0.5 : half + 0.8, plan = this.plans.get(j.key);
+      // A link with sidewalks ends at the mouth of the rendered city
+      // junction, NOT at the nominal curb. The latter is in the asphalt
+      // inside a rounded corner (especially on a narrower side street).
+      const a0 = j.arms[0];
+      if (city.citySet && j.kind === 'end' && city.isEdge(j.x,j.z) && profiles[net.get(a0.id).profile].sidewalk &&
+          Math.max(Math.abs(a0.dirX), Math.abs(a0.dirZ)) > .995) {
+        const p = [...city.citySet.plans.values()].find(q => hyp(q.x,q.z,j.x,j.z)<.1);
+        const arm = p?.arms.findIndex(a => a.id===a0.id && a.along===a0.along);
+        if (arm >= 0 && p.signalized && net.geometry(a0.id).length > 2*p.arms[arm].mouth + 1)
+          joins.set(ji, { p, arm });
+      }
       for (const a of j.arms) {
         const list = cuts.get(a.id) || cuts.set(a.id, []).get(a.id);
         // with a plan the footpath stops at the arm's crosswalk (on a sidewalk), else at its mouth
         const A = plan?.arms.find(x => x.id === a.id && Math.abs(x.s - a.s) < 0.5);
-        const t = A ? (A.sec.sidewalk ? A.mouth - 0.6 - CROSSWALK_W / 2 : A.mouth) : trim;
+        const edge = joins.get(ji);
+        const t = edge ? edge.p.arms[edge.arm].mouth : A ? (A.sec.sidewalk ? A.mouth - 0.6 - CROSSWALK_W / 2 : A.mouth) : trim;
         if (!list.some(c => c.ji === ji && Math.abs(c.s - a.s) < 0.5)) list.push({ s: a.s, trim: t, ji });
       }
     });
@@ -102,7 +121,55 @@ export class IslandWalk {
         for (const e of E) {
           let best = -1, bd = LINK_R;
           for (let c = 0; c < city.N; c++) { const d = hyp(X[e], Z[e], city.P[c * 2], city.P[c * 2 + 1]); if (d < bd) { bd = d; best = c; } }
-          if (best >= 0) this.portals.push({ node: e, city: best, cost: bd / WALK_SPEED });
+          if (best >= 0) {
+            const portal = { node:e, city:best, cost:bd/WALK_SPEED };
+            // A sidewalk running into the city meets the *outer* corner
+            // first. Cross the edge street on its crosswalk, not diagonally
+            // through the vehicle lanes from the end of the access road.
+            const g = city.g, a = j.arms[0], rec = net.get(a.id);
+            if (city.trim && g && profiles[rec.profile].sidewalk && Math.max(Math.abs(a.dirX),Math.abs(a.dirZ))>.995) {
+              const i = Math.round((j.x-g.X[0])/g.px), k = Math.round((j.z-g.Z[0])/g.pz);
+              if (Math.abs(j.x-g.X[i])<.1 && Math.abs(j.z-g.Z[k])<.1) {
+                const d = g.hr+WALK_BAND, cx = g.X[i], cz = g.Z[k];
+                const tx = city.P[2*best], tz = city.P[2*best+1];
+                // At an outer corner the far sidewalk wraps around the
+                // back of the T, crossing the other arm instead. Allow for
+                // a slightly skewed avenue: wait inside the pavement,
+                // not on the kerb of a rounded return.
+                const corner = (i===0 || i===g.nx) && (k===0 || k===g.nz);
+                const vertical = Math.abs(a.dirZ)>.995;
+                const around = corner && (vertical ? (X[e]-cx)*(tx-cx)<0 : (Z[e]-cz)*(tz-cz)<0);
+                const acrossZ = vertical !== around, outerD = d+(profiles[rec.profile].carriageHalf*UM >= g.hr-.01 ? .45 : 0);
+                const x = acrossZ ? tx : cx - Math.sign(tx-cx)*outerD;
+                const z = acrossZ ? cz - Math.sign(tz-cz)*outerD : tz;
+                portal.cross = { x,z,ix:k*(g.nx+1)+i };
+                portal.bend = [];
+                const join = joins.get(ji);
+                if (join) {
+                  const { p,arm } = join, side = ends[ji].find(q=>q.e===e).lat;
+                  const corner = p.corners.find(c => side>0 ? c.i===arm : c.k===arm);
+                  if (corner?.bands.sidewalk) {
+                    const [inner,raw] = corner.bands.sidewalk, outer = resample(raw,inner.length);
+                    // Follow the centre of the same strip the renderer draws.
+                    // Stop at the crosswalk, not at the far end of the arc.
+                    for(let n=1; n<inner.length; n++) {
+                      const u = side>0 ? n : inner.length-1-n;
+                      const q = { x:(inner[u].x+outer[u].x)/2, z:(inner[u].z+outer[u].z)/2 };
+                      if ((acrossZ ? (q.x-cx)*Math.sign(tx-cx) : (q.z-cz)*Math.sign(tz-cz)) >= d) break;
+                      portal.bend.push(q);
+                    }
+                    portal.bend.reverse();
+                  }
+                }
+                let dist = 0, prev = portal.cross;
+                for (const q of [...portal.bend, {x:X[e],z:Z[e]}]) {
+                  dist += hyp(prev.x,prev.z,q.x,q.z); prev=q;
+                }
+                portal.cost = dist/WALK_SPEED + (outerD+d)/CROSS_SPEED + 14;
+              }
+            }
+            this.portals.push(portal);
+          }
         }
         return;
       }

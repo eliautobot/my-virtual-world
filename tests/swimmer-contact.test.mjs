@@ -120,13 +120,43 @@ test('local body emits alternating foam and drops; no surface trail underwater, 
   p.diving=false;p.x=40;q.begin(1/30,50/30);app.boating={active:true};q.begin(1/30,51/30);
   assert.equal(marks.length,n);assert.equal(q.tracks.size,0);
 });
+test('continuous contact follows the live waterline even without a splash, then clears on descent',()=>{
+  const {app,q}=scene(), frames=[];
+  q.fx=()=>({marks:{splash(){},bathers:rows=>frames.push(rows.map(r=>({...r})))},spray:{drop(){}}});
+  const p=app.player={active:true,ctx:-1,swim:true,wet:river,x:0,y:-1.4,z:0,yaw:.2,
+    speed:0,swimMove:0,swimPhase:.4,look:{app:{height:1.08}}};
+  q.begin(.033,1);q.finish();
+  const [tread]=frames[0];
+  assert.equal(tread.size,1.08);
+  assert.deepEqual([tread.stroke,tread.prone,tread.phase,tread.strength],[0,0,.4,1]);
+  p.speed=2;p.swimMove=.93;p.yaw=1.2;
+  q.begin(.033,1.033);q.finish();
+  const [crawl]=frames[1];
+  assert.ok(crawl.stroke>.85 && crawl.yaw===1.2 && crawl.prone===.93);
+  p.diving=true;p.y=-1.8;
+  q.begin(.033,1.066);q.finish();assert.deepEqual(frames[2],[]);
+  p.diving=false;p.swim=false;p.y=-.48;
+  q.begin(.033,1.099);q.finish();assert.ok(frames[3][0].strength<.5);
+  app.boating={active:true};
+  q.begin(.033,1.132);q.finish();assert.deepEqual(frames[4],[]);
+});
+test('surface contacts retain the local body and the nearest neighbors regardless of update order',()=>{
+  const {app,q}=scene();
+  const contacts=[];
+  q.fx=()=>({marks:{bathers:list=>contacts.push(...list.map(r=>r.x))}});
+  app.player={active:true,ctx:-1,swim:true,wet:river,x:10,y:-1.4,z:0,yaw:0,speed:0};
+  q.begin(.03,1);
+  for(const x of [8,2,6,5,1,4,3])q.remote('p'+x,{x,y:-1.1,z:0,yaw:1},true,true,false);
+  q.finish();assert.deepEqual(contacts,[10,1,2,3]);
+});
+
 test('agents float and feel bounded drift, stand on rock; remote players do not receive duplicate current', () => {
   const {app,q,marks}=scene(),stones=boulder(app.terrain);
   const remote={x:5,y:-1,z:0,yaw:0};let p;
   for(let i=0;i<90;i++){
     q.begin(1/30,i/30);p=q.agent(1,5,-2,0,0,true);q.remote('guest',remote,true,true,false);
   }
-  assert.ok(p.x>5.3 && p.x<6.8 && p.swim && Math.abs(p.y+.98)<1e-6);
+  assert.ok(p.x>5.3 && p.x<6.8 && p.swim && Math.abs(p.y+1.145)<1e-6);
   assert.equal(remote.x,5);assert.ok(marks.length>0);
   const on=q.agent(1,0,-2,0,0,true);assert.ok(on.y>.2 && !on.swim);
   assert.equal(q.agent(1,5,4,0,0,true),null);

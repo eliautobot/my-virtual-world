@@ -98,6 +98,12 @@ function wheels({ pen, patch, steps, panel, cylinder, alongX }) {
       ],
       alloy
     );
+    if (side < 0) {
+      // Inboard bead, uninterrupted barrel and back of the hub, no second face.
+      turn([[0.117, 0.251], [0.096, 0.242], [-0.061, 0.226]], 0x30353d);
+      turn([[-0.061, 0.226], [-0.049, 0.012]], 0x464b54);
+      continue;
+    }
     turn(
       [
         [0.117, 0.252],

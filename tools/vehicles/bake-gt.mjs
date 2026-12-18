@@ -370,14 +370,13 @@ function bake(model, i) {
         const start = verts.length,
           first = index.length,
           ids = new Map();
-        function emit(i, j, mat, flip) {
-          const uid = i + e.p.length * (j + 10 * (mat + 128 * flip));
+        function emit(i, j, mat) {
+          const uid = i + e.p.length * (j + 10 * mat);
           if (ids.has(uid)) return ids.get(uid);
           const v = verts.length;
           ids.set(uid, v);
-          const a = 3 * i,
-            f = flip ? -1 : 1;
-          verts.push([e.p[a] * f, e.p[a + 1], e.p[a + 2], f * e.normal[a], e.normal[a + 1], e.normal[a + 2], mat, j]);
+          const a = 3 * i;
+          verts.push([e.p[a], e.p[a + 1], e.p[a + 2], e.normal[a], e.normal[a + 1], e.normal[a + 2], mat, j]);
           return v;
         }
         for (let v = 0; v < reduced.length; v += 3) {
@@ -411,8 +410,7 @@ function bake(model, i) {
               if (!handmade && ['rx7', 'nsx', 'f40'].includes(n) && y > 0.575) mat = lens;
             }
           }
-          index.push(emit(a, j, mat, 0), emit(b, j, e.ids ? e.ids[b] : mat, 0), emit(c, j, e.ids ? e.ids[c] : mat, 0));
-          if (key === 'wheel' && x > 0.01) index.push(emit(a, j, mat, 1), emit(c, j, mat, 1), emit(b, j, mat, 1));
+          index.push(emit(a, j, mat), emit(b, j, e.ids ? e.ids[b] : mat), emit(c, j, e.ids ? e.ids[c] : mat));
         }
         if (close && (face || script || plaque || badge)) pieces.push([k, e.name, e.t, first, index.length, full]);
         if (e.inside && start < verts.length) spans.push([start, verts.length]);

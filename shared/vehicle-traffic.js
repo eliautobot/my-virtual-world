@@ -3,7 +3,7 @@
 // (WP4.5) also along the roads beyond the city (shared/lane-graph.js): city lanes that reach a road's start at the
 // city edge carry on onto it, and cars come back in the same way; junctions are taken one conflicting move at a time.
 import {makeGrid} from './city.js';
-import {sigLight,HELD_PAST,THROUGH} from './constants.js';
+import {sigLight,HELD_PAST,THROUGH,SIGN_PAUSE} from './constants.js';
 import {signalFor,sectionOf} from './road-kit.js';
 import {cityRoadSet} from './city-roads.js';
 import {RNG} from './rng.js';
@@ -15,6 +15,37 @@ const STOP=11.7,GAP=2.4,OFFSETS=[1.85,5],SUM=K.reduce((n,k)=>n+k.p,0);
 /** The city's lane centres and stop lines (m): the avenue's own lanes and the road kit's stop bars once the grid is widened
  *  to it (shared/city-roads.js), else today's 14 m street. */
 export function cityLanes(grid){const set=cityRoadSet(grid);return set?{offsets:sectionOf(set.profiles['avenue-4']).lanes.map(l=>l.o),stop:set.stopAt}:{offsets:OFFSETS,stop:STOP};}
+// Bind the authoritative straight lanes by grid index and approach, never by array order.
+function bindCityStops(lanes,world,set){
+ const rules = new Map((world.cityControls || []).map(c=>[c.key,c]));
+ const byIndex = new Map(), g=makeGrid(world.grid);
+ if(rules.size){
+  set ??= cityRoadSet(world.grid,world.roads,undefined,world.cityControls);
+  for(const p of set?.plans.values()||[])if(rules.has(p.key)&&p.signalized){
+   const i=Math.round((p.x-g.X[0])/g.px),j=Math.round((p.z-g.Z[0])/g.pz);
+   byIndex.set(j*(g.nx+1)+i,p);
+  }
+ }
+ for(const l of lanes)for(const st of l.stops){
+  delete st.control;
+  const plan=byIndex.get(st.ix);
+  if(!plan)continue;
+  const arm=plan.arms.findIndex(a=>(l.axis===0?a.d.z:a.d.x)*l.dir<-.95);
+  if(arm>=0)st.control={plan,arm,stop:!!plan.arms[arm].stopSign};
+ }
+}
+function cityLight(l,st,c,d,t){
+ const a=st.control;
+ if(!a)return sigLight(st.ix,t,l.axis);
+ if(a.stop){
+  if(c.cityStopped!==st){
+   if(c.v<.2 && d<.5){c.cityStopped=st;c.cityResume=t+SIGN_PAUSE;}
+   return 0;
+  }
+  if(t<c.cityResume)return 0;
+ }
+ return signalFor(a.plan,a.arm,t);
+}
 // Roads beyond the city: a car per this many metres of lane at full density, at most ISLAND_MAX; braking for junctions.
 const ISLAND_SPACING=300,ISLAND_MAX=200,DECEL=2.5,PORTAL_NEAR=8,CITY_LIMIT=DEFAULT_ROAD_PROFILES['avenue-4'].speedLimit;
 // Bumper clearance in metres. Use the lane width, not the other vehicle's
@@ -43,6 +74,7 @@ export function obstacleRoom(c, fx, fz, len, o, otherLen = o.len) {
   // Anything outside the look-ahead (plus lane width) cannot project
   // into this queue. Most pairs in a busy city end here.
   if (Math.abs(x) > QUEUE_LOOK + 1 || Math.abs(z) > QUEUE_LOOK + 1) return Infinity;
+  if (Math.abs(c.y - o.y) > 4 && (c.onDeck || o.onDeck)) return Infinity;
   if (o.fx !== undefined && leadsMerge(c, fx, fz, o, o.fx, o.fz)) return Infinity;
   // Where two city lanes narrow to one, the connector swings inward.
   // Its tangent alone can point at a car waiting on the opposite side.
@@ -69,6 +101,7 @@ export class VehicleTraffic {
    for(let j=0;j<=this.g.nz;j++)for(const d of [1,-1])for(const o of this.city.offsets)this.addLane(1,d,j,o);}
   this.graphLanes=[];this.roadLanes=[];this.roadLen=0;this.islandCount=0;this.stamp=0;
   if(world.terrain&&world.roads?.length)this.addRoads(world);
+  bindCityStops(this.lanes,world,this.citySet);
   this.allLanes=[...this.lanes,...this.graphLanes];
  }
  random(){return this.rng.float();}
@@ -79,25 +112,66 @@ export class VehicleTraffic {
   const entryIx=axis===0?(dir>0?0:g.nz)*(g.nx+1)+k:k*(g.nx+1)+(dir>0?0:g.nx);
   this.lanes.push({axis,dir,entryIx,fixed:axis===0?g.X[k]-dir*off:g.Z[k]+dir*off,start,len:hi-lo,stops,cars:[],next:[],feeders:[],limit:CITY_LIMIT});
  }
- /** The roads beyond the city changed (an administrator's edit): the cars on them leave, the lanes are rebuilt and fill
-  *  again from the city. Returns the ids of the cars that left. */
- setRoads(world){const gone=[];
-  for(const l of this.graphLanes)for(const c of l.cars){this.all.delete(c.id);gone.push(c.id);}
-  for(const l of this.lanes){l.next=[];l.feeders=[];for(const c of l.cars)c.nextLane=undefined;c.queuedAt=undefined;}
+ /** Rebuild after an administrator's edit. Retain ordinary traffic on unchanged
+  * pavement, but discard old reservations and never transplant a car in a turn. */
+ setRoads(world){const gone=[],previous=this.graphLanes;this.bridgeRoads=null;this.citySet=null;this.portals=null;
+  for(const l of this.lanes){l.next=[];l.feeders=[];for(const c of l.cars){c.nextLane=undefined;c.queuedAt=undefined;}}
   this.graphLanes=[];this.roadLanes=[];this.roadLen=0;this.islandCount=0;
   if(world.terrain&&world.roads?.length)this.addRoads(world);
-  this.allLanes=[...this.lanes,...this.graphLanes];return gone;}
+  bindCityStops(this.lanes,world,this.citySet);
+  this.allLanes=[...this.lanes,...this.graphLanes];
+  const byLane=new Map(),key=l=>l.road+':'+l.dir+':'+l.index;
+  for(const l of this.roadLanes){
+   const k=key(l);if(!byLane.has(k))byLane.set(k,[]);
+   byLane.get(k).push(l);
+  }
+  for(const old of previous)for(const c of old.cars){
+   this.release(c);
+   const choices=old.kind==='road'&&byLane.get(key(old));
+   let kept=false;
+   if(choices){
+    const at=old.at(c.s,{}),station=old.dir>0?old.s0+c.s:old.s1-c.s;
+    for(const l of choices){
+     let s=l.dir>0?station-l.s0:l.s1-station;
+     if(l.G.closed)s=((s%l.G.length)+l.G.length)%l.G.length;
+     if(s<c.len/2||s>l.len-c.len/2)continue;
+     const p=l.at(s,{});
+     if(Math.hypot(p.x-at.x,p.y-at.y,p.z-at.z)>.15)continue;
+     c.lane=l;c.s=s;c.stopped=undefined;c.thru=0;c.thruL=null;c.waits=null;
+     c.v=Math.min(c.v,this.speed(c,l));l.cars.push(c);this.pose(c);
+     this.islandCount++;kept=true;break;
+    }
+   }
+   if(!kept){this.all.delete(c.id);gone.push(c.id);}
+  }
+  for(const l of this.roadLanes)if(l.cars.length>1)l.cars.sort((a,b)=>b.s-a.s);
+  return gone;}
+ // A control change doesn't rebuild the pavement, cancel rides or drop
+ // reservations. A car already committed to entering finishes its movement.
+ setCityControls(world){
+  const set=this.citySet=cityRoadSet(world.grid,world.roads,undefined,world.cityControls);
+  bindCityStops(this.lanes,world,set);
+  if(set)for(const P of this.portals||[])for(const A of P.in){
+   const plan=A.signal?.portal&&set.plans.get(A.signal.plan.key);
+   if(!plan)continue;
+   A.signal.plan=plan;
+   A.stopSign=!!plan.arms[A.signal.arm].stopSign;
+  }
+ }
  /** The roads beyond the city and the links between them and the city's lanes at its edge. */
  addRoads(world){
   const island=new Island(world.terrain,{roads:world.roads});if(!island.roads)return;
   // where a road joins the city: at its edge, or (a widened city, shared/city-roads.js) at the centre of the edge
   // street's junction it joins, its lanes starting at that junction's stop bar and obeying its lights
-  const g=this.g,set=cityRoadSet(world.grid,world.roads),edge=(x,z,lo0,hi0,lo1,hi1)=>x>=lo0-1&&x<=hi0+1&&z>=lo1-1&&z<=hi1+1&&(Math.abs(x-lo0)<1||Math.abs(x-hi0)<1||Math.abs(z-lo1)<1||Math.abs(z-hi1)<1);
+  const g=this.g,set=this.citySet=cityRoadSet(world.grid,world.roads,undefined,world.cityControls),edge=(x,z,lo0,hi0,lo1,hi1)=>x>=lo0-1&&x<=hi0+1&&z>=lo1-1&&z<=hi1+1&&(Math.abs(x-lo0)<1||Math.abs(x-hi0)<1||Math.abs(z-lo1)<1||Math.abs(z-hi1)<1);
   const onEdge=set?(x,z)=>edge(x,z,g.X[0],g.X.at(-1),g.Z[0],g.Z.at(-1)):(x,z)=>edge(x,z,g.minX,g.maxX,g.minZ,g.maxZ);
+  this.bridgeRoads=island.roads.net.crossings?.length?island.roads:null;
   const G=buildLaneGraph(island.roads,{isPortal:onEdge,portalTrim:set?set.stopAt+0.4:undefined});
+  this.portals=G.portals;
   if(set)for(const P of G.portals){const J=[...set.plans.values()].find(J=>Math.hypot(J.x-P.x,J.z-P.z)<1);if(!J?.signalized)continue;
-   for(const A of P.in){const arm=J.arms.findIndex(a=>a.id===A.road);if(arm>=0)A.signal={plan:J,arm,portal:true};}}
+   for(const A of P.in){const arm=J.arms.findIndex(a=>a.id===A.road);if(arm>=0){A.signal={plan:J,arm,portal:true};if(J.arms[arm].stopSign)A.stopSign=true;}}}
   const near=set?PORTAL_NEAR+g.hr:PORTAL_NEAR;
+  for(const lane of G.roadLanes)if(island.roads.net.get(lane.road)?.speedMph)lane.posted=true;
   this.graphLanes=G.lanes;this.roadLanes=G.roadLanes;this.roadLen=G.roadLanes.reduce((n,l)=>n+l.len,0);
   const ends=l=>{const a=this.cityPose(l,0,{}),b=this.cityPose(l,l.len,{}),h={dx:Math.cos(a.yaw),dz:-Math.sin(a.yaw)};return{start:{x:a.x,y:0,z:a.z,...h},end:{x:b.x,y:0,z:b.z,...h}};};
   for(const P of G.portals){
@@ -111,7 +185,7 @@ export class VehicleTraffic {
   }
  }
  car(l,s){let x=this.random()*SUM,k=K.length-1;for(let i=0;i<K.length;i++){x-=K[i].p;if(x<0){k=i;break;}}const p=k===5?BUS:BODY;
-  const id=this.nextId++,c={id,k,s,len:k===2?utilityModel(id).L:k===0?coupeSize(id).L:K[k].L,v:K[k].v*.8,vmax:K[k].v*(.85+this.random()*.25),col:parseInt(p[(this.random()*p.length)|0].slice(1),16),mode:0,driver:0,lane:l};this.all.set(c.id,c);return c;
+  const id=this.nextId++,c={id,k,s,len:k===2?utilityModel(id).L:k===0?coupeSize(id).L:K[k].L,v:K[k].v*.8,vmax:K[k].v*(.85+this.random()*.25),col:parseInt(p[(this.random()*p.length)|0].slice(1),16),mode:0,driver:0,lane:l};if(l.posted)c.v=Math.min(c.v,this.speed(c,l));this.all.set(c.id,c);return c;
  }
  /** Cars wanted on the roads beyond the city at this hour. */
  islandTarget(hour){return Math.round(Math.min(ISLAND_MAX,this.roadLen/ISLAND_SPACING)*trafficDensity(hour));}
@@ -124,7 +198,9 @@ export class VehicleTraffic {
  remove(c){if(c.lane){c.lane.cars=c.lane.cars.filter(x=>x!==c);if(c.lane.graph)this.islandCount--;}this.release(c);this.all.delete(c.id);}
  detach(c){if(c.lane){c.lane.cars=c.lane.cars.filter(x=>x!==c);if(c.lane.graph)this.islandCount--;}this.release(c);c.lane=null;}
  cityPose(l,s,c){const a=l.start+l.dir*s;c.x=l.axis===0?l.fixed:a;c.z=l.axis===0?a:l.fixed;c.y=0;c.yaw=l.axis===0?(l.dir>0?-Math.PI/2:Math.PI/2):(l.dir>0?0:Math.PI);return c;}
- pose(c){if(c.mode!==0)return c;const l=c.lane;return l.graph?l.at(c.s,c):this.cityPose(l,c.s,c);}
+ pose(c){if(c.mode!==0)return c;const l=c.lane;
+  c.onDeck=!!this.bridgeRoads&&l.kind==='road'&&!!this.bridgeRoads.net.get(l.road)?.flyover;
+  return l.graph?l.at(c.s,c):this.cityPose(l,c.s,c);}
  /** Where a car goes at the end of its lane: a city lane at a portal carries on onto the roads beyond while they want
   *  more cars; on those roads, any of the moves the junction allows. Null: the car leaves at the city's edge. */
  choose(l,c,islandWant){const N=l.next;if(!N.length)return null;
@@ -164,7 +240,7 @@ export class VehicleTraffic {
   }
   return false;
  }
- speed(c,l){return l.graph?Math.min(l.limit*(c.vmax/K[c.k].v)*(c.k===5?.8:1),l.limit*1.05):c.vmax;}
+ speed(c,l){return l.graph?Math.min(l.limit*(c.vmax/K[c.k].v)*(c.k===5?.8:1),l.limit*(l.posted?1:1.05)):c.vmax;}
  /** One step. `obstacles`: what traffic must not drive into ({ x, z, len }: cars people drive, people on foot); a car
   *  slows and stops for one ahead of it in its own lane. */
  step(dt,t,hour,obstacles=[]){this.laneCars=obstacles.length?this.binLanes(obstacles):null;const stamp=++this.stamp,islandWant=this.graphLanes.length?this.islandTarget(hour):0;
@@ -176,7 +252,12 @@ export class VehicleTraffic {
      // a signalled junction (shared/road-kit.js): green any move, the arrow only left turns, amber only if it can't stop
      let go=true,green=false;if(l.signal&&N.kind==='path'&&!N.reserved.has(c.id)){if(c.v<.35&&l.len-front<4)c.queuedAt??=t;const lt=signalFor(l.signal.plan,l.signal.arm,t);green=lt===2;go=green||(lt===3&&N.turn==='left')||(lt===1&&l.len-front<c.v*c.v/6+.5);}
      // a stop sign: stop at the bar (nearly still, within a few metres of the lane's end), then go when the way is free
-     if(l.stopSign&&N.kind==='path'&&!N.reserved.has(c.id)&&c.stopped!==l.id){go=false;if(c.v<.35&&l.len-front<4)c.stopped=l.id;}
+     if(l.stopSign&&N.kind==='path'&&!N.reserved.has(c.id)){
+      if(c.stopped!==l.id){
+       go=false;
+       if(c.v<.35&&l.len-front<4){c.stopped=l.id;c.signResume=t+(l.signal?.portal?SIGN_PAUSE:0);}
+      }else if(t<c.signResume)go=false;
+     }
      if(go&&N.kind==='path'&&!N.reserved.has(c.id)&&toEnd<=c.v*c.v/(2*DECEL)+c.len/2+4&&N.free(c)&&this.room(N,c)&&
         !(green&&N.to?.feeders?.length>1&&this.olderQueue(N,c,t)))N.reserved.add(c.id);
      if(N.kind==='path'&&!N.reserved.has(c.id)){if(l.len-front-.5<gap){gap=l.len-front-.5;w=null;}}
@@ -197,7 +278,7 @@ export class VehicleTraffic {
    // exit has its own portal reservation (or leaves the network).
    if(l.stops)for(const st of l.stops){
     const d=st.s-front;if(d<-.4&&!(c.v<1&&d>-HELD_PAST))continue;if(d>60)break;   // (standing just over the bar: still held by it)
-    const lt=sigLight(st.ix,t,l.axis);
+    const lt=cityLight(l,st,c,d,t);
     const blocked=this.cityBlocks?.get(st.ix)&(1<<l.axis);
     const spill=this.cityBlocks&&st.s+2*this.city.stop<l.len&&((leaderSpeed<2&&gap<d+this.city.stop+this.city.offsets.at(-1)+2+c.len)||((d>=c.v*c.v/6||c.v<1)&&!this.exitRoom(l,n,c,st)));
     const red=!(lt===2||lt===1&&c.v>1&&d<c.v*c.v/6+.5),jam=!thru&&(d>=0||c.v<1)&&(blocked||spill);
@@ -227,5 +308,5 @@ export class VehicleTraffic {
     l.cars.push(this.car(l,0));this.pose(l.cars.at(-1));n++;}}
  }
  moveTo(c,from,N,s){if(from.reserved)from.reserved.delete(c.id);if(!from.graph&&N.graph)this.islandCount++;else if(from.graph&&!N.graph)this.islandCount--;
-  c.lane=N;c.s=s;c.nextLane=undefined;c.queuedAt=undefined;N.cars.push(c);this.pose(c);}
+  c.lane=N;c.s=s;c.cityStopped=undefined;c.nextLane=undefined;c.queuedAt=undefined;N.cars.push(c);this.pose(c);}
 }

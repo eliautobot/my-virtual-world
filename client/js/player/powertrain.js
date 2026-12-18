@@ -5,7 +5,7 @@
 // upshift; fitted to the usable road speeds of the game, not brochure maxima.
 import { VEHICLE_KINDS, sedanModel, utilityModel } from '../../../shared/vehicle-specs.js';
 import { serviceOf } from '../../../shared/robotaxi.js';
-import { changes } from '../../../shared/garage-tuning.js';
+import { changes, stages, finalDrive } from '../../../shared/garage-tuning.js';
 
 function motor(family, idle, redline, inertia, shift, speeds, turbo = 0) {
   return { family, idle, redline, inertia, shift, speeds, turbo, ev: family === 'electric' };
@@ -51,17 +51,11 @@ const chase = (a, b, dt, tau) => a + (b - a) * (1 - Math.exp(-dt / tau));
 
 export function createDrive(model, build = {}) {
   const m = motors[model] || motors.sedan;
-  const box = build.gearbox || 0,
-    tune = build.map || 0,
-    engine = build.engine || 0;
-  const final = [1, 0.94, 1.07][build.bias] || 1;
+  const { gearbox: box, map: tune, engine } = stages(build);
+  const final = finalDrive[build.bias || 0];
   // Match the longer usable speed range of higher-power builds without
   // erasing final drive. Close ratios narrow the early drops.
-  const power =
-    changes({ bias: 0, map: 0, light: 0, brakes: 0, diff: 0, tires: 0, handling: 0, suspension: 0, ...build })
-      .speed /
-      final -
-    1;
+  const power = changes(build).speed / final - 1;
   const speeds = m.speeds.map((speed, i) => {
     const span = i / (m.speeds.length - 1 || 1);
     return speed * final * (1 + box * 0.032 * (1 - span) + power * (0.38 + 0.72 * span));
@@ -71,9 +65,10 @@ export function createDrive(model, build = {}) {
     build,
     m,
     speeds,
+    tune,
     limit: m.redline * (m.ev ? 1 : 1 + 0.012 * tune + 0.007 * engine),
     response: m.inertia / (1 + 0.16 * tune + 0.09 * engine),
-    duration: m.ev ? 0 : Math.max(0.22, m.shift * [1, 0.86, 0.7][box]),
+    duration: m.ev ? 0 : Math.max(0.22, m.shift * [1, 0.86, 0.7, 0.98, 0.81, 0.77, 0.73][build.gearbox || 0]),
     gear: 1,
     rpm: m.idle,
     load: 0,
@@ -181,7 +176,7 @@ export function advanceDrive(d, speed, input, seconds) {
   // Progressive take-up, torque band, lift and catch. Do not weaken the
   // brakes, reverse, hill hold, wheelspin controls or electric launch.
   if (!held && !reverse && pedal && !input?.handbrake) {
-    const takeup = (1 - ease(v / 7)) * (0.17 - 0.025 * (d.build.map || 0));
+    const takeup = (1 - ease(v / 7)) * (0.17 - 0.025 * d.tune);
     const band = 0.065 * (1 - ease((d.rpm / d.limit - 0.25) / 0.36));
     d.demand = (1 - takeup - band) * (1 - d.cut * (d.direction > 0 ? 0.78 : 0.47));
   }

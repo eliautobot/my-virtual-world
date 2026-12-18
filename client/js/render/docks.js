@@ -11,11 +11,12 @@
 // world (its own renderer). Lights glow at night (the furniture material's emissive channel). The boats: player/boating.js.
 import { modulePaving } from './island-roads.js';
 import * as THREE from 'three';
+import { storeFront } from './dock-porch.js';
 import { Plantings } from './urban-plants.js';
 import { S, bus } from '../core/state.js';
 import { FB } from './furniture.js';
 import { makeFurnMat } from './mats.js';
-import { DOCKS, waterOf, rampOf, toWorldAt } from '/shared/dock-layout.js';
+import { DOCKS, LADDER, rungTop, waterOf, rampOf, toWorldAt, pierLights, headBollards } from '/shared/dock-layout.js';
 import { modulesOf, boatSlips } from '/shared/world-modules.js';
 import { MarineBatch } from './marine-batch.js';
 import { boatGeometry, HULL_FORM } from './boat-models.js';
@@ -94,24 +95,75 @@ function shade(hex, k) {
   return `#${c.lerp(t, Math.abs(k)).getHexString()}`;
 }
 
+// One shared, mipmapped board sheet, independent of the dock's rotation. Narrow expansion
+// joints, grain and fasteners live on the face so they soften instead of flashing in the distance.
+// The blank bottom strip is the neutral texel for untextured fittings.
+function plankMap() {
+  const cv = document.createElement('canvas'); cv.width = 1024; cv.height = 512;
+  const g = cv.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, 1024, 512);
+  for (let row = 0; row < 9; row++) {
+    const timber = row < 6;
+    g.save(); g.translate(0, row * 52);
+    g.fillStyle = timber ? '#dedede' : '#e4e4e4'; g.fillRect(0, 0, 1024, 52);
+    for (let pass = 0; pass < 4; pass++) {
+      g.strokeStyle = pass % 2 ? '#fff6' : '#22170722';
+      g.lineWidth = pass < 2 ? .75 : 1.85;
+      g.beginPath();
+      for (let i = pass; i < 104; i += 4) {
+        const x = hash(row, i) * 1280 - 256, y = 3 + hash(i, row + 2) * 46;
+        g.moveTo(x, y);
+        g.quadraticCurveTo(x + 100, y + (timber ? hash(row, i + 5) * 6 - 3 : 0), x + 38 + hash(i, row + 7) * 400, y);
+      }
+      g.stroke();
+    }
+    if (timber) {
+      for (let i = 0; i < 2; i++) {
+        const x = 70 + 880 * hash(row, i * 3), y = 12 + hash(row, i + 20) * 28;
+        g.fillStyle = '#462b1538'; g.strokeStyle = '#51382548'; g.lineWidth = 1;
+        for (const k of [1, 2.3, 3.2]) {
+          g.beginPath(); g.ellipse(x, y, 8 * k, 2.5 * k, 0, 0, Math.PI * 2);
+          if (k === 1) g.fill(); else g.stroke();
+        }
+      }
+    } else {
+      g.fillStyle = '#51565c44';
+      for (let i = 5; i < 50; i += 5) g.fillRect(0, i, 1024, 1.4);
+    }
+    for (const x of [52, 512, 972]) for (const y of [12, 40]) {
+      g.fillStyle = '#414141'; g.beginPath(); g.arc(x, y, 2.7, 0, 2 * Math.PI); g.fill();
+      g.fillStyle = '#aaaaaa'; g.fillRect(x - 1.4, y - 1, 2.5, 1.6);
+    }
+    g.fillStyle = '#34302d'; g.fillRect(0, 0, 1024, 2.4); g.fillRect(0, 0, 2, 52);
+    g.fillStyle = '#fff'; g.fillRect(0, 2.4, 1024, 1.5);
+    g.restore();
+  }
+  const tex = new THREE.CanvasTexture(cv); tex.anisotropy = 4;
+  return tex;
+}
+
 /** One dock's geometry, in its frame, heights from its land level (m.y): the water at Wr. groundAt(s, f): the ground's
  *  height there (the terrain's, under the pads), from the land level. */
-function dockGeometry(m, groundAt, plants) {
+function dockGeometry(m, groundAt, plants, words) {
   const K = DOCKS[m.kind], f = new FB(), Wr = waterOf(m) - m.y, G = -0.05, P0 = G - 0.02, P1 = G + 0.015, M1 = G + 0.03;
   const yOf = v => (typeof v === 'number' ? Wr + v : (v?.l || 0) + G);
+  gmat.map ||= plankMap();
+  f.ext.uv = [0, 0];
   f.push(m.x, m.y, m.z, m.rot);
-  land(f, K, G, P0, P1, M1, plants);
+  land(f, K, G, P0, P1, M1, plants, words);
   quay(f, m, K, G, Wr, groundAt);
   ramp(f, m, K, G, Wr, groundAt);
   for (const d of K.decks) deck(f, d, yOf(d.y0), yOf(d.y1), Wr, K);
   for (const w of K.walls) if (w[4] > 0.98 && w[4] < 1.2) rail(f, w, yOf(w[5]));   // (the rails: 1.05 m)
   fixtures(f, m, K, G, Wr, yOf);
   f.pop();
-  const geo=f.build().geo;geo.userData.waterSolids=waterRocks;return geo;
+  const geo = f.build().geo;
+  geo.userData.waterSolids = waterRocks;
+  return geo;
 }
 
 // ------------------------------------------------------------------ the land
-function land(f, K, G, P0, P1, M1, plants) {
+function land(f, K, G, P0, P1, M1, plants, words) {
   const L = K.plan;
   // Keep the tile courses and gravel. The street shader supplies the promenade joints.
   for (const [s0, f0, s1, f1, kind] of L.surfaces) if (SURF[kind])
@@ -141,33 +193,8 @@ function land(f, K, G, P0, P1, M1, plants) {
   f.col('#8d8579'); f.box(E.s - 4.6, G, E.f - 9.6, E.s - 3.6, G + 1.6, E.f - 4.6);
   // its board both ways, the dock's name on each (dockSigns): to the road, arriving, and to the car park, leaving
   f.col('#2b3f55'); f.box(E.s - 4.68, G + 0.55, E.f - 9.4, E.s - 4.6, G + 1.45, E.f - 4.8); f.box(E.s - 3.6, G + 0.55, E.f - 9.4, E.s - 3.52, G + 1.45, E.f - 4.8);
-  storeFront(f, K, G);
+  storeFront(f, K, G, words);
   if (L.weigh) weighStation(f, L.weigh[0], L.weigh[1], G);
-}
-/** The store's front to the water: a porch on posts with a navy roof and a red sign board (its name: dockSigns), an ice
- *  machine, a bait cooler, crates, buoys hung on the posts, a rack of rods for sale, a chalkboard. */
-function storeFront(f, K, G) {
-  const St = K.store, s0 = St.s0, a = St.f0 + 2, b = St.f1 - 2, H = 3.3, deep = 2.8;
-  f.col('#b9ab92'); f.box(s0 - deep - 0.2, G, a - 0.2, s0, G + 0.12, b + 0.2);                          // the porch's deck
-  f.col('#eee9dc'); for (let z = a; z <= b + 1e-6; z += (b - a) / Math.max(1, Math.round((b - a) / 4))) { f.box(s0 - deep - 0.12, G + 0.12, z - 0.12, s0 - deep + 0.12, G + H, z + 0.12); }
-  f.col('#24405e'); f.quad([[s0 - deep - 0.5, G + H, a - 0.5], [s0 + 0.05, G + H + 0.45, a - 0.5], [s0 + 0.05, G + H + 0.45, b + 0.5], [s0 - deep - 0.5, G + H, b + 0.5]], [-0.15, 1, 0]);
-  f.quad([[s0 - deep - 0.5, G + H - 0.06, a - 0.5], [s0 + 0.05, G + H + 0.39, a - 0.5], [s0 + 0.05, G + H + 0.39, b + 0.5], [s0 - deep - 0.5, G + H - 0.06, b + 0.5]], [0.15, -1, 0]);   // its underside (seen from the deck)
-  f.col('#24405e'); f.box(s0 - deep - 0.55, G + H - 0.25, a - 0.5, s0 - deep - 0.45, G + H + 0.05, b + 0.5);
-  const mid = (a + b) / 2, sw = Math.min(6.5, (b - a) / 2 + 0.3); f.col('#c8312a'); f.box(s0 - deep - 0.62, G + H + 0.05, mid - sw, s0 - deep - 0.5, G + H + 1.0, mid + sw);   // the sign board
-  f.col('#fff6da', 0, 2); for (const z of [a + 1, mid - 3, mid + 3, b - 1]) f.box(s0 - 0.4, G + H + 0.1, z - 0.2, s0 - 0.05, G + H + 0.25, z + 0.2);   // porch lights
-  // the ice machine and the bait cooler by the door
-  f.col('#f4f4f0'); f.box(s0 - 1.1, G + 0.12, b - 2.2, s0 - 0.1, G + 2.0, b - 0.6); f.col('#2d6fb8'); f.box(s0 - 1.11, G + 1.45, b - 2.15, s0 - 1.09, G + 1.8, b - 0.65);
-  f.col('#e8e8e2'); f.box(s0 - 1.0, G + 0.12, a + 0.6, s0 - 0.2, G + 0.9, a + 2.4); f.col('#3d7a54'); f.box(s0 - 1.02, G + 0.7, a + 0.6, s0 - 0.18, G + 0.78, a + 2.4);
-  // crates and a coiled rope, buoys on the posts
-  f.col('#9a7350'); f.box(s0 - 2.4, G + 0.12, mid + 4.2, s0 - 1.6, G + 0.8, mid + 5.0); f.box(s0 - 2.35, G + 0.8, mid + 4.3, s0 - 1.7, G + 1.35, mid + 4.95); f.col('#7d5c3e'); f.box(s0 - 2.4, G + 0.12, mid + 5.1, s0 - 1.7, G + 0.7, mid + 5.8);
-  f.col('#d8c99a'); f.cyl(s0 - 2.2, mid - 4.6, 0.4, G + 0.12, G + 0.3, 12);
-  const buoy = ['#ff6a1a', '#f4f4f0', '#e8c33a', '#2d6fb8'];
-  for (let k = 0, z = a; z <= b + 1e-6; z += (b - a) / Math.max(1, Math.round((b - a) / 4)), k++) { f.col(buoy[k % 4]); f.sph(s0 - deep - 0.32, G + 2.2, z, 0.22, 0.3, 0.22, 8, 5); }
-  // a rack of rods for sale, leaning on the wall; a chalkboard on an easel
-  f.col('#5a4734'); f.box(s0 - 0.5, G + 0.12, mid + 1.4, s0 - 0.15, G + 0.3, mid + 3.6);
-  for (let k = 0; k < 7; k++) { f.col(['#1d2023', '#7a2f22', '#2d6fb8', '#1d2023', '#3d7a54', '#c8a040', '#1d2023'][k]); const z = mid + 1.55 + k * 0.32; f.rod([s0 - 0.35, G + 0.3, z], [s0 - 0.1, G + 2.6, z + 0.05], 0.018, 4); }
-  f.col('#3a2f26'); f.rod([s0 - 1.9, G + 0.12, mid - 2.0], [s0 - 1.7, G + 1.4, mid - 2.0], 0.03, 4); f.rod([s0 - 1.5, G + 0.12, mid - 2.0], [s0 - 1.7, G + 1.4, mid - 2.0], 0.03, 4);
-  f.col('#1f2a24'); f.box(s0 - 1.86, G + 0.6, mid - 2.5, s0 - 1.8, G + 1.35, mid - 1.5);
 }
 /** The weigh-in station: a gallows of timber with a hanging scale and a records board beside it. */
 function weighStation(f, s, z, G) {
@@ -242,31 +269,76 @@ function ramp(f, m, K, G, Wr, groundAt) {
 
 // ------------------------------------------------------------------ piers, gangways and floating docks
 function deck(f, d, y0, y1, Wr, K) {
-  const { s0, f0, s1, f1, kind, along } = d, fixed = kind === 'pier' || kind === 'head' || kind === 'courtesy', gang = kind === 'gang';
+  const { s0, f0, s1, f1, kind } = d, fixed = kind === 'pier' || kind === 'head' || kind === 'courtesy', gang = kind === 'gang';
   const yAt = u => y0 + (y1 - y0) * u;   // u: 0 … 1 along the deck's slope (a gangway's)
   const bottom = Wr - (K.basin.depth + 1.6);
-  if (gang) {   // aluminium: a treaded plate between two trussed rails
-    for (let k = 0; k < 10; k++) { const a = k / 10, b = (k + 1) / 10, za = f0 + (f1 - f0) * a, zb = f0 + (f1 - f0) * b; f.col('#b8bec4'); f.quad([[s0, yAt(a), za], [s1, yAt(a), za], [s1, yAt(b), zb], [s0, yAt(b), zb]], [0, 1, 0]); f.col('#9aa1a8'); f.quad([[s0 + 0.1, yAt((a + b) / 2) + 0.01, (za + zb) / 2 - 0.03], [s1 - 0.1, yAt((a + b) / 2) + 0.01, (za + zb) / 2 - 0.03], [s1 - 0.1, yAt((a + b) / 2) + 0.01, (za + zb) / 2 + 0.03], [s0 + 0.1, yAt((a + b) / 2) + 0.01, (za + zb) / 2 + 0.03]], [0, 1, 0]); }
-    f.col('#c8cdd2');
-    for (const x of [s0 + 0.05, s1 - 0.05]) {
-      f.rod([x, y0 + 1.0, f0], [x, y1 + 1.0, f1], 0.035, 6); f.rod([x, y0 + 0.5, f0], [x, y1 + 0.5, f1], 0.025, 5);
-      for (let k = 0; k <= 6; k++) { const u = k / 6, z = f0 + (f1 - f0) * u; f.rod([x, yAt(u), z], [x, yAt(u) + 1.0, z], 0.025, 5); }
+  if (gang) {
+    // Single sloped slab and its raised anti-slip ribs. Through plates tie the
+    // handrails into the box stringers; amber nosings mark the two changes of grade.
+    const band = (a, b, inset, lift) => {
+      const A = f0 + (f1 - f0) * a, B = f0 + (f1 - f0) * b, l = s0 + inset, r = s1 - inset;
+      f.quad([[l, yAt(a) + lift, A], [r, yAt(a) + lift, A], [r, yAt(b) + lift, B], [l, yAt(b) + lift, B]], [0, 1, (y0 - y1) / (f1 - f0)]);
+    };
+    f.col('#77838b'); band(0, 1, 0, 0);
+    const steps = Math.ceil((f1 - f0) / .25);
+    for (let k = 0; k <= steps; k++) {
+      const edge = !k || k === steps, w = (edge ? .14 : .018) / (f1 - f0);
+      f.col(edge ? '#ffb92d' : '#3f4e58'); band(Math.max(0, k / steps - w), Math.min(1, k / steps + w), .09, .005);
     }
-    f.col('#3a3f45'); f.box(s0, y1 - 0.08, f1 - 0.15, s1, y1 + 0.02, f1 + 0.4);   // its roller plate on the float
+    for (const x of [s0 + .05, s1 - .05]) {
+      f.col('#354754').rod([x, y0, f0], [x, y1, f1], .09, 6);
+      f.col('#d4d9d7').rod([x, y0 + 1, f0], [x, y1 + 1, f1], .04);
+      f.rod([x, y0 + .5, f0], [x, y1 + .5, f1], .026);
+      const at = (k, h) => [x, yAt(k / 6) + h, f0 + (f1 - f0) * k / 6];
+      for (let k = 0; k <= 6; k++) {
+        f.col('#a3acb1').rod(at(k, 0), at(k, 1), .029);
+        if (k < 6) f.col('#667580').rod(at(k, k % 2 ? .5 : .06), at(k + 1, k % 2 ? .06 : .5), .021, 4);
+        if (k % 3 === 0) {
+          f.col('#17344a').rod(at(k, .78), at(k, .97), .043);
+          f.col('#fff3c4', 0, 2).rod(at(k, .82), at(k, .9), .045);
+        }
+      }
+    }
+    f.col('#3a3f45').box(s0, y1 - .12, f1, s1, y1 - .01, f1 + .25);
     return;
   }
-  // the boards: across the deck's long way (a sloped deck — a pier's root — in steps, a board at a time)
+
+  // A solid deck with boards on top. The slope and ends follow the walk surface exactly.
   const longS = s1 - s0 >= f1 - f0, len = longS ? s1 - s0 : f1 - f0, wid = longS ? f1 - f0 : s1 - s0;
-  const yS = s => (along === 's' && y1 !== y0 ? y0 + (y1 - y0) * (s - s0) / (s1 - s0) : y0);
-  const P = (u, v, y) => (longS ? [s0 + u, y, f0 + v] : [s0 + v, y, f0 + u]);   // u along the deck, v across it
-  const bw = fixed ? 0.19 : 0.15, base = fixed ? '#8a6a4b' : '#9da3a8';
-  for (let a = 0; a < len - 1e-6; a += bw + 0.02) {
-    const b = Math.min(len, a + bw);
-    f.col(shade(base, (hash(a + s0, f0 + b) - 0.5) * 0.18));
-    if (longS) { const y = yS(s0 + (a + b) / 2); f.box(s0 + a, y - 0.05, f0, s0 + b, y, f1, 'b'); }
-    else f.box(s0, y0 - 0.05, f0 + a, s1, y0, f0 + b, 'b');
+  const yS = s => yAt((s - s0) / (s1 - s0));
+  const P = (u, v, y) => (longS ? [s0 + u, y, f0 + v] : [s0 + v, y, f0 + u]);
+  const C = (u, v, dy = 0) => P(u, v, yAt(u / len) + dy);
+  const count = Math.round(len / (fixed ? .19 : .157)), brown = fixed || K.water === 'lake';
+  const tint = fixed ? '#a38363' : brown ? '#93836d' : '#829097';
+  const normal = longS ? [(y0 - y1) / len, 1, 0] : [0, 1, (y0 - y1) / len];
+  const segments = Math.max(1, Math.round(wid / 4));
+  for (let k = 0; k < count; k++) {
+    const a = len * k / count, b = len * (k + 1) / count;
+    const row = Math.floor(hash(k + f0, s0 + 40) * (brown ? 6 : 3)) + (brown ? 0 : 6);
+    f.col(shade(tint, (hash(a + s0, f0 + b) - .5) * (brown ? .19 : .115)));
+    for (let j = 0; j < segments; j++) {
+      const point = (u, v) => {
+        f.ext.uv = [k % 2 ? v : 1 - v, 1 - (row + u) * 52 / 512];
+        return f.vert(...C(u ? b : a, wid * (j + v) / segments), ...normal);
+      };
+      const l = point(0, 0), r = point(0, 1), p = point(1, 1), q = point(1, 0);
+      f.tri(l, r, p); f.tri(l, p, q);
+    }
   }
+  f.ext.uv = [0, 0];
+  f.col(fixed ? '#5c4735' : '#414c52');
+  const edge = (a, b, out) => f.quad([C(...a), C(...b), C(...b, -.085), C(...a, -.085)], out);
+  for (const sign of [-1, 1]) {
+    const v = sign > 0 ? wid : 0, u = sign > 0 ? len : 0;
+    edge([0, v], [len, v], longS ? [0, 0, sign] : [sign, 0, 0]);
+    edge([u, 0], [u, wid], longS ? [sign, 0, 0] : [0, 0, sign]);
+  }
+  f.quad([C(0, 0, -.085), C(len, 0, -.085), C(len, wid, -.085), C(0, wid, -.085)], [0, -1, 0]);
   if (fixed) {
+    if (kind === 'pier' && s1 === 0 && K.water === 'sea') {
+      rail(f, [s0, f0 - .12, s1, f0, 1.05], y0, y1);
+      rail(f, [s0, f1, s1, f1 + .12, 1.05], y0, y1);
+    }
     // stringers under the boards (a level deck's), pile caps across it every 3.5 m on round piles, braced in pairs
     if (y0 === y1) { f.col('#5f4a36'); for (const v of [0.25, wid / 2, wid - 0.25]) { const A = P(0, v - 0.06, y0 - 0.3), B = P(len, v + 0.06, y0 - 0.05); f.box(A[0], A[1], A[2], B[0], B[1], B[2], 't'); } }
     const n = Math.max(1, Math.round(len / 3.5)), across = wid > 6 ? [0.15, wid / 2, wid - 0.15] : [0.15, wid - 0.15];
@@ -280,54 +352,129 @@ function deck(f, d, y0, y1, Wr, K) {
       }
     }
   } else {
-    // floating: white fascia round the edge, black float pontoons at the waterline, cleats, fenders on the fingers
-    f.col('#eef0f0');
-    f.box(s0, y0 - 0.32, f0 - 0.06, s1, y0 - 0.02, f0, 't'); f.box(s0, y0 - 0.32, f1, s1, y0 - 0.02, f1 + 0.06, 't');
-    f.box(s0 - 0.06, y0 - 0.32, f0, s0, y0 - 0.02, f1, 't'); f.box(s1, y0 - 0.32, f0, s1 + 0.06, y0 - 0.02, f1, 't');
-    f.col('#1d2023'); f.box(s0 + 0.08, Wr - 0.3, f0 + 0.08, s1 - 0.08, y0 - 0.32, f1 - 0.08);
+    // Segmented black rub rails under a chalk-white edge. Recessed markers
+    // face the water without intruding into the slips or the swimmers' path.
+    f.col('#e2ded1');
+    for (const z of [f0, f1]) f.box(s0, y0 - .32, z - .06, s1, y0 - .012, z + .06);
+    for (const x of [s0, s1]) f.box(x - .06, y0 - .32, f0, x + .06, y0 - .012, f1);
+    f.col('#1d252b').box(s0 + .08, Wr - .3, f0 + .08, s1 - .08, y0 - .31, f1 - .08);
+    for (const side of [-1, 1]) {
+      const v = side === 1 ? wid : 0;
+      for (let a = .04; a < len - .1; a += 2.1) {
+        const b = Math.min(a + 2, len - .04);
+        const box = (a, b, lo, hi, depth) => f.box(...P(a, v, y0 + lo), ...P(b, v + side * depth, y0 + hi));
+        f.col('#25323b'); box(a, b, -.255, -.059, .095);
+        f.col('#75838b'); box(a, b, -.101, -.086, .098);
+        f.col('#e4c784'); box(a + .04, a + .092, -.232, -.126, .10);
+      }
+    }
     if (kind === 'finger') {
-      f.col('#2d6fb8'); for (const z of [f0 - 0.08, f1]) for (let s = s0 + 0.8; s < s1 - 0.6; s += 2.2) f.box(s, y0 - 0.3, z, s + 1.4, y0 - 0.04, z + 0.08);
-      for (const z of [f0 + 0.12, f1 - 0.12]) for (const s of [s0 + 0.7, (s0 + s1) / 2, s1 - 0.6]) cleat(f, s, y0, z);
-      f.col('#e8e8e4'); f.box(s1 - 0.5, y0, f0 + 0.3, s1 - 0.2, y0 + 1.05, f1 - 0.3);   // the power pedestal at its root
-      f.col('#4ade80', 0, 2); f.box(s1 - 0.52, y0 + 0.8, f0 + 0.35, s1 - 0.5, y0 + 0.92, f0 + 0.45);
-      f.col('#9aa0a7'); f.cyl((s0 + s1) / 2 - 0.1, f0 - 0.35, 0.2, Wr - K.basin.depth - 1, y0 + 2.4, 10);   // a guide pile, and its cap
-      f.col('#eef0f0'); f.cyl((s0 + s1) / 2 - 0.1, f0 - 0.35, 0.24, y0 + 2.4, y0 + 2.5, 10);
-      f.cyl(s0 + 0.2, (f0 + f1) / 2, 0.2, Wr - K.basin.depth - 1, y0 + 2.2, 10); f.col('#eef0f0'); f.cyl(s0 + 0.2, (f0 + f1) / 2, 0.24, y0 + 2.2, y0 + 2.3, 10);
-    } else for (let z = f0 + 2; z < f1 - 1; z += 6) cleat(f, s0 + 0.15, y0, z);
+      for (const z of [f0 + .12, f1 - .12]) {
+        for (const s of [s0 + .7, (s0 + s1) / 2 + .32, s1 - .92]) {
+          f.push(s, y0, z, Math.PI / 2); cleat(f, 0, 0, 0); f.pop();
+        }
+      }
+      shorePower(f, s1, y0, f0);
+      // Keep the guide out of the hull envelope; rubber sleeve at the waterline,
+      // steel floating collar and banded white cap above it.
+      for (const [x, z, r, height] of [[(s0 + s1) / 2 - .1, f0 - .04, .16, 2.4], [s0 + .2, (f0 + f1) / 2, .2, 2.2]]) {
+        const h = y0 + height;
+        f.col('#525960').cyl(x, z, r, Wr - K.basin.depth - 1, h, 8, r, false);
+        f.col('#232d32').cyl(x, z, r + .016, Wr - .22, y0, 8, r + .016, false);
+        f.col('#a0a5a2').cyl(x, z, r + .03, y0, y0 + .13, 8);
+        f.col('#f2b84b').cyl(x, z, r + .004, h - .28, h - .18, 8, r + .004, false);
+        f.col('#e7e2d8').cyl(x, z, r + .03, h, h + .10, 8, .04);
+      }
+    } else {
+      for (const x of [s0, s1]) {
+        f.col('#554e40').box(x - .045, y0 - .04, f0, x + .045, y0 + .009, f1);
+        for (let z = f0 + 1; z < f1 - .4; z += 3.8) {
+          f.col('#ffa73f', 0, 2).box(x - .036, y0 + .009, z, x + .036, y0 + .017, z + .21);
+        }
+      }
+      for (let z = f0 + 2; z < f1 - 1; z += 6) cleat(f, s0 + .15, y0, z);
+    }
   }
 }
-function cleat(f, s, y, z) {
-  f.col('#c9ced3'); f.box(s - 0.06, y, z - 0.07, s + 0.06, y + 0.08, z + 0.07); f.box(s - 0.03, y + 0.07, z - 0.18, s + 0.03, y + 0.11, z + 0.18);
+/** The berth number lives on the dark face; housing and sockets stay out of the walking lane. */
+function shorePower(f, end, y, start) {
+  f.push(end - .35, y, start + .035);
+  const shell = (lo, hi, depth = .115, w = .15) => f.box(-w, lo, -depth, w, hi, depth, 'b');
+  f.col('#343f43'); shell(0, .105);
+  f.col('#e3e2d7'); shell(.105, .68, .10, .135);
+  f.col('#f4b844'); shell(.68, .697);
+  f.col('#173852'); shell(.697, .92);
+  f.col('#fff2ca', 0, 2); shell(.92, 1.004, .10, .135);
+  f.col('#1b3545'); shell(1.004, 1.05);
+  for (const h of [.3, .5]) {
+    f.col('#253341').rod([.125, h, 0], [.148, h, 0], .07, 8);
+    f.col(h > .4 ? '#296387' : '#e79038').rod([.148, h, 0], [.15, h, 0], .054, 8);
+  }
+  f.pop();
 }
-/** A rail along a wall line: posts every 2 m, a top rail and a middle one (galvanised). */
-function rail(f, [s0, f0, s1, f1, h], y) {
+function cleat(f, s, y, z) {
+  f.col('#444e53').box(s - .054, y, z - .12, s + .054, y + .022, z + .12, 'b');
+  f.col('#b2b7b9');
+  for (const b of [-1, 1]) f.box(s - .022, y + .022, z + .06 * b - .024, s + .022, y + .086, z + .06 * b + .024, 'tb');
+  f.rod([s, y + .089, z - .18], [s, y + .089, z + .18], .028);
+}
+/** Galvanised stanchions on steel edge channels, with a continuous timber handhold. */
+function rail(f, [s0, f0, s1, f1, h], y0, y1 = y0) {
   const alongS = s1 - s0 > f1 - f0, len = alongS ? s1 - s0 : f1 - f0, c = alongS ? (f0 + f1) / 2 : (s0 + s1) / 2, n = Math.max(1, Math.round(len / 2));
-  const P = (u, yy) => (alongS ? [s0 + len * u, yy, c] : [c, yy, f0 + len * u]);
-  f.col('#aab1b8');
-  for (let k = 0; k <= n; k++) { const [x, , z] = P(k / n, 0); f.cyl(x, z, 0.035, y, y + h, 6); }
-  f.rod(P(0, y + h), P(1, y + h), 0.03, 6); f.rod(P(0, y + h * 0.5), P(1, y + h * 0.5), 0.022, 5);
+  const P = (u, dy) => {
+    const y = y0 + (y1 - y0) * u + dy;
+    return alongS ? [s0 + len * u, y, c] : [c, y, f0 + len * u];
+  };
+  for (let k = 0; k <= n; k++) {
+    const [x, y, z] = P(k / n, 0);
+    f.col('#a4acac').cyl(x, z, .038, y, y + h, 6, .038, false);
+    f.col('#38444b').box(x - .073, y - .05, z - .073, x + .073, y + .105, z + .073, 'b');
+  }
+  f.col('#47545b').rod(P(0, -.032), P(1, -.032), .095, 5);
+  f.col('#866045').rod(P(0, h - .06), P(1, h - .06), .067);
+  f.col('#a9b3b6').rod(P(0, h * .53), P(1, h * .53), .025, 5);
+  f.col('#737c81').rod(P(0, h * .27), P(1, h * .27), .012, 4);
 }
 
 // ------------------------------------------------------------------ fittings: lamps on the pier, life rings, ladders, fuel, cleaning
 function fixtures(f, m, K, G, Wr, yOf) {
   const sea = K.water === 'sea', head = K.decks.find(d => d.kind === 'head');
-  const pier = K.decks.filter(d => d.kind === 'pier' && d.y0 === d.y1).sort((a, b) => (a.s0 - a.s1) - (b.s0 - b.s1))[0];   // the main pier: the longest level one
+  const pier = K.decks.find(d => d.kind === 'pier' && d.y0 === d.y1);
   const Y = Wr + pier.y0;
   // lamps along the pier's outer side, life rings on posts
-  for (let s = pier.s1 - 6; s > pier.s0 + 2; s -= sea ? 16 : 10) lampPost(f, s, pier.f0 + 0.25, Y, sea ? 4.2 : 3.4);
+  for (const [s, z] of pierLights(K)) lampPost(f, s, z, Y, sea ? 4.2 : 3.4);
   const ring = (s, z) => {
     f.col('#3a3f45'); f.cyl(s, z, 0.05, Y, Y + 1.5, 6);
     f.col('#ff6a1a'); for (let k = 0; k < 12; k++) { const a = k / 12 * Math.PI * 2, b = (k + 1) / 12 * Math.PI * 2; f.rod([s, Y + 1.1 + Math.sin(a) * 0.32, z + 0.08 + Math.cos(a) * 0.32], [s, Y + 1.1 + Math.sin(b) * 0.32, z + 0.08 + Math.cos(b) * 0.32], 0.07, 5); }
     f.col('#f4f4f0'); for (const a of [0.3, 1.9, 3.4, 5]) f.rod([s, Y + 1.1 + Math.sin(a) * 0.32, z + 0.08 + Math.cos(a) * 0.32], [s, Y + 1.1 + Math.sin(a + 0.25) * 0.32, z + 0.08 + Math.cos(a + 0.25) * 0.32], 0.075, 5);
   };
   ring((pier.s0 + pier.s1) / 2, pier.f0 + 0.2);
-  if (head) { ring(head.s0 + 0.3, head.f0 + 0.2); for (let z = head.f0 + 1; z < head.f1; z += 4) { f.col('#22262a'); f.cyl(head.s0 + 0.35, z, 0.14, Y, Y + 0.45, 8); f.cyl(head.s0 + 0.35, z, 0.2, Y + 0.42, Y + 0.5, 8); } }
-  // ladders down to the water
+  if (head) {
+    ring(head.s0 + .3, head.f0 + .2);
+    for (const z of headBollards(K, head)) {
+      f.col('#22262a').cyl(head.s0 + .35, z, .14, Y, Y + .45, 8);
+      f.cyl(head.s0 + .35, z, .2, Y + .42, Y + .5, 8);
+    }
+  }
+  // Safety ladders: rounded return grips and high-visibility top rung as seen
+  // from the water, clear of bollards, with a matching strip on the deck lip.
   for (const [s, z] of K.ladders) {
-    const outF = Math.abs(z - pier.f0) < 0.3 ? -1 : Math.abs(z - pier.f1) < 0.3 ? 1 : 0, outS = outF ? 0 : -1, dz = outF * 0.12, ds = outS * 0.12;
-    f.col('#c8cdd2');
-    for (const e of [-0.22, 0.22]) f.rod([s + ds + (outF ? e : 0), Wr - 1.2, z + dz + (outF ? 0 : e)], [s + ds + (outF ? e : 0), Y + 0.9, z + dz + (outF ? 0 : e)], 0.03, 5);
-    for (let y = Wr - 1; y < Y; y += 0.3) f.rod([s + ds - (outF ? 0.22 : 0), y, z + dz - (outF ? 0 : 0.22)], [s + ds + (outF ? 0.22 : 0), y, z + dz + (outF ? 0 : 0.22)], 0.025, 4);
+    const outF = Math.abs(z - pier.f0) < .3 ? -1 : Math.abs(z - pier.f1) < .3 ? 1 : 0;
+    const edge = outF ? (outF < 0 ? pier.f0 : pier.f1) : head.s0;
+    const at = (side, y, a) => outF ? [s + side, y, edge + outF * a] : [edge - a, y, z + side];
+    for (const side of [-LADDER.half, LADDER.half]) {
+      f.col('#93a0a8').rod(at(side, Wr - LADDER.bottom, .2), at(side, Y + .22, .2), .032);
+      f.col('#ef791c').rod(at(side, Y + .22, .2), at(side, Y + .69, .2), .037);
+      f.rod(at(side, Y + .69, -.24), at(side, Y, -.24), .037);
+      const grip = a => at(side, Y + .69 + .22 * Math.sin(a), .22 * Math.cos(a) - .02);
+      for (let k = 0; k < 6; k++) f.rod(grip(k * Math.PI / 6), grip((k + 1) * Math.PI / 6), .037);
+    }
+    for (let i = 0; Y + rungTop(i) > Wr - LADDER.bottom; i++) {
+      const y = Y + rungTop(i);
+      f.col(i ? '#afb8bd' : '#ffc74e').box(...at(-LADDER.half, y - .028, LADDER.out - .05),
+        ...at(LADDER.half, y, LADDER.out + .05));
+    }
+    f.col('#fec543').box(...at(-.5, Y, -.1), ...at(.5, Y + .009, 0), 'b');
   }
   // the fuel pump and its kiosk on the T-head (the marina's)
   const kiosk = K.walls.find(w => w[4] > 2);
@@ -350,8 +497,8 @@ function fixtures(f, m, K, G, Wr, yOf) {
     f.col('#c9ced3'); f.box(s0, y + 0.85, f0, s1, y + 0.95, f1);
     f.col('#8e959c'); for (const [x, z] of [[s0 + 0.1, f0 + 0.1], [s1 - 0.1, f0 + 0.1], [s0 + 0.1, f1 - 0.1], [s1 - 0.1, f1 - 0.1]]) f.box(x - 0.04, y, z - 0.04, x + 0.04, y + 0.85, z + 0.04);
     f.col('#6f767d'); for (let z = f0 + 1; z < f1 - 0.8; z += 2.2) f.box(s0 + 0.3, y + 0.8, z, s1 - 0.3, y + 0.951, z + 1.4);
-    f.col('#3a3f45'); for (const [x, z] of [[s0 - 0.2, f0 - 0.2], [s1 + 0.2, f0 - 0.2], [s0 - 0.2, f1 + 0.2], [s1 + 0.2, f1 + 0.2]]) f.cyl(x, z, 0.06, y, y + 2.7, 6);
-    f.col('#2b5a8a'); f.box(s0 - 0.5, y + 2.7, f0 - 0.5, s1 + 0.5, y + 2.82, f1 + 0.5);
+    f.col('#3a3f45'); for (const [x, z] of [[s0 - 0.2, f0 - 0.2], [s1 + 0.2, f0 - 0.2], [s0 - 0.2, f1 + 0.2], [s1 + 0.2, f1 + 0.2]]) f.cyl(x, z, 0.06, y, y + 3.3, 6);
+    f.col('#2b5a8a'); f.box(s0 - 0.5, y + 3.3, f0 - 0.5, s1 + 0.5, y + 3.42, f1 + 0.5);
     f.col('#2f855a'); f.cyl(s1 + 0.25, (f0 + f1) / 2, 0.22, y + 0.6, y + 0.75, 10);
   }
 }
@@ -361,20 +508,41 @@ function fixtures(f, m, K, G, Wr, yOf) {
  * The dock's words — its name on the entrance sign (to the road), the store's on its porch board, BOAT RAMP, WEIGH-IN,
  * FUEL — as one mesh: every line in one canvas, a quad each (one draw call for all of them).
  */
-function dockSigns(m) {
-  const K = DOCKS[m.kind], G = -0.05, E = K.roadEnd, Wr = waterOf(m) - m.y, St = K.store, R = K.ramp, items = [];
+function dockSigns(m, words) {
+  const K = DOCKS[m.kind], G = -0.05, E = K.roadEnd, Wr = waterOf(m) - m.y, R = K.ramp, items = [];
   items.push({ text: (m.name || 'Marina').toUpperCase(), w: 4.4, h: 0.42, s: E.s - 3.5, f: E.f - 7.1, y: G + 1.0, face: 1 });
   items.push({ text: (m.name || 'Marina').toUpperCase(), w: 4.4, h: 0.42, s: E.s - 4.7, f: E.f - 7.1, y: G + 1.0, face: -1 });
-  items.push({ text: St.name.toUpperCase(), w: Math.min(11, St.f1 - St.f0 - 5), h: 0.62, s: St.s0 - 2.8 - 0.64, f: (St.f0 + St.f1) / 2, y: G + 3.3 + 0.55, face: -1 });
+  items.push(...words);
   items.push({ text: 'BOAT RAMP', w: 1.9, h: 0.34, s: R.top + 1.24, f: R.f0 - 2.2, y: G + 2.05, face: 1 });
   if (K.plan.weigh) items.push({ text: 'WEIGH-IN', w: 1.8, h: 0.26, s: K.plan.weigh[0] - 0.13, f: K.plan.weigh[1], y: G + 3.38, face: -1 });
   const kiosk = K.walls.find(w => w[4] > 2);
   if (kiosk) items.push({ text: 'FUEL', w: 2.2, h: 0.36, s: kiosk[0] - 0.33, f: (kiosk[1] + kiosk[3]) / 2, y: Wr + kiosk[5] + kiosk[4] - 0.05, face: -1 });
-  const px = 96, c = document.createElement('canvas'), g = c.getContext('2d'), font = `700 ${Math.round(px * 0.74)}px system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif`;
-  g.font = font; const widths = items.map(it => Math.ceil(g.measureText(it.text).width + px * 0.6));
+  const fingers = K.decks.filter(d => d.kind === 'finger');
+  for (const slip of K.slips) {
+    // One marker per berth, on the shore-power box beside it. Keep the
+    // final box at the end of the dock clear rather than labelling a sixth slip.
+    const d = fingers.findLast(d => d.f1 < slip.f);
+    if (d) for (const face of [1, 0]) items.push({ text: slip.id.toUpperCase(), w: .216, h: .167,
+      s: d.s1 - .35 + (face === 1 ? .153 : 0), f: d.f0 + .035 + (face === 0 ? .118 : 0), y: Wr + d.y0 + .807, face });
+  }
+  const px = Math.min(72, Math.floor(2048 / items.length)), c = document.createElement('canvas'), g = c.getContext('2d'), font = `700 ${Math.round(px * 0.74)}px system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif`;
+  const fontOf = it => it.title ? `900 ${Math.floor(px * .82)}px Georgia, serif` : font;
+  const widths = items.map(it => {
+    g.font = fontOf(it);
+    return Math.ceil(g.measureText(it.text).width + px * 0.6);
+  });
   c.width = Math.min(2048, Math.max(...widths)); c.height = px * items.length;
   g.font = font; g.fillStyle = '#ffffff'; g.textAlign = 'center'; g.textBaseline = 'middle';
-  items.forEach((it, k) => g.fillText(it.text, Math.min(c.width, widths[k]) / 2, px * (k + 0.54), c.width));
+  items.forEach((it, k) => {
+    const x = Math.min(c.width, widths[k]) / 2, y = px * (k + .54);
+    g.font = fontOf(it);
+    if (it.title) {
+      g.fillStyle = '#0c222c';
+      g.fillText(it.text, x + 2, y + 3, c.width);
+    }
+    g.fillStyle = it.color || '#fff';
+    g.fillText(it.text, x, y, c.width);
+  });
   const pos = [], uv = [], idx = [];
   items.forEach((it, k) => {
     const aspect = Math.min(c.width, widths[k]) / px, ww = Math.min(it.w, it.h * aspect), hh = ww / aspect;
@@ -411,18 +579,27 @@ function build() {
     const key = `${m.id}:${m.kind}:${m.x}:${m.z}:${m.rot}:${m.y}:${m.wy}:${m.name}`; keep.add(key);
     if (meshes.has(key)) continue;
     const T = app.terrain, at = (s, fz) => { const p = toWorldAt(m, s, fz); return (T?.pointHeight(p.x, p.z) ?? m.y) - m.y; };
-    const plants = new Plantings(null, m);
-    const mesh = new THREE.Mesh(dockGeometry(m, at, plants), gmat); mesh.receiveShadow = true; mesh.castShadow = true; mesh.name = `dock-${m.id}`;
+    const plants = new Plantings(null, m), words = [];
+    const mesh = new THREE.Mesh(dockGeometry(m, at, plants, words), gmat); mesh.receiveShadow = true; mesh.castShadow = true; mesh.name = `dock-${m.id}`;
     mesh.add(modulePaving(DOCKS[m.kind].plan.surfaces, m));
-    const signs = dockSigns(m); signs.matrixAutoUpdate = false;   // (in world coordinates: the dock's mesh is not moved)
+    const signs = dockSigns(m, words); signs.matrixAutoUpdate = false;   // (in world coordinates: the dock's mesh is not moved)
     mesh.add(signs);
     mesh.userData.at = { x: m.x, z: m.z }; mesh.userData.rocks = rocks;
     plants.attach(mesh);
     meshes.set(key, mesh); group.add(mesh);
   }
   for (const [key, mesh] of meshes) if (!keep.has(key)) unbuild(key, mesh);
-  // (the lamps on its land: their light on the ground after dark — render/lamp-light.js; a lamp's head on its arm, +s)
-  setLampHeads('docks', list.flatMap(m => DOCKS[m.kind].plan.lamps.map(([s, fz]) => ({ ...toWorldAt(m, s + 0.62, fz), r: 10, k: 0.75 }))));
+  // Bake the harbour lights with the street lights, including the smaller pools
+  // on the gangway approach and the pontoon. No extra per-frame lights.
+  setLampHeads('docks', list.flatMap(m => {
+    const K = DOCKS[m.kind];
+    return [
+      ...[-1, 1].map(d => ({ ...toWorldAt(m, K.store.s0 - 1.5, K.door.f + d * 2.5), r: 5.6, k: .9 })),
+      ...K.plan.lamps.map(([s, z]) => ({ ...toWorldAt(m, s + .62, z), r: 10, k: .75 })),
+      ...pierLights(K).map(([s, z]) => ({ ...toWorldAt(m, s + .62, z), r: 8, k: .66 })),
+      ...K.decks.filter(d => d.kind === 'finger').map(d => ({ ...toWorldAt(m, d.s1 - .35, d.f0 + .035), r: 3.4, k: .42 })),
+    ];
+  }));
 }
 function unbuild(key, mesh) { mesh.plants.dispose(); group.remove(mesh); mesh.geometry.dispose(); for (const c of mesh.children) { c.geometry.dispose(); c.material.map?.dispose(); c.material.dispose(); } meshes.delete(key); }
 /** Every dock built again on the next frame (the ground changed under them). */

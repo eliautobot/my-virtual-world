@@ -1,5 +1,5 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
-import { carSpec, stock, order, onLot, PERSONAL_BASE } from '../../shared/garage.js';
+import { carSpec, storedBuild, stock, order, onLot, PERSONAL_BASE } from '../../shared/garage.js';
 import { vehicleEnvelopeDistance, VEHICLE_ENTRY_RANGE } from '../../shared/vehicle-specs.js';
 import { PF_OBSERVING, PF_USING } from '../../shared/playerproto.js';
 import { toWorldAt } from '../../shared/airport-layout.js';
@@ -18,7 +18,7 @@ const dist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 const unpack = (row) => ({
   model: row.model,
   version: row.version,
-  build: JSON.parse(row.build),
+  build: storedBuild(JSON.parse(row.build)),
   owned: JSON.parse(row.parts),
 });
 

@@ -1,0 +1,134 @@
+/* My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE). */
+/* Same picture, same controls, whether this is a wallet item or a shop preview. */
+.ecdlg:has(.inv-host), #fishmarket {
+  width: min(1040px, calc(100vw - 24px));
+  padding: clamp(12px, 2vw, 22px);
+  border-radius: 20px;
+  box-sizing: border-box;
+  background: var(--panel-strong);
+  color: var(--text);
+  box-shadow: 0 18px 58px #0005;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+  overscroll-behavior: contain;
+}
+#fishmarket {
+  top: calc(var(--topbar-height,56px) + 10px);
+  max-height: calc(100dvh - var(--topbar-height,56px) - 22px - env(safe-area-inset-bottom));
+  z-index: 12;
+}
+.ecdlg:has(.inv-host) { max-height:calc(100dvh - 24px); grid-template-columns: minmax(0,1fr); }
+.ecdlg:has(.inv-host) :is(.wl-tabs, .inv-tools, .inv-views, .lib-btns, .inv-piece) { flex-wrap: wrap; }
+.ecdlg:has(.inv-host) .ec-bal { padding: 4px 0; border: 0; background: transparent; }
+.ecdlg:has(.inv-host) .ec-bal > div:first-child { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.ecdlg:has(.inv-host) .ec-bal b { font-size: 18px; }
+.ecdlg:has(.inv-host) .ec-bal small { flex-basis:100%; }
+.inv-host, .inv-host :is(.inv-bar,.inv-tools,.inv-main,.inv-tadd,.inv-tside,.inv-give,.ec-pick,.input), #fishmarket .fm-body { min-width:0; }
+.inv-host .inv-tools .inv-q { flex: 1 1 110px; }
+.inv-host .inv-tools .inv-sort { max-width: 100%; }
+#fishmarket .rp-head { gap: 10px; }
+#fishmarket .rp-head h3 { flex: 1; font-size: 21px; }
+#fishmarket .fm-top { margin: 10px 0; }
+#fishmarket .fm-top b, #fishmarket .fm-spec, .inv-host .inv-piece i { color: var(--gold); }
+#fishmarket .fm-tabs { margin: 0 0 14px; }
+:is(.inv-host,#fishmarket) .seg { gap: 5px; flex-wrap:wrap; }
+:is(.inv-host,#fishmarket) .seg .btn { padding: 6px 11px; border-radius: 18px; }
+:is(.inv-host,#fishmarket) .inv-main {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) minmax(276px,33%);
+  align-items:start;
+  gap: 16px;
+}
+:is(.inv-host,#fishmarket) .inv-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(158px,100%),1fr));
+  max-height: min(55dvh,580px);
+  gap: 10px;
+  padding: 3px;
+  scrollbar-width:thin;
+  box-sizing:border-box;
+}
+:is(.inv-host,#fishmarket) .inv-grid > .hint { grid-column:1/-1; }
+:is(.inv-host,#fishmarket) .inv-tile, :is(.inv-host,#fishmarket) .inv-card {
+  padding: 12px;
+  gap: 6px;
+  min-width: 0;
+  border-radius: 14px;
+  background: linear-gradient(145deg,var(--btn-hover),var(--btn));
+  border: 1px solid var(--line-3);
+}
+:is(.inv-host,#fishmarket) .inv-tile { text-align:left; justify-items:start; grid-template-rows:auto 1fr auto; }
+:is(.inv-host,#fishmarket) .inv-tile:hover { border-color:var(--text); }
+:is(.inv-host,#fishmarket) .inv-tile.on {
+  border-color:var(--gold);
+  box-shadow:inset 0 0 0 1px var(--gold);
+  background:color-mix(in srgb,var(--gold) 11%,var(--btn));
+  outline:none;
+}
+:is(.inv-host,#fishmarket) button:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
+:is(.inv-host,#fishmarket) .inv-tile b { text-align:left; font-size:14px; max-height:none; overflow-wrap:anywhere; }
+:is(.inv-host,#fishmarket) .inv-tile small { opacity:1; font-size:13px; color:var(--gold); }
+:is(.inv-host,#fishmarket) .inv-tile small.dim { color:var(--dim); }
+.inv-host .inv-n { top:8px; right:8px; font-size:13px; background:#111d; padding:3px 6px; }
+.item-art { display:grid; place-items:center; width:100%; height:90px; pointer-events:none; }
+.item-art img, .item-art .fd-th { width:100%; height:90px; object-fit:contain; background-color:transparent; filter:drop-shadow(0 5px 5px #07090c33); }
+.item-art .fd-th { width: min(90px,100%); height:auto; aspect-ratio:1; }
+.item-art.mini { display:inline-grid; width:38px; height:32px; vertical-align:middle; flex:none; }
+.item-art.mini img,.item-art.mini .fd-th { width:32px; height:32px; filter:none; }
+:is(.inv-host,#fishmarket) .inv-card {
+  padding: 16px;
+  gap: 10px;
+  grid-template-columns:minmax(0,1fr);
+}
+.inv-card .item-art, .inv-card .item-art img { height: 135px; }
+.inv-card .item-art .fd-th { width: min(135px,100%); }
+.item-kicker { color:var(--gold); text-transform:uppercase; letter-spacing:.1em; font-weight:750; font-size:11px; }
+#fishmarket .fm-body .inv-card h4, .inv-host .inv-card h4 { margin:0; font-size:21px; color:inherit; text-transform:none; letter-spacing:normal; }
+:is(.inv-host,#fishmarket) .inv-desc { font-size:14px; line-height:1.45; }
+#fishmarket .fm-spec, #fishmarket .fm-summary { margin:0; padding-top:10px; border-top:1px solid var(--line); font-size:13px; }
+#fishmarket .fm-summary { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-top:12px; }
+#fishmarket .fm-dive {
+  display:grid; grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr)); gap:12px;
+}
+#fishmarket .fm-dive .inv-card {
+  display:grid; align-content:stretch; grid-template-rows:auto auto 1fr auto;
+  background:linear-gradient(160deg,color-mix(in srgb,var(--finish,#6ebbf4) 12%,var(--btn)),var(--btn));
+}
+#fishmarket .fm-dive [data-gear="reefknife"] { --finish:#36dccc; }
+#fishmarket .fm-dive [data-gear="tideknife"] { --finish:#ffad41; }
+#fishmarket .fm-dive .inv-desc { margin:0; }
+#fishmarket .fm-purchase { display:grid; gap:8px; }
+#fishmarket .fm-purchase .btn, .inv-card .lib-btns .btn { min-height:40px; padding:8px 12px; }
+:is(.inv-host,#fishmarket) .inv-card .btn.primary { background:var(--gold); color:var(--on-bright); font-weight:750; }
+:is(.inv-host,#fishmarket) .inv-card .btn.primary:hover:not(:disabled) { background:var(--primary-hover); color:var(--on-primary); }
+.inv-card .inv-err:empty { display:none; }
+@media (max-width:719px) {
+  :is(.inv-host,#fishmarket) .inv-main { grid-template-columns:minmax(0,1fr); gap:10px; }
+  :is(.inv-host,#fishmarket) .inv-grid { grid-template-columns: repeat(auto-fill,minmax(min(123px,100%),1fr)); gap:6px; max-height:40dvh; }
+  :is(.inv-host,#fishmarket) .inv-tile { padding:8px; gap:4px; }
+  .inv-tile .item-art, .inv-tile .item-art img { height:65px; }
+  .inv-tile .item-art .fd-th { width:min(65px,100%); }
+  .inv-card .item-art, .inv-card .item-art img { height:86px; }
+  .inv-card .item-art .fd-th { width:min(86px,100%); }
+  .ecdlg:has(.inv-host),#fishmarket { padding:12px; width:calc(100vw - 14px); }
+  #fishmarket .rp-head h3 { font-size:16px; }
+  #fishmarket .fm-row { grid-template-columns: minmax(0,1fr); }
+  #fishmarket .fm-r { justify-content:flex-start; }
+  :is(.inv-host,#fishmarket) .seg .btn { padding:6px 9px; }
+}
+@media (pointer:coarse) {
+  :is(.inv-host,#fishmarket) .btn { min-height:40px; }
+}
+/* Keep the close control in reach even with the store scrolled down to purchase actions. */
+@media (max-width:719px), (max-height:620px) {
+  #fishmarket .rp-head, .ecdlg:has(.inv-host)>h3 { position:sticky; top:-12px; z-index:2; padding:7px 0; background:var(--panel-strong); }
+}
+.inv-host .inv-selector {display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center}
+.inv-host .inv-selector .inv-views {margin:0}
+.inv-host .inv-owner {width:min(235px,100%);min-width:0}
+.ecdlg.play-pack>h3 {display:flex;align-items:center;gap:10px;font-size:22px}
+.ecdlg.play-pack>h3>span {margin-right:auto}
+.ecdlg.play-pack>.wl-tabs,.ecdlg.play-pack .ec-bal-acts {display:none}
+.ecdlg.play-pack .ec-bal b {color:var(--gold)}
+@media(min-width:720px){
+ .ecdlg.play-pack:has(.inv-host) .inv-grid {max-height:clamp(210px,calc(100dvh - 335px),585px)}
+}

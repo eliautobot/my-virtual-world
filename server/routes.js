@@ -738,7 +738,7 @@ export function createApi(d) {
       // (what the provider refused, in its own words: a request it found wrong — a stale base hash, a bad value — is the
       // person's to fix; anything else is the provider's or the link's)
       // (conflict: changed elsewhere meanwhile — read again; not_found: gone on the provider; unavailable: busy, retry shortly)
-      if (e instanceof HostError) throw new AuthError(['INVALID_REQUEST', 'unsupported', 'bad_request', 'conflict'].includes(e.code) ? 400 : e.code === 'not_found' ? 404 : ['UNAVAILABLE', 'unavailable'].includes(e.code) ? 503 : 502, e.code || 'provider_error', e.message || 'The provider failed');
+      if (e instanceof HostError) throw new AuthError(e.code === 'forbidden' ? 403 : ['INVALID_REQUEST', 'unsupported', 'bad_request', 'conflict'].includes(e.code) ? 400 : e.code === 'not_found' ? 404 : ['UNAVAILABLE', 'unavailable'].includes(e.code) ? 503 : 502, e.code || 'provider_error', e.message || 'The provider failed');
       throw e;
     }
   };
@@ -750,12 +750,17 @@ export function createApi(d) {
   // a call of a provider's sub-menu (its managers only; its listed calls only; changes are audited)
   // (a change — the provider's settings, its approval rules, its agents — needs the password entered within the last 10
   // minutes, like the world's own destructive edits: a stolen session alone never reconfigures the agent platform)
-  router.add({ method: 'POST', path: '/api/agent-providers/call', cap: 'connections.use', handler: ({ P, body }) => provCall(() => {
+  router.add({ method: 'POST', path: '/api/agent-providers/call', cap: 'connections.use', handler: ({ P, body }) => provCall(async () => {
     const id = connId(body), method = body && body.method;
     if (d.agentProviders.isChange(P, id, method) && !(P.session && Date.now() - P.session.authAt <= LIMITS.reauthMs)) {
       throw new AuthError(403, 'reauth_required', 'Changing the agent platform needs your password: confirm it to continue');
     }
-    return d.agentProviders.menu(P, id, method, body && body.params, actorOf(P));
+    const result = await d.agentProviders.menu(P, id, method, body && body.params, actorOf(P));
+    if (method === 'sessions.patch' || method === 'sessions.delete') {
+      // A failed mirror update must not prompt a second destructive call; the next sync will reconcile the list.
+      try { d.chat?.menuSessionChange?.(P, id, method, body.params || {}, result); } catch { /* best effort */ }
+    }
+    return result;
   }) });
   router.add({ method: 'POST', path: '/api/agent-providers/sync', cap: 'connections.use', handler: ({ P, body }) => provCall(async () => {
     const c = d.connections.need(P, connId(body), 'manage');
@@ -774,12 +779,13 @@ export function createApi(d) {
   const need = (v, what) => { if (v === null || v === undefined) throw new AuthError(400, 'bad_request', `${what} is required`); return v; };
   router.add({ method: 'GET', path: '/api/chat-sessions', cap: 'chat.use', handler: ({ P, url }) => chatCall(() => d.chat.listSessions(P, need(qnum(url, 'agent'), 'agent'))) });
   router.add({ method: 'POST', path: '/api/chat-sessions/create', cap: 'chat.use', handler: ({ P, body }) => chatCall(() => ({ session: d.chat.createSession(P, body.agent, body.label) })) });
+  router.add({ method: 'POST', path: '/api/chat-sessions/open', cap: 'chat.use', handler: ({ P, body }) => chatCall(() => d.chat.openSession(P, need(body && body.agent, 'agent'), body)) });
   router.add({ method: 'POST', path: '/api/chat-sessions/switch', cap: 'chat.use', handler: ({ P, body }) => chatCall(() => d.chat.switchSession(P, body.agent, body.session)) });
-  router.add({ method: 'POST', path: '/api/chat-sessions/rename', cap: 'chat.use', handler: ({ P, body }) => chatCall(async () => ({ session: await d.chat.renameSession(P, body.agent, body.session, body.label) })) });
-  router.add({ method: 'POST', path: '/api/chat-sessions/delete', cap: 'chat.use', handler: ({ P, body }) => chatCall(() => d.chat.deleteSession(P, body.agent, body.session)) });
+  router.add({ method: 'POST', path: '/api/chat-sessions/rename', cap: 'chat.use', handler: ({ P, body }) => chatCall(async () => ({ session: await d.chat.renameSession(P, body.agent, need(body.session, 'session'), body.label, body.observed) })) });
+  router.add({ method: 'POST', path: '/api/chat-sessions/delete', cap: 'chat.use', handler: ({ P, body }) => chatCall(() => d.chat.deleteSession(P, body.agent, need(body.session, 'session'), body.observed, body.hide === true, !!P.session && Date.now() - P.session.authAt <= LIMITS.reauthMs)) });
   router.add({ method: 'POST', path: '/api/providers/runs', cap: 'chat.use', handler: ({ P, body }) => chatCall(() => d.chat.startRun(P, body)) });
   router.add({ method: 'GET', path: '/api/providers/runs/events', cap: 'chat.use', handler: ({ P, url }) => chatCall(() => d.chat.events(P, url.searchParams.get('run') || '', qnum(url, 'since') || 0)) });
-  router.add({ method: 'POST', path: '/api/providers/interrupt', cap: 'chat.use', handler: ({ P, body }) => chatCall(() => (body.run !== undefined && body.run !== null ? d.chat.stop(P, body.run) : d.chat.stopSession(P, body.agent, body.session))) });
+  router.add({ method: 'POST', path: '/api/providers/interrupt', cap: 'chat.use', handler: ({ P, body }) => chatCall(() => (body.run !== undefined && body.run !== null ? d.chat.stop(P, body.run, body.confirmConversation === true) : d.chat.stopSession(P, body.agent, body.session))) });
   router.add({ method: 'POST', path: '/api/providers/approvals', cap: 'chat.use', handler: ({ P, body }) => chatCall(() => d.chat.approve(P, body.run, body.approval, body.approved, body.decision ?? null)) });
   // live activity in an open provider session (Agent Providers): watched while the chat is open
   // the media of a provider's answers (Agent Providers: an agent's images, video, audio): only at an address this server
@@ -806,8 +812,8 @@ export function createApi(d) {
   // the provider's own calls for its chat view (Hermes: slash commands as its Desktop runs them, / and @ suggestions, side
   // questions): one of that provider's, on the chat's session, for whoever manages the provider
   router.add({ method: 'POST', path: '/api/providers/native', cap: 'chat.use', handler: ({ P, body }) => chatCall(() => d.chat.native(P, need(body && body.agent, 'agent'), body.session ?? null, need(body.method, 'method'), body.params || {}, typeof body.preview === 'string' ? body.preview : null)) });
-  router.add({ method: 'POST', path: '/api/providers/archive', cap: 'chat.use', handler: ({ P, body }) => chatCall(() => d.chat.archiveSession(P, need(body && body.agent, 'agent'), need(body.session, 'session'))) });
-  router.add({ method: 'POST', path: '/api/providers/branch', cap: 'chat.use', handler: ({ P, body }) => chatCall(() => d.chat.branchSession(P, need(body && body.agent, 'agent'), need(body.session, 'session'), body.upto)) });
+  router.add({ method: 'POST', path: '/api/providers/archive', cap: 'chat.use', handler: ({ P, body }) => chatCall(() => d.chat.archiveSession(P, need(body && body.agent, 'agent'), need(body.session, 'session'), body.observed)) });
+  router.add({ method: 'POST', path: '/api/providers/branch', cap: 'chat.use', handler: ({ P, body }) => chatCall(() => d.chat.branchSession(P, need(body && body.agent, 'agent'), need(body.session, 'session'), body.upto, body.nested === true, body.observed, body.entryId)) });
   router.add({ method: 'POST', path: '/api/providers/tasks/steer', cap: 'chat.use', handler: ({ P, body }) => chatCall(() => d.chat.steerTask(P, need(body && body.agent, 'agent'), body.session ?? null, need(body.task, 'task'), body.text, taskScope(body.scope))) });
   router.add({ method: 'POST', path: '/api/providers/tasks/cancel', cap: 'chat.use', handler: ({ P, body }) => chatCall(() => d.chat.cancelTask(P, need(body && body.agent, 'agent'), body.session ?? null, need(body.task, 'task'), taskScope(body.scope))) });
   // an agent's browser and own screen, watched and taken over: part of the agents' PC, locked in demo mode (lock 'pc',
@@ -852,7 +858,8 @@ export function createApi(d) {
     return d.chat.history(P, need(qnum(url, 'agent'), 'agent'), need(qnum(url, 'session'), 'session'),
       before === null && limit === null ? null : { before, limit: limit ?? 160 });
   }) });
-  router.add({ method: 'GET', path: '/api/providers/models', cap: 'chat.use', handler: ({ P, url }) => chatCall(() => d.chat.models(P, need(qnum(url, 'agent'), 'agent'))) });
+  router.add({ method: 'GET', path: '/api/providers/models', cap: 'chat.use', handler: ({ P, url }) => chatCall(() => d.chat.models(P, need(qnum(url, 'agent'), 'agent'), qnum(url, 'session') || null)) });
+  router.add({ method: 'POST', path: '/api/providers/openclaw/input', cap: 'chat.use', handler: ({ P, body }) => chatCall(() => d.chat.openclawInput(P, body)) });
   router.add({ method: 'GET', path: '/api/providers/task', cap: 'chat.use', handler: ({ P, url }) => chatCall(() => d.chat.taskProgress(P, need(qnum(url, 'agent'), 'agent'), qnum(url, 'session'))) });
   // references: shared by everyone who may use the agent; whoever manages the agent changes them (C53)
   router.add({ method: 'GET', path: '/api/chat-references', cap: 'chat.use', handler: ({ P, url }) => chatCall(() => { const a = d.chat.agentFor(P, need(qnum(url, 'agent'), 'agent')); return { references: d.references.list(a.id), canManage: d.agents.canManage(P, a) }; }) });
@@ -869,6 +876,19 @@ export function createApi(d) {
     return { removed: d.references.remove(a.id, body.id) };
   }) });
   // attachments: a raw upload (the file is the body; its name is ?name=), private to the account (C121)
+  const upload = (name, fn) => router.add({ method:'POST', path:'/api/chat/attachments/' + name, cap:'chat.use',
+    handler: ({ P, body }) => chatCall(() => fn(P.account.id, body || {})) });
+  upload('start', (id, b) => d.attachments.start(id, b.name, b.size));
+  upload('status', (id, b) => d.attachments.status(id, b.uploadId));
+  upload('finish', (id, b) => ({ attachment:d.attachments.finish(id, b.uploadId, b.sha256) }));
+  upload('cancel', (id, b) => d.attachments.cancel(id, b.uploadId));
+  router.add({ method:'POST', path:'/api/chat/attachments/chunk', cap:'chat.use', raw:true, handler: ({ P, req, url }) => chatCall(async () => {
+    try {
+      const len = req.headers['content-length'];
+      return await d.attachments.chunk(P.account.id, url.searchParams.get('uploadId'), need(qnum(url, 'offset'), 'offset'), req,
+        len === undefined ? null : Number(len));
+    } catch (e) { req.resume(); throw e; }
+  }) });
   router.add({ method: 'POST', path: '/api/chat/attachments', cap: 'chat.use', raw: true, handler: ({ P, req, url }) => chatCall(async () => {
     const len = /^\d{1,15}$/.test(String(req.headers['content-length'] || '')) ? Number(req.headers['content-length']) : null;
     try { return { attachment: await d.attachments.store(P.account.id, url.searchParams.get('name') || '', req, len) }; }
@@ -880,27 +900,35 @@ export function createApi(d) {
     if (!f) throw new AuthError(404, 'not_found', 'No such attachment');   // someone else's, or gone: not confirmed
     return ok({ deleted: f.id, used: d.attachments.used(P.account.id) });
   } });
-  // one of the account's own attachments, to show it again in a chat (an image, a PDF, a video or recording opens; anything
-  // else downloads) — from the disk in byte ranges: a video plays and seeks
   router.add({ method: 'GET', path: '/api/chat/attachments/file', cap: 'chat.use', handler: ({ P, url }) => {
     const f = d.attachments.pathOf(P.account.id, url.searchParams.get('id') || '');
     let size = null;
     try { size = f ? fs.statSync(f.path).size : null; } catch { size = null; }
-    if (size === null) throw new AuthError(404, 'not_found', 'No such attachment');   // someone else's, or gone: not confirmed
-    const inline = /^image\/(png|jpeg|gif|webp)$/.test(f.mime) || f.mime === 'application/pdf' || /^(video|audio)\//.test(f.mime);
-    const name = String(f.name || 'file').replace(/[^\w.\- ]+/g, '_').slice(0, 100);
-    return { file: { path: f.path, size }, headers: { 'content-type': f.mime, 'cache-control': 'private, max-age=86400', 'content-disposition': `${inline ? 'inline' : 'attachment'}; filename="${name}"` } };
+    if (size === null || size !== f.size) throw new AuthError(404, 'not_found', 'No such attachment');
+    const inline = /^image\/(png|jpeg|gif|webp)$/.test(f.mime) || /^(video|audio)\//.test(f.mime);
+    const name = String(f.name || 'file').replace(/[^\w.\- ]+/g, '_');
+    const encoded = encodeURIComponent(String(f.name || 'file').toWellFormed()).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16));
+    return { file:{ path:f.path, size }, headers:{
+      'content-type':inline ? f.mime : 'application/octet-stream', 'cache-control':'private, no-store',
+      'content-security-policy':"sandbox; default-src 'none'", 'x-content-type-options':'nosniff',
+      'content-disposition':`${inline ? 'inline' : 'attachment'}; filename="${name}"; filename*=UTF-8''${encoded}`,
+    } };
   } });
   router.add({ method: 'GET', path: '/api/providers/limits', cap: 'chat.use', handler: ({ P, url }) => chatCall(() => d.chat.limits(P, need(qnum(url, 'agent'), 'agent'))) });
   // the chat window: every chat of the account (any agent), search through them, and a chat's own model and effort
   router.add({ method: 'GET', path: '/api/chat/recent', cap: 'chat.use', handler: ({ P, url }) => chatCall(() => d.chat.recent(P, qnum(url, 'agent'), qnum(url, 'project'))) });
   // projects: an account's folders of chats with one agent, with their own instructions (CHAT.md §12)
+  router.add({ method: 'GET', path: '/api/providers/openclaw/projects', cap: 'chat.use',
+    handler: ({ P, url }) => chatCall(() => d.chat.nativeProjects(P, need(qnum(url, 'agent'), 'agent'))) });
+  router.add({ method: 'POST', path: '/api/providers/openclaw/projects/chat', cap: 'chat.use', reauth: true,
+    handler: ({ P, body }) => chatCall(() => d.chat.createProjectChat(P, { agent: need(body?.agent, 'agent'),
+      projectId: need(body?.projectId, 'projectId'), intent: need(body?.intent, 'intent') })) });
   router.add({ method: 'GET', path: '/api/chat/projects', cap: 'chat.use', handler: ({ P, url }) => chatCall(() => d.chat.listProjects(P, need(qnum(url, 'agent'), 'agent'))) });
   router.add({ method: 'POST', path: '/api/chat/projects/create', cap: 'chat.use', handler: ({ P, body }) => chatCall(() => d.chat.createProject(P, body.agent, body)) });
   router.add({ method: 'POST', path: '/api/chat/projects/update', cap: 'chat.use', handler: ({ P, body }) => chatCall(() => d.chat.updateProject(P, body.agent, body.project, body)) });
   router.add({ method: 'POST', path: '/api/chat/projects/delete', cap: 'chat.use', handler: ({ P, body }) => chatCall(() => d.chat.deleteProject(P, body.agent, body.project)) });
   router.add({ method: 'POST', path: '/api/chat-sessions/move', cap: 'chat.use', handler: ({ P, body }) => chatCall(() => d.chat.moveSession(P, body.agent, body.session, body.project ?? null)) });
-  router.add({ method: 'GET', path: '/api/chat/can', cap: 'chat.use', handler: ({ P, url }) => ok(d.chat.canChat(P, qnum(url, 'agent'))) });
+  router.add({ method: 'GET', path: '/api/chat/can', cap: 'chat.use', handler: ({ P, url }) => chatCall(() => d.chat.windowCapabilities(P, qnum(url, 'agent'))) });
   router.add({ method: 'GET', path: '/api/chat/search', cap: 'chat.use', handler: ({ P, url }) => chatCall(() => d.chat.search(P, url.searchParams.get('q') || '', qnum(url, 'agent'))) });
   router.add({ method: 'POST', path: '/api/chat-sessions/prefs', cap: 'chat.use', handler: ({ P, body }) => chatCall(() => d.chat.setPrefs(P, body.agent, body.session, body)) });
   // ---------------------------------------------------------------- notifications (docs/features/CHAT.md §8): the bell and push

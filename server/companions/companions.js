@@ -25,6 +25,8 @@
 //     an agent whose Free Will doesn't decide for it (decides), by itself once they have sat a few seconds — and gets
 //     up when they walk off (server/sim/companion-moves.js: the seat on its follow order, the meal, the bill).
 import { evalPlan } from '../sim/plan.js';
+import { CompanionVitals } from './vitals.js';
+import { DIVE_ACTIONS } from '../play/dive-team.js';
 import { SEATED } from '../../shared/anims.js';
 import { ctxB, ctxF } from '../../shared/constants.js';
 import { CTX_OUT } from '../../shared/proto.js';
@@ -98,6 +100,7 @@ export class Companions {
     this.ended = new Map();      // body index → the orderEnded already reported
     this.groupCache = null;
     this.timer = null;
+    this.vitals = new CompanionVitals(this);
     this.talked = new Map();     // `${i}|${j}` → ms its pair was last offered a word together (meet-ups, groups)
     this.remarked = new Map();   // body index → ms of its last remark
     this.arrived = new Set();    // `${i}:${order.at}`: a meet-up's arrival already remarked on
@@ -137,15 +140,19 @@ export class Companions {
     this.hookSim();
     this.timer = setInterval(() => { try { this.tick(); } catch (e) { this.log?.warn?.('[companions] tick failed:', e.stack || e.message); } }, TICK_MS);
     this.timer.unref?.();
+    this.contactTimer = setInterval(() => this.vitals.sample(), 100);
+    this.contactTimer.unref?.();
     return this;
   }
-  stop() { clearInterval(this.timer); this.timer = null; }
+  stop() { clearInterval(this.timer); clearInterval(this.contactTimer); this.vitals.tracked = []; this.timer = this.contactTimer = null; }
   hookSim() {
     const sim = this.sim;
     if (!sim || sim.leads?.owner === this) return;
     const nav = () => this.players.nav;
     sim.leads = {
       owner: this,
+      down: a => this.vitals.down(a),
+      speedLimit: a => this.vitals.limit(a),
       player: (id, a) => this.playerLead(id, a),
       // a straight walk from (x0, z0) to (x1, z1) on one floor (or outdoors) that nothing blocks: the players' own rules
       clear: (x0, z0, x1, z1, ctx) => {
@@ -239,6 +246,13 @@ export class Companions {
     this.stats.commands++;
     if (action === 'meetup') return this.meetup(P, b, via);
     const { a, i } = this.need(P, Number(b?.agent));
+    if (action !== 'dismiss' && this.vitals.down(this.sim.agents[i])) throw new CompanionError(409, 'respawning', 'Wait for them to respawn');
+    if (Object.hasOwn(DIVE_ACTIONS, action)) {
+      if (!this.agents.isOwner(P, a)) throw new CompanionError(403, 'owner', 'Only the owner can direct a fishing dive');
+      const r = this.aboard?.command?.(P, a, action, via, this.ctxOf);
+      if (!r?.ok) throw new CompanionError(409, 'dive', r?.text || 'Underwater fishing is not available here');
+      return r;
+    }
     switch (action) {
       case 'follow': return this.follow(P, a, i, b, via);
       case 'come': return this.follow(P, a, i, { ...b, target: 'me' }, via);
@@ -248,12 +262,6 @@ export class Companions {
       case 'dismiss': return this.dismiss(P, a, i, via);
       case 'sit': case 'eat': return this.sit(P, a, i, action, via, Array.isArray(b.items) ? b.items : b.item ? [b.item] : null);
       case 'stand': return this.stand(P, a, i, via);
-      case 'dive': case 'hunt': case 'swimonly': case 'dive_net': case 'dive_up': case 'dive_cut': case 'buy_dive': case 'reboard': {
-        if (!this.agents.isOwner(P, a)) throw new CompanionError(403, 'owner', 'Only the owner can direct a fishing dive');
-        const r = this.aboard?.command?.(P, a, action, via, this.ctxOf);
-        if (!r?.ok) throw new CompanionError(409, 'dive', r?.text || 'Underwater fishing is not available here');
-        return r;
-      }
       default: throw new CompanionError(400, 'bad_action', 'action is follow, come, stay, go, meetup, ride, sit, eat, stand or dismiss');
     }
   }
@@ -443,6 +451,7 @@ export class Companions {
     const sim = this.sim, ids = Array.isArray(b?.agents) ? [...new Set(b.agents.map(Number))].slice(0, 12) : [];
     if (ids.length < 1) throw new CompanionError(400, 'no_agents', 'Choose who meets up');
     const bodies = ids.map(id => this.need(P, id));
+    if (bodies.some(({ i }) => this.vitals.down(sim.agents[i]))) throw new CompanionError(409, 'respawning', 'Wait for them to respawn');
     // the place: a spot, a named place (a venue's floor: its middle), or where the first of them is
     let w = this.where(P, bodies[0].i, b);
     if (w.venue) {
@@ -815,6 +824,7 @@ export class Companions {
     void mode;
     try {
       let r;
+      if (Object.hasOwn(DIVE_ACTIONS, cmd.action)) return this.aboard?.command?.(P, a, cmd.action, via, this.ctxOf) || null;
       switch (cmd.action) {
         case 'follow': r = this.command(P, { agent: a.id, action: 'follow', target: cmd.target === 'me' ? 'me' : cmd.target, place: cmd.place || null }, via); break;
         case 'stay': r = this.command(P, { agent: a.id, action: 'stay', place: cmd.place || 'here' }, via); break;
@@ -840,7 +850,6 @@ export class Companions {
         }
         // (fishing with its owner: on board, a rod out, the rod away — server/play/fishing-crew.js, through the interaction
         //  registry's fishing source; what it did, or why it could not)
-        case 'dive': case 'hunt': case 'swimonly': case 'dive_net': case 'dive_up': case 'dive_cut': case 'buy_dive': case 'reboard':
         case 'fish': case 'unfish': case 'board': case 'buybait': return this.aboard?.command?.(P, a, cmd.action, via, this.ctxOf) || null;
         // (playing them at the other end of a table for two, and stopping — server/play/versus.js, through the registry's
         //  versus source; "let's play" with no such table near is not this: its brain reads it)
@@ -970,7 +979,10 @@ export class Companions {
     // (now and then: orders left on bodies that are nobody's companions any more — sweep)
     if (now - (this.sweptAt || 0) > SWEEP_MS) { this.sweptAt = now; try { this.sweep(); } catch (e) { sim.noteError(e); } }
     const live = this.live();
+    this.vitals.tracked = live.filter(({ o }) => o.kind === 'follow' || o.kind === 'hold');
+    this.vitals.sample();
     for (const { a, o } of live) {
+      if (this.vitals.down(a)) continue;
       try { this.watch(a, o, now, cfg); } catch (e) { sim.noteError(e); }
       // (with its leader for the first time: a word about it)
       if (o.kind === 'follow' && o.reached && o.via !== 'agent' && !this.arrived.has(`${a.i}:${o.at}`)) {
@@ -1047,7 +1059,7 @@ export class Companions {
   }
   /** Whether a is busy at something of its own beside its leader (a play module, a work shift) or aboard a boat or aircraft. */
   isBusy(a) {
-    if (a.ride?.boat || a.ride?.aircraft) return true;
+    if (this.vitals.down(a) || a.ride?.boat || a.ride?.aircraft) return true;
     return this.busy.some(h => { try { return !!h.busyWith?.(a); } catch { return false; } });
   }
   /**
@@ -1249,10 +1261,11 @@ export class Companions {
     if (arcade && !arcade.phase) arcade = null;
     const sitting = seated ? (eating ? `${s.meal?.kind === 'bar' ? 'Having a drink' : 'Eating'} with ${you} at ${s.venue?.name ? `«${s.venue.name}»` : s.words}` : `Sitting with ${you} ${s.use === 'eat' ? 'at' : 'on'} ${s.words}`) : null;
     return {
+      ...this.vitals.view(a),
       agent: rec.id, i: a.i, name: rec.name, emoji: rec.emoji || '', kind: o.kind, state, coming, talking, leader, group: o.group || null, goal: o.goal || null, with: mates,
       place: o.spot?.place || (o.venue ? sim.brain.placeName(o.venue.b, o.venue.f) : null) || act?.place || null,
       // (a talk's own words are the one it talks with's — "Talking with you" —: someone else walked up, it says who)
-      ...(dive ? { dive: { mode: dive.mode, boat: !!dive.boat, spear: dive.spear, depth: Math.round(dive.depth) } } : {}),
+      ...(dive ? { dive: { mode: dive.mode, boat: !!dive.boat, spear: dive.spear, knives: dive.knives, knife: dive.knife, depth: Math.round(dive.depth) } } : {}),
       doing: (dive && a.ride?.label) || arcade?.doing || sitting || (act?.kind === 'talk' && !talking && act.withName ? `Talking with ${act.withName}` : act?.label || ''), icon: act?.icon || '', by: o.by ?? null, via: o.via || null, since: o.at ? Math.round((sim.now() - o.at) * 1000) : 0,
       // (sitting with its leader: on what, since when (ms seated), eating or not — the Companions bar and the senses)
       seat: seated ? { words: s.words, use: s.use, item: s.item, since: Math.max(0, Math.round((now - (s.since || now)) * 1000)), mode: s.mode, eating, auto: !!s.auto, venue: s.venue || null } : null,
@@ -1290,7 +1303,7 @@ export class Companions {
       if (!this.players.byId.has(id)) continue;
       const P = this.principalFor?.(id);
       if (!P) continue;
-      const l = this.list(P), j = JSON.stringify(l.companions.map(c => [c.agent, c.state, c.kind, c.leader?.name, c.place, c.doing, c.group, c.seat?.words || null, c.using?.use || null]));
+      const l = this.list(P), j = JSON.stringify(l.companions.map(c => [c.agent, c.state, c.kind, c.leader?.name, c.place, c.doing, c.group, c.seat?.words || null, c.using?.use || null, c.health, c.stamina, c.downMs]));
       if (this.sent.get(id) === j) continue;
       this.sent.set(id, j);
       try { this.send(id, { t: 'companions', ...l }); } catch { /* the page asks again */ }

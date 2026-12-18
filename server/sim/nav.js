@@ -4,11 +4,12 @@
 // (orthogonal + diagonal scramble crossings) at every intersection. All-pairs shortest paths are precomputed.
 // Beyond the city (WP4.5) residents walk the footpaths along its roads (./island-walk.js), which meet these streets
 // where the roads leave the city; an access record there has walk = true and the footpath point it joins.
-import { makeGrid, blockRect, cornerPoint, blockIndex, blockIJ, SIDE_CORNERS, rotToSide, bandPoint, ixIndex } from '../../shared/city.js';
+import { makeGrid, blockRect, cornerPoint, blockIndex, blockIJ, SIDE_CORNERS, bandPoint, ixIndex } from '../../shared/city.js';
 import { WALK_SPEED, CROSS_SPEED, GROUND_Y, clamp } from '../../shared/constants.js';
 import { buildGrid, findPath, flood, nearestFree, wallBetween } from '../../shared/navgrid.js';
-import { toWorld, bRot } from '../../shared/geom.js';
-import { doorPoints, gatePoints, levelEntries } from '../../shared/building.js';
+import { toWorld } from '../../shared/geom.js';
+import { cityFrontages } from '../../shared/city-frontage.js';
+import { doorPoints, levelEntries } from '../../shared/building.js';
 import { MinHeap } from './minheap.js';
 import { IslandWalk } from './island-walk.js';
 import { Island } from '../../shared/terrain.js';
@@ -146,10 +147,10 @@ export class Nav {
     const island = new Island(W.terrain, { roads: W.roads }), g = this.g, e = 1;
     // a road joins the city at its edge, or (widened, shared/city-roads.js) at the centre of an edge street's junction:
     // its footpaths then stop just outside the city and link to the nearest street corner
-    const wide = !!cityRoadSet(W.grid), [x0, x1, z0, z1] = wide ? [g.X[0], g.X.at(-1), g.Z[0], g.Z.at(-1)] : [g.minX, g.maxX, g.minZ, g.maxZ];
+    const citySet = cityRoadSet(W.grid, W.roads), wide = !!citySet, [x0, x1, z0, z1] = wide ? [g.X[0], g.X.at(-1), g.Z[0], g.Z.at(-1)] : [g.minX, g.maxX, g.minZ, g.maxZ];
     const isEdge = (x, z) => x >= x0 - e && x <= x1 + e && z >= z0 - e && z <= z1 + e && (Math.abs(x - x0) < e || Math.abs(x - x1) < e || Math.abs(z - z0) < e || Math.abs(z - z1) < e);
     const ferries = (W.ferries || []).map(f => ({ f, docks: docksOf(f, island) }));
-    const walk = island.roads ? new IslandWalk(island.roads, (x, z) => island.height(x, z), { g, P: this.P, N: this.N, isEdge, trim: wide ? g.hr + 1.5 : 0 }, ferries) : null;
+    const walk = island.roads ? new IslandWalk(island.roads, (x, z) => island.height(x, z), { g, P: this.P, N: this.N, isEdge, citySet, trim: wide ? g.hr + 1.5 : 0 }, ferries) : null;
     this._walk = { terrain: W.terrain, roads: W.roads, ferries: W.ferries, island, walk, padsKey: null, ground: null };
     return walk;
   }
@@ -287,11 +288,12 @@ export class Nav {
     const nodes = W.ferry.size || wantPts ? W.path(link.node, I.node) : null, ferry = W.takesFerry(nodes);
     if (!wantPts) return { cost: best, ferry, pts: null };
     const city = this.cityToNode(C, link.city, true).pts;
+    if (link.cross) city.push({ ...link.cross, c:1, edge:true }, ...link.bend);
     if (!A.walk) return { cost: best, ferry, pts: [...city, ...fp(nodes), ...this.accessPts(I, true).slice(1)] };
     // From the island into the city: the same way backwards (a ferry on it is taken from the other side); a crosswalk
     // flag marks the segment ending at its point.
     const L = city.length, back = city.map((p, m) => ({ x: city[L - 1 - m].x, z: city[L - 1 - m].z }));
-    for (let k = 1; k < L; k++) if (city[k].c) Object.assign(back[L - k], { c: 1, ix: city[k].ix, ba: city[k].bb, bb: city[k].ba });
+    for (let k = 1; k < L; k++) if (city[k].c) Object.assign(back[L - k], { c: 1, ix: city[k].ix, ba: city[k].bb, bb: city[k].ba, ...(city[k].edge?{edge:true}:{}) });
     return { cost: best, ferry, pts: [...this.accessPts(I), ...fp([...nodes].reverse()).slice(1), ...back] };
   }
   /**
@@ -319,13 +321,13 @@ export class Nav {
    */
   carNetwork() {
     const W = this.world;
-    if (!this._carNet || this._carNet.grid !== W.grid || this._carNet.roads !== W.roads || this._carNet.terrain !== W.terrain) {
+    if (!this._carNet || this._carNet.controls !== W.cityControls || this._carNet.grid !== W.grid || this._carNet.roads !== W.roads || this._carNet.terrain !== W.terrain) {
       const net = worldRoads(W), plans = new Map();
       this.walk();
       for (const [k, P] of this._walk?.island?.roads?.plans || []) plans.set(k, P);
-      const set = W.grid ? cityRoadSet(W.grid, W.roads) : null;
+      const set = W.grid ? cityRoadSet(W.grid, W.roads, undefined, W.cityControls) : null;
       if (set) for (const [k, P] of set.plans) plans.set(k, P);
-      this._carNet = { grid: W.grid, roads: W.roads, terrain: W.terrain, net, plans };
+      this._carNet = { controls: W.cityControls, grid: W.grid, roads: W.roads, terrain: W.terrain, net, plans };
     }
     return this._carNet;
   }
@@ -365,7 +367,7 @@ export class Nav {
   carPath(A, B) {
     const W = this.world, r = this.walkRoute(A, B, true);
     if (!r.pts || r.pts.length < 2) return null;
-    if (!this._roads || this._roads.grid !== W.grid || this._roads.roads !== W.roads) this._roads = { grid: W.grid, roads: W.roads, net: worldRoads(W) };
+    if (!this._roads || this._roads.controls !== W.cityControls || this._roads.grid !== W.grid || this._roads.roads !== W.roads) this._roads = { controls: W.cityControls, grid: W.grid, roads: W.roads, net: worldRoads(W) };
     const net = this._roads.net, out = [];
     let px = r.pts[0].x, pz = r.pts[0].z;
     for (let k = 1; k < r.pts.length; k++) {
@@ -434,22 +436,7 @@ export class Nav {
       if (A) { const foot = A.foot, via = [{ x: o.x, z: o.z }, ...(hyp(o.x, o.z, foot[0].x, foot[0].z) < 1.5 ? foot.slice(1) : foot)]; return [this.viaAccess(A, via, { ...extra, lot: A })]; }
       return [this.walkAccess(o.x, o.z, extra)];
     }
-    const g = this.g, { i, j } = blockIJ(g, b.block);
-    const mk = (out, inn, side) => {
-      const o = toWorld(b, out.x, out.z), w = toWorld(b, inn.x, inn.z);
-      const bp = bandPoint(g, i, j, side, o.x, o.z);
-      return { x: o.x, z: o.z, i, j, side, bx: bp.x, bz: bp.z, lx: inn.x, lz: inn.z, wx: w.x, wz: w.z, b: b.idx };
-    };
-    if (b.type === 'park') return gatePoints(b).map(gp => {
-      const n = [[0, 1], [1, 0], [0, -1], [-1, 0]][gp.k], r = bRot(b), c = Math.cos(r), s = Math.sin(r);
-      const nx = n[0] * c + n[1] * s, nz = -n[0] * s + n[1] * c;
-      const side = Math.abs(nz) > Math.abs(nx) ? (nz > 0 ? 0 : 2) : (nx > 0 ? 1 : 3);
-      return mk(gp.outside, gp.inside, side);
-    });
-    const dp = doorPoints(b);
-    const a = mk(dp.outside, dp.inside, rotToSide(b.rot));
-    const s = toWorld(b, dp.sill.x, dp.sill.z); a.sx = s.x; a.sz = s.z;
-    return [a];
+    return cityFrontages(this.g, b).map(f => f.access);
   }
   pickAccess(bIdx, x, z) {
     const list = this.acc[bIdx];

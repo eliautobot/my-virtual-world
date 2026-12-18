@@ -8,6 +8,7 @@
 // Today's city keeps its flat ground: around its rectangle the ground is held at sidewalk height and blends into the
 // natural terrain over a few hundred metres. Edits (terrain brushes, WP4.7) add per-chunk deltas on top later.
 
+import { basinDepth } from './ocean-basins.js';
 import { faultRelief } from './seafloor.js';
 import { fitReceivers, connectReaches } from './river-junctions.js';
 import { TerrainEdits } from './terrain-edits.js';
@@ -304,7 +305,7 @@ export class Island {
     return L;
   }
   /** Natural ground height (m) before the city plain and lakes. */
-  natural(x, z) {
+  natural(x, z, bathymetry = false) {
     const p = this.p;
     let L = this._landMain(x, z), isle = null;
     if (!this._mainOnly) for (const c of this._chain) {
@@ -314,7 +315,10 @@ export class Island {
     // The sea floor: a shallow shelf (about 8 % off a beach), then deeper water further out — continuous with the land.
     if (L <= 0) {
       const depth=.4-(L>-.1 ? L*8 : -.8+(L+.1)*42)+(L<-.5 ? (-.5-L)*60 : 0);
-      return p.seaLevel-depth+oceanRelief(x,z,depth,this.s);
+      // Keep river routing on the original drainage surface. Only actual
+      // ground (including the terrain workers) needs the new bathymetry.
+      const old=bathymetry && depth>=75 ? depth : depth-oceanRelief(x,z,depth,this.s);
+      return p.seaLevel-(bathymetry ? basinDepth(x,z,depth,this.s,noise2,old) : old);
     }
     if (isle) return chainNatural(isle, x, z, L, p.seaLevel);
     const shore = sstep(0, 0.22, L);
@@ -427,7 +431,7 @@ export class Island {
     let h;
     if (d <= p.plainMargin) h = p.plainY;
     else {
-      h = this.natural(x, z);
+      h = this.natural(x, z, true);
       // Apply sea-floor relief after drainage, only outside the protected plain.
       if (h < p.seaLevel - 32) h += faultRelief(x, z, p.seaLevel - h, this.s);
       h += this._crags(x, z, h);

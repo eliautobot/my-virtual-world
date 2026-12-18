@@ -4,6 +4,8 @@ import { roofAccess } from '/shared/roof-access.js';
 // floor (slab, floor finishes, perimeter walls whose openings line up with the facade windows, partitions, elevator
 // core, instanced furniture). Walls mode: cut (1.2 m cutaway), up (full height), down (stubs).
 import * as THREE from 'three';
+import { dressOutfitter } from './outfitter.js';
+import { tackleDisplays } from '/shared/tackle-displays.js';
 import { FurnitureMotion } from './furniture-motion.js';
 import { Plantings } from './urban-plants.js';
 import { WALL_T, floorAt } from '/shared/constants.js';
@@ -105,6 +107,8 @@ export class Interiors {
     return out;
   }
   clear(set) {
+    set.outfitter?.dispose();
+    set.outfitter = set.displays = set.displayItems = null;
     this.motion.clear(set);
     set.plants?.dispose();
     set.plants = new Plantings(this.group);
@@ -126,6 +130,7 @@ export class Interiors {
     const plain = [], fills = [], abo = set.abo || (set.abo = []), held = set.aboHeld || (set.aboHeld = new Set());
     for (const e of list) {
       if (CATALOG[e.t]?.goods) continue;   // (a goods item standing on the floor: drawn with the things on pieces, addOn)
+      if (e.outfit) { plain.push(e); continue; }
       const L = aboLook(e.t, e.it);
       if (!L?.parts.length) {
         if (!set.plants.item(e.t, e.x, e.y, e.z, e.yaw, e.c, e)) (hasFill(e.t) ? fills : plain).push(e);
@@ -243,7 +248,7 @@ export class Interiors {
   instance(set, list, mat, fallback = false, props = false) {
     const by = new Map();
     for (const e of list) {
-      const k = props ? '#props:' + e.t : fallback && e.t.startsWith('a:') ? '#box:' + e.t : (INDOOR_SIGNS[e.t] ? signGeoKey(e.it) : fillKey(e.t, fillOf(e)));   // a sign in its style; a shelf's fill making way for its things
+      const k = e.outfit || (props ? '#props:' + e.t : fallback && e.t.startsWith('a:') ? '#box:' + e.t : (INDOOR_SIGNS[e.t] ? signGeoKey(e.it) : fillKey(e.t, fillOf(e))));   // a sign in its style; a shelf's fill making way for its things
       let a = by.get(k); if (!a) by.set(k, a = []); a.push(e);
     }
     for (const [gk, arr] of by) {
@@ -302,7 +307,7 @@ export class Interiors {
   }
   zones(q, B, L, y0) {
     (L.zones || []).forEach((z, k) => {
-      const fin = FINISHES[z[4]] || FINISHES.concrete, col = lin(fin.color), y = y0 + k * 0.003;
+      const fin = B.tackle && k===0 && L.zones.length===1 ? FINISHES.wood : FINISHES[z[4]] || FINISHES.concrete, col = lin(fin.color), y = y0 + k * 0.003;
       const P = [[z[0], z[1]], [z[2], z[1]], [z[2], z[3]], [z[0], z[3]]];
       const Wp = P.map(([lx, lz]) => { const p = toWorld(B, lx, lz); return [p.x, y, p.z]; });
       q.quad(Wp, [0, 1, 0], null, v => ({ aPat: fin.pattern, aFC: col, aL: P[v] }));
@@ -395,6 +400,17 @@ export class Interiors {
       if (d && d.fixed) { this.core(fb, it, H); continue; }
       items.push(this.entry(B, f, lvIdx, it));
     }
+    if (B.tackle && !custom) {
+      const displays = this.foc.displays = tackleDisplays(L.items);
+      this.foc.displayItems = L.items;
+      const byItem = new Map(displays.map(e => [e.it,e]));
+      for (const e of items) {
+        const d = byItem.get(e.it);
+        if (d) e.outfit = 'outfit:' + d.kind + ':' + d.section + ':' + d.variant;
+      }
+      this.foc.outfitter = dressOutfitter(this.group, fb, B, y0, mode, displays,
+        this.world.worldModules?.find(m=>m.id===B.module)?.kind==='lakedock');
+    }
     fb.pop();
     this.dressPrep(this.foc, items);
     this.addItems(this.foc, items);
@@ -411,7 +427,7 @@ export class Interiors {
     const frontK = ((Math.round((B.rot || 0) / 90) % 4) + 4) % 4;
     const WF = [[fp.x0, fp.z1], [fp.x1, fp.z1], [fp.x1, fp.z0], [fp.x0, fp.z0]];
     const LF = [[[-hw, hd], [hw, hd]], [[hw, hd], [hw, -hd]], [[hw, -hd], [-hw, -hd]], [[-hw, -hd], [-hw, hd]]];
-    const wallCol = WALL_COL[B.type] || '#e8e6e1';
+    const wallCol = B.tackle ? '#e5d2ab' : WALL_COL[B.type] || '#e8e6e1';
     for (let j = 0; j < 4; j++) {
       const k = (j + frontK) % 4, wa = WF[k], [la, lc] = LF[j];
       const len = Math.hypot(lc[0] - la[0], lc[1] - la[1]);

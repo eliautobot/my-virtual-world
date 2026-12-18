@@ -399,7 +399,9 @@ function rolling(m) {
     0x1c1d21,
     true
   );
-  cylinder(0.283, 0.235, 28, black, 0, 0, 0, alongX);
+  // Recess the backing disc at the hub rather than plugging the inboard opening.
+  cylinder(0.283, 0.064, 28, black, 0.0855, 0, 0, alongX);
+  patch([-0.126, 0.054], circle, (x, a) => point(x, 0.258, a), graphite);
   for (const s of sides) {
     const ring = (w, r, start, end, col) =>
       patch(
@@ -415,6 +417,11 @@ function rolling(m) {
     ring(0.118, 0.277, 0.126, 0.258, trim);
     ring(0.13, 0.331, 0.132, 0.337, graphite);
     ring(0.131, 0.359, 0.129, 0.367, rubber);
+    for (let i = 0; i < 35; i++) {
+      const a = (2 * Math.PI * (i + s * 0.21)) / 35;
+      box(s * 0.093, 0.413 * Math.cos(a), 0.413 * Math.sin(a), 0.069, 0.024, 0.046, rubber, a, s * 0.19, -s * 0.392);
+    }
+    if (s < 0) continue;
     cylinder(0.082, 0.031, 14, rubber, s * 0.125, 0, 0, alongX);
     cylinder(0.045, 0.006, 14, graphite, s * 0.142, 0, 0, alongX);
     const face = fold(m);
@@ -430,10 +437,6 @@ function rolling(m) {
         face(r, t, u, pt(u, r, 0.42), rubber, s);
         face(q, r, point(0.134 * s, 0.309, a + 0.31 * d), point(0.138 * s, 0.314, a), graphite, s);
       }
-    }
-    for (let i = 0; i < 35; i++) {
-      const a = (2 * Math.PI * (i + s * 0.21)) / 35;
-      box(s * 0.093, 0.413 * Math.cos(a), 0.413 * Math.sin(a), 0.069, 0.024, 0.046, rubber, a, s * 0.19, -s * 0.392);
     }
   }
 }

@@ -49,7 +49,7 @@ export class Vehicles {
   // who rides in each car besides its driver (companions with their player: server/world/car-seats.js), told to every page
   this.taxis=new TaxiService(this,routeNav);
   this.seats=new CarSeats({places:id=>{const c=this.all?.get(id);return serviceOf(c)?.seats??(c?vehicleSeats(c)-1:0);},announce});this.physics=new RAPIER.World({x:0,y:-9.81,z:0});this.dynamics=new VehicleDynamics(this.physics);
-  const saved=store.load('vehicles');this.traffic=new VehicleTraffic(world,{seed:`${worldId}:traffic`,nextId:saved?.worldId===worldId?Math.max(saved.nextId||1,...(Array.isArray(saved.cars)?saved.cars.slice(0,128):[]).filter(c=>Number.isSafeInteger(c.id)).map(c=>c.id+1)):1});this.all=this.traffic.all;this.trafficRoads=world.roads;
+  const saved=store.load('vehicles');this.traffic=new VehicleTraffic(world,{seed:`${worldId}:traffic`,nextId:saved?.worldId===worldId?Math.max(saved.nextId||1,...(Array.isArray(saved.cars)?saved.cars.slice(0,128):[]).filter(c=>Number.isSafeInteger(c.id)).map(c=>c.id+1)):1});this.all=this.traffic.all;this.trafficRoads=world.roads;this.trafficControls=world.cityControls;
   this.lifecycle=new VehicleUseLifecycle();this.owners=new Map();this.riders=new Map();this.staticBodies=[];this.kinematic=new Map();this.pedestrians=new Map();this.tickN=0;this.at=now();this.dirty=false;
   this.impacts=new ImpactRelay(this,RAPIER);this.stats={ticks:0,physicsMs:0,frames:0,bytes:0,entries:0,exits:0,refused:0};this.buildStatic();
   if(saved?.worldId===worldId&&Array.isArray(saved.cars))for(const c of saved.cars.slice(0,128))if(this.validSaved(c)){if(c.starter&&!c.used){this.dirty=true;continue;}delete c.starter;if(c.used&&!c.deadline)c.deadline=this.at+VEHICLE_CLEANUP_MS.outside;c.mode=2;c.driver=0;c.v=0;c.owner=null;this.all.set(c.id,c);const life=this.lifecycle.add(c.id);Object.assign(life,{used:!!c.used,lastUser:c.lastUser||null,deadline:c.deadline||null,region:c.region||'outside'});this.addKinematic(c);}
@@ -91,6 +91,7 @@ export class Vehicles {
   finally{this.players.send=capture;if(response){ws.vehicleCommands.set(m.req,response);while(ws.vehicleCommands.size>32)ws.vehicleCommands.delete(ws.vehicleCommands.keys().next().value);}}
  }
  enter(ws,m){
+  if(this.players.byId.get(ws.pid)?.vitals?.downMs)return this.reply(ws,m,false,'Respawning');
   const p=this.players.byId.get(ws.pid),c=this.all.get(m.id);
   if(!p||!this.players.canPlay(ws)||p.ctx!==-1||(p.flags&(PF_OBSERVING|PF_USING)))return this.reply(ws,m,false,'Enter Play mode outside before driving');
   if(p.vehicleId||p.boatId||p.aircraftId)return this.reply(ws,m,false,'Leave your current vehicle first');
@@ -158,13 +159,21 @@ export class Vehicles {
   this.impacts.accept(c,s,m.hit,now);
   Object.assign(c,s);c.poseAt=Math.max(m.ts,c.poseAt-1000);c.inputAt=now;c.accepted++;this.syncDriver(c);
  }
+ driveGround(x,z,y){
+  // Keep the lower road accessible without relaxing the normal pose or water limits.
+  if(this.terrain?.island?.roads?.net?.crossings?.length){
+   const under=this.players.ground?.under?.(x,z,y);
+   if(under)return under.h;
+  }
+  return this.players.groundY(x,z,-1);
+ }
  poseProblem(c,s,ts,now){
   if(!Number.isFinite(ts)||ts<=(c.accepted?c.poseAt:c.poseAt-1000)||ts>now+250)return 'time';
   const dt=Math.max((ts-c.poseAt)/1000,1/120),top=roadHandling(this.rig(c),c.id,c.build).maxSpeed*1.25+4;
   if(Math.abs(s.v)>top||Math.hypot(s.vx,s.vy,s.vz)>top)return 'speed';
   if(Math.hypot(s.x-c.x,s.y-(c.y||0),s.z-c.z)>top*dt+.75)return 'distance';
   const g=this.g,T=this.world.terrain;
-  if(T){const r=T.radius*1.35;if(Math.abs(s.x-T.center.x)>r||Math.abs(s.z-T.center.z)>r)return 'bounds';const gy=this.players.groundY(s.x,s.z,-1);if(s.y<gy-2.5||s.y>gy+60)return 'bounds';if(this.terrain&&waterDepth(this.terrain.island,s.x,s.z)>POSE_MAX_DEPTH)return 'water';}
+  if(T){const r=T.radius*1.35;if(Math.abs(s.x-T.center.x)>r||Math.abs(s.z-T.center.z)>r)return 'bounds';const gy=this.driveGround(s.x,s.z,s.y);if(s.y<gy-2.5||s.y>gy+60)return 'bounds';if(this.terrain&&waterDepth(this.terrain.island,s.x,s.z)>POSE_MAX_DEPTH)return 'water';}
   else if(s.x<g.minX-34||s.x>g.maxX+34||s.z<g.minZ-34||s.z>g.maxZ+34||s.y<-3||s.y>40)return 'bounds';
   const r=this.rig(c),o=bodyOffset(s.rotation,r.rootLift),shape=new RAPIER.Cuboid(r.halfLength*.7,.22,r.halfWidth*.65);
   if(this.physics.intersectionWithShape({x:s.x+o.x,y:s.y+o.y+.05,z:s.z+o.z},s.rotation,shape,undefined,undefined,undefined,undefined,col=>this.solid.has(col.handle)))return 'collision';
@@ -175,12 +184,12 @@ export class Vehicles {
   if(serviceOf(c)){
    const co=Math.cos(c.yaw),si=Math.sin(c.yaw),side=rig.halfWidth+1.15;
    for(const along of [0,.85,-.85,1.7,-1.7,2.55,-2.55]){
-    const x=c.x+co*along+si*side,z=c.z-si*along+co*side,y=this.players.groundY(x,z,-1),q={x,y,z};
+    const x=c.x+co*along+si*side,z=c.z-si*along+co*side,y=this.driveGround(x,z,c.y),q={x,y,z};
     if(Number.isFinite(y)&&Math.abs(y-(c.y||0))<.7&&this.players.nav.ok(x,z,-1)&&!reserved.some(b=>Math.hypot(b.x-x,b.z-z)<.7)
      &&isVehicleExitClear(this.physics,q,{ignoreHandles:[own?.collider.handle]}))return q;
    }
   }
-  return findVehicleExit({type:rig.exitType||rig.type,position:{x:c.x,y:c.y||0,z:c.z},yaw:c.yaw},(x,z)=>this.players.groundY(x,z,-1),point=>!reserved.some(q=>Math.hypot(q.x-point.x,q.z-point.z)<.6)&&this.players.nav.ok(point.x,point.z,-1)&&isVehicleExitClear(this.physics,point,{ignoreHandles:[own?.collider.handle]}));
+  return findVehicleExit({type:rig.exitType||rig.type,position:{x:c.x,y:c.y||0,z:c.z},yaw:c.yaw},(x,z)=>this.driveGround(x,z,c.y),point=>!reserved.some(q=>Math.hypot(q.x-point.x,q.z-point.z)<.6)&&this.players.nav.ok(point.x,point.z,-1)&&isVehicleExitClear(this.physics,point,{ignoreHandles:[own?.collider.handle]}));
  }
  exit(ws,m,force=false){const ride=this.riders.get(ws.pid);
   if(ride){const c=ride.car;if(ride.ws!==ws)return this.reply(ws,m,false,'Seat is active in another tab');
@@ -235,9 +244,11 @@ export class Vehicles {
  }
  tick(){const start=performance.now(),now=this.now(),dt=Math.max(0,Math.min(.1,(now-this.at)/1000));this.at=now;const clock=this.clock();
   // Traffic stops for the cars people drive and for people on foot in its lane.
-  const obstacles=[];for(const c of this.all.values())if(c.mode===1)obstacles.push({x:c.x,z:c.z,len:this.rig(c).halfLength*2,fx:Math.cos(c.yaw),fz:-Math.sin(c.yaw),v:c.v});
-  for(const p of this.players.byId.values())if(p.ctx===-1&&!p.vehicleId)obstacles.push({x:p.x,z:p.z,len:.8});
+  const obstacles=[];for(const c of this.all.values())if(c.mode===1)obstacles.push({x:c.x,z:c.z,y:c.y,len:this.rig(c).halfLength*2,fx:Math.cos(c.yaw),fz:-Math.sin(c.yaw),v:c.v});
+  for(const p of this.players.byId.values())if(p.ctx===-1&&!p.vehicleId)obstacles.push({x:p.x,z:p.z,y:p.y,len:.8});
   // Scheduled and live vehicles see the same pre-step positions, in both directions.
+  const bridges=this.traffic.bridgeRoads;
+  if(bridges)for(const o of obstacles)o.onDeck=bridges.deckAt(o.x,o.z)!=null;
   const residents=this.residentCars(this.traffic,obstacles,clock.time);
   for(const o of residents)obstacles.push(o);
   this.taxis.step(dt,clock.time,obstacles);
@@ -288,6 +299,9 @@ export class Vehicles {
  closePlayer(p){const ride=this.riders.get(p.id);if(ride){const point=this.safeExit(ride.car,p.id);if(!point)return false;this.releaseRider(p.id,point);return true;}const c=this.all.get(p.vehicleId);if(!c||c.driver!==p.id){p.vehicleId=null;return true;}const point=this.safeExit(c);if(!point)return false;this.release(c,point);return true;}
  requestStop(id,ws=null){const c=this.all.get(id);if(c&&(!ws||c.owner===ws)){c.inputAt=0;this.dynamics.setControls(String(id),BRAKE);}}
  forgetAccount(id){const ride=this.riders.get(id);if(ride)this.releaseRider(id,this.safeExit(ride.car,id)||{x:ride.car.x,y:ride.car.y,z:ride.car.z});for(const c of this.all.values())if(c.driver===id){const point=this.safeExit(c)||{x:c.x,y:0,z:c.z};this.release(c,point);}const car=this.garage?.out.get(id);if(car)this.garage.remove(car);}
- worldChanged(){this.buildStatic();if(this.trafficRoads!==this.world.roads){this.taxis.reset();this.trafficRoads=this.world.roads;this.traffic.setRoads(this.world);this.dirty=true;}for(const c of this.all.values())if(this.body(c))this.dynamics.setControls(String(c.id),BRAKE);}
+ worldChanged(){this.buildStatic();if(this.trafficRoads===this.world.roads&&this.trafficControls!==this.world.cityControls){
+    this.trafficControls=this.world.cityControls;
+    this.traffic.setCityControls(this.world);
+  }else if(this.trafficRoads!==this.world.roads){this.trafficControls=this.world.cityControls;this.taxis.reset();this.trafficRoads=this.world.roads;this.traffic.setRoads(this.world);this.dirty=true;}for(const c of this.all.values())if(this.body(c))this.dynamics.setControls(String(c.id),BRAKE);}
  dispose(){for(const id of [...this.riders.keys()])this.forgetAccount(id);for(const c of this.all.values())if(c.driver){const point=this.safeExit(c);if(point)this.release(c,point);}this.save();this.dynamics.dispose();this.physics.free();}
 }

@@ -15,16 +15,21 @@ import { RoadNetwork, alignmentGeometry, checkAlignment, samplePolyline, pointAt
 import { mToUm, formatFt } from '/shared/units.js';
 import { makeGrid } from '/shared/city.js';
 import { gridLayout, gridLevel } from '/shared/road-grid.js';
-import { cityProfileFor, cityRoads } from '/shared/city-roads.js';
+import { cityFrontages } from '/shared/city-frontage.js';
+import { cityProfileFor, cityRoads, worldRoads, protectedStreets, isCityRoad, cityJunction } from '/shared/city-roads.js';
 import { normalizeStation, checkStation, KIOSK } from '/shared/stations.js';
 
-const TYPES = ['country', 'two-lane', 'two-lane-shoulder', 'avenue-4'];
-const CURVE = { country: 120, 'two-lane': 45, 'two-lane-shoulder': 60, 'avenue-4': 45 };   // default curve radius (m) at a bend
+import { fitRoad, simplifyStroke } from '/shared/road-sketch.js';
+import { connectorPoints } from '/shared/lane-graph.js';
+import { editable, controlAt } from '/shared/road-flow.js';
+import { junctionInspector, settingsHtml, setupSettings } from './road-studio.js';
+
+const CURVE = { country: 120, 'two-lane': 45, 'two-lane-shoulder': 60, 'avenue-4': 45, 'one-way': 45, 'highway-4': 220, 'highway-6': 240, ramp: 75 };
 const SNAP = 14;            // m: snapping reach to roads, road ends and the city's street ends
 const handlePx = () => (isTouch() ? 34 : 18);   // px: grabbing a point handle (a fingertip on touch screens)
 const HANDLE_SCREEN = 0.014;                       // a handle's size against its distance from the camera
 const FT = 0.3048;
-const R = { tool: null, edit: false, profile: 'country', pts: [], cursor: null, sel: null, selPt: -1, drag: null, lastClick: { t: 0, x: 0, y: 0 }, busy: false, snapAng: localStorage.getItem('mvw.roadSnap') === '1' };
+const R = { tool: null, stroke: null, method: 'smooth', options: {}, junction: null, edit: false, profile: 'country', pts: [], cursor: null, sel: null, selPt: -1, drag: null, lastClick: { t: 0, x: 0, y: 0 }, busy: false, snapAng: localStorage.getItem('mvw.roadSnap') === '1' };
 // The grid layout tool (2026-10-13, the product owner: "lay out the entire roadway system in a grid … leaving space for lots"):
 // roads each way, the lots between them, the lot size, a turn; it follows the pointer until clicked in place.
 // Its roads are flat, all at one level, and the land across the whole grid is levelled to it (2026-10-14: "make sure the
@@ -39,10 +44,25 @@ export function init(a) {
   const slot = a.docks && a.docks.slot('l:roads');
   if (!slot) return;
   slot.appendChild(h(`<div class="roads">
-    <p class="hint">Roads beyond the city: straight legs with curves at the bends. Lengths and radii in feet; the server checks every road.</p>
-    <div class="row types">${TYPES.map(t => `<button type="button" class="btn sm rtype" data-t="${t}" title="${esc(DEFAULT_ROAD_PROFILES[t].description || '')}">${esc(DEFAULT_ROAD_PROFILES[t].label || t)}</button>`).join(' ')}</div>
-    <div class="row"><button type="button" class="btn draw">✏️ Draw a road</button> <button type="button" class="btn redit" title="Select roads to move their points, change or remove them">🛠 Edit roads</button> <button type="button" class="btn rgrid" title="Lay out a whole grid of roads with room for lots between them">🏘️ Grid layout</button> <button type="button" class="btn undo hidden">↶ Undo point</button> <button type="button" class="btn finish hidden">✔ Finish</button> <button type="button" class="btn cancel hidden">✕ Cancel</button></div>
-    <div class="row"><button type="button" class="btn sm rsnap" title="Keep every leg at 45° or 90° — to the map and to the leg before it (hold Shift to switch it for a moment)">📐 Snap 45°/90°</button></div>
+    <div class="rs-tools">
+      <button type="button" class="btn draw">Draw</button><button type="button" class="btn redit">Edit</button>
+      <button type="button" class="btn rtraffic">Traffic</button><button type="button" class="btn rgrid">Grid</button>
+    </div>
+    ${S.world?.roadStudio ? '' : '<p class="hint">Highways, speed limits and junction controls need the server update. Refresh after restart.</p>'}
+    <div class="rs-builder">
+      <div class="rs-spec">${settingsHtml(R)}</div>
+      <div class="rs-shape">
+        <div class="rs-methods">${['Straight','Smooth','Freehand'].map(m => `<button type="button" class="btn sm" data-method="${m.toLowerCase()}">${m}</button>`).join('')}</div>
+        <label class="row rs-radius">Bend radius (ft) <input type="number" min="1" max="10000" step="1" class="rs-radius-val" placeholder="Auto"></label>
+        <div class="row"><button type="button" class="btn sm rsnap" title="Hold Shift to switch angle snap">Snap 45° / 90°</button>
+          <label class="rs-loop"><input type="checkbox"> Close loop</label></div>
+      </div>
+    </div>
+    <label class="row namerow hidden">Name <input class="rname" maxlength="60" value="New Road"></label>
+    <div class="row rs-actions"><button type="button" class="btn sm undo hidden">Undo point</button> <button type="button" class="btn finish hidden">Build</button> <button type="button" class="btn sm cancel hidden">Cancel</button></div>
+    <button class="btn sm hidden rs-map" type="button">Show map</button>
+    <p class="hint status" role="status" aria-live="polite"></p>
+    <div class="inspector hidden"></div>
     <div class="gridbox hidden">
       <p class="hint">A grid of roads with room for lots between them. Pick a size, then move it over the map and click to put it there; ✔ Build makes it (one undo).</p>
       <div class="row gpresets">${Object.keys(PRESETS).map(k => `<button type="button" class="btn sm gpre" data-p="${esc(k)}">${esc(k)}</button>`).join(' ')}</div>
@@ -57,15 +77,25 @@ export function init(a) {
       <p class="hint gsum"></p>
       <div class="row"><button type="button" class="btn gbuild" disabled>✔ Build the grid</button> <button type="button" class="btn gcancel">✕ Close</button></div>
     </div>
-    <label class="row namerow hidden">Name <input class="rname" maxlength="60" value="New Road"></label>
+    <details class="rs-rail"><summary>Subway stations</summary>
     <div class="row"><button type="button" class="btn placest">🚇 Place a subway station</button></div>
-    <div class="stlist"></div>
-    <div class="inspector hidden"></div>
-    <p class="hint status"></p></div>`));
-  E = { root: slot.querySelector('.roads'), types: [...slot.querySelectorAll('.rtype')], draw: slot.querySelector('.draw'), finish: slot.querySelector('.finish'), cancel: slot.querySelector('.cancel'),
+    <div class="stlist"></div></details></div>`));
+  E = { root: slot.querySelector('.roads'), traffic: slot.querySelector('.rtraffic'),
+    builder: slot.querySelector('.rs-builder'), radius: slot.querySelector('.rs-radius-val'), loop: slot.querySelector('.rs-loop input'), draw: slot.querySelector('.draw'), finish: slot.querySelector('.finish'), cancel: slot.querySelector('.cancel'),
     namerow: slot.querySelector('.namerow'), name: slot.querySelector('.rname'), insp: slot.querySelector('.inspector'), status: slot.querySelector('.status'),
     placest: slot.querySelector('.placest'), stlist: slot.querySelector('.stlist'), edit: slot.querySelector('.redit'), undo: slot.querySelector('.undo'),
     grid: slot.querySelector('.rgrid'), snap: slot.querySelector('.rsnap'), gbox: slot.querySelector('.gridbox'), gsum: slot.querySelector('.gsum'), gbuild: slot.querySelector('.gbuild'), gname: slot.querySelector('.gname') };
+  E.map = E.root.querySelector('.rs-map');
+  E.map.onclick = () => app.docks.open('left', false);
+  E.traffic.disabled = !S.world?.roadStudio;
+  E.traffic.onclick = () => { if (R.edit && R.traffic) setEdit(false); else { setEdit(true, true); } };
+  E.read = setupSettings(E.builder, R, opts => { R.options = opts; setProfile(opts.profile); });
+  E.radius.oninput = E.loop.onchange = () => { syncTools(); if (R.tool === 'draw') drawGhost(); };
+  for (const b of E.builder.querySelectorAll('[data-method]')) b.onclick = () => {
+    if (R.pts.length && !confirm('Discard this sketch and change drawing tools?')) return;
+    R.method = b.dataset.method; R.stroke = null; R.pts = []; R.cursor = null;
+    if (R.tool !== 'draw') startDraw(); else { clearGhost(); syncTools(); hintDraw(); }
+  };
   E.snap.onclick = () => { R.snapAng = !R.snapAng; localStorage.setItem('mvw.roadSnap', R.snapAng ? '1' : '0'); E.snap.classList.toggle('on', R.snapAng); if (R.tool === 'draw') { ptr.moved = true; } };
   E.snap.classList.toggle('on', R.snapAng);
   E.grid.onclick = () => (R.tool === 'grid' ? stopGrid() : startGrid());
@@ -76,36 +106,47 @@ export function init(a) {
   { const c = slot.querySelector('.glots'), z = slot.querySelector('.gzone'); c.checked = GRID.lots; z.value = GRID.zoning; c.onchange = () => { GRID.lots = c.checked; gridChanged(); }; z.onchange = () => { GRID.zoning = z.value; }; }
   E.gbuild.onclick = () => buildGrid();
   slot.querySelector('.gcancel').onclick = () => stopGrid();
-  E.edit.onclick = () => setEdit(!R.edit);
-  E.undo.onclick = () => { R.pts.pop(); drawGhost(); };
+  E.edit.onclick = () => setEdit(!R.edit || R.traffic);
+  E.undo.onclick = undoSketch;
   E.placest.onclick = () => (R.tool === 'station' ? stopDraw('') : startStation());
   bus.on('stations', listStations); listStations();
-  for (const b of E.types) b.onclick = () => setProfile(b.dataset.t);
+
   E.draw.onclick = () => startDraw();
   E.finish.onclick = () => finishDraw();
   E.cancel.onclick = () => stopDraw('');
   setProfile(R.profile);
+  say('Draw outside the original city grid. Snap to its street ends or to other island roads.');
   ghost = new THREE.Group(); ghost.name = 'road-ghost'; ghost.renderOrder = 5; a.stage.scene.add(ghost);
   // Road drawing comes before the building tools (which also listen in Build mode) while it is active.
   app.hooks.click.unshift(onClick); app.hooks.key.unshift(onKey); app.hooks.hover.unshift(() => R.tool === 'draw' || R.tool === 'station' || R.tool === 'grid' || R.edit || !!R.drag);
   app.roadsActive = () => R.tool === 'draw' || R.tool === 'station' || R.tool === 'grid' || R.edit || !!R.drag;
   const canvas = a.stage.renderer.domElement;
+  canvas.addEventListener('pointerdown', beginStroke, true);
+  canvas.addEventListener('pointermove', continueStroke, true);
+  canvas.addEventListener('pointerup', endStroke, true);
+  canvas.addEventListener('pointercancel', cancelStroke, true);
+  canvas.addEventListener('lostpointercapture', cancelStroke, true);
   canvas.addEventListener('pointerdown', onDown);
   canvas.addEventListener('pointermove', e => { ptr.x = e.clientX; ptr.y = e.clientY; ptr.shift = e.shiftKey; ptr.moved = true; });
   window.addEventListener('keydown', e => { if (e.key === 'Shift' && !ptr.shift) { ptr.shift = true; ptr.moved = true; } });
   window.addEventListener('keyup', e => { if (e.key === 'Shift') { ptr.shift = false; ptr.moved = true; } });
   window.addEventListener('pointermove', onDragMove);
   window.addEventListener('pointerup', onUp);
-  bus.on('roads', () => { net = null; if (R.sel && !(S.world.roads || []).some(r => r.id === R.sel)) select(null); else if (R.sel) select(R.sel); });
+  bus.on('roads', () => { net = null; streetNet = null; if (R.traffic) { trafficView(R.junction); return; } if (R.sel && !streets().get(R.sel)) select(null); else if (R.sel) select(R.sel); });
   bus.on('mode', m => { if (m === 'play' || m === 'furnish') { stopDraw(''); stopGrid(); setEdit(false); } });
   bus.on('frame', frame);
 }
 const can = () => !!auth.account && auth.can('world.edit') && !!S.world.terrain;
+let streetNet = null;
+// Keep freehand snapping, grading and drag handles on editable roads only.
+function streets() {
+  return S.world?.protectedStreets && protectedStreets(S.world.grid) ? (streetNet ||= worldRoads(S.world)) : network();
+}
 function network() { if (!net) { net = new RoadNetwork(); for (const r of S.world.roads || []) { try { net.set(r); } catch { /* skipped */ } } } return net; }
 function say(text, bad = false) { E.status.textContent = text; E.status.classList.toggle('bad', bad); }
 function setProfile(t) {
   R.profile = t;
-  for (const b of E.types) b.classList.toggle('on', b.dataset.t === t);
+  syncTools();
   if (R.tool === 'draw') drawGhost();
   if (R.tool === 'grid') gridChanged();
 }
@@ -193,52 +234,126 @@ function angleSnap(p, from, prev, skipId) {
   const t = Math.max(FT, Math.round(along / FT) * FT);
   return { x: from.x + ux * t, z: from.z + uz * t, snapped: 'angle', heading, turn };
 }
-/** A road record from points (m): curves at the bends, each as large as fits (shrunk until the alignment is valid). */
+function syncTools() {
+  const drawing = R.tool === 'draw', grid = R.tool === 'grid', free = R.method === 'freehand', straight = R.method === 'straight';
+  E.builder.classList.toggle('hidden', R.edit || R.tool === 'station');
+  E.builder.querySelector('.rs-shape').classList.toggle('hidden', grid);
+  E.builder.querySelector('.rs-radius').classList.toggle('hidden', straight);
+  E.builder.querySelector('.rs-loop').classList.toggle('hidden', straight || !!R.options.flyover);
+  E.snap.classList.toggle('hidden', free);
+  E.map.classList.toggle('hidden', !isTouch() || !(R.edit || drawing || grid));
+  E.traffic.classList.toggle('on', !!R.traffic);
+  E.edit.classList.toggle('on', R.edit && !R.traffic);
+  E.traffic.classList.toggle('hidden', grid || drawing);
+  E.grid.classList.toggle('hidden', drawing);
+  for (const b of E.builder.querySelectorAll('[data-method]')) b.classList.toggle('on', R.method === b.dataset.method);
+  E.radius.placeholder = 'Auto · ' + Math.round(CURVE[R.profile] / FT);
+  E.undo.textContent = free ? 'Clear' : 'Undo point';
+  E.finish.disabled = R.pts.length < (loopOn() ? 3 : 2);
+  E.undo.disabled = !R.pts.length;
+  E.root.querySelector('.rs-rail').classList.toggle('hidden', drawing || grid || R.edit);
+}
+function loopOn() { return E.loop.checked && !R.options.flyover && R.method !== 'straight'; }
 function record(pts, base = {}) {
-  const P = pts.map((p, i) => ({ x: mToUm(p.x), z: mToUm(p.z), r: i > 0 && i < pts.length - 1 ? mToUm(p.r ?? CURVE[R.profile] ?? 60) : 0 }));
-  const rec = { id: base.id || 'draft', profile: base.profile || R.profile, name: base.name ?? 'New Road', closed: false, pts: P };
-  for (let k = 0; k < 12; k++) {
-    const probs = checkAlignment(rec);
-    if (!probs.length) break;
-    let fixed = false;
-    for (const pr of probs) {
-      const i = Number.isInteger(pr.point) ? pr.point : -1;
-      if (i > 0 && i < P.length - 1 && P[i].r > 0) { P[i].r = P[i].r > mToUm(8) ? Math.round(P[i].r * 0.6) : 0; fixed = true; }
-    }
-    if (!fixed) for (const q of P) if (q.r > 0) { q.r = q.r > mToUm(8) ? Math.round(q.r * 0.6) : 0; fixed = true; }
-    if (!fixed) break;
+  const profile = base.profile || R.profile;
+  const radius = !base.id && E.radius.value ? Math.max(.3, Math.min(10000, Number(E.radius.value))) * FT : CURVE[profile] || 60;
+  return fitRoad(pts, { id: 'draft', profile, ...(!base.id ? { ...R.options, closed: loopOn() } : {}), ...base }, radius);
+}
+function hintDraw() {
+  say(R.method === 'freehand' ? 'Drag on the map. Release to review the curve, then Build. Drag again to redraw.' :
+    R.method === 'straight' ? 'Pick the start and end. Review, then Build.' :
+    'Click the start, bends and end. Build or press Enter. Shift toggles angle snap.');
+}
+function undoSketch() {
+  if (R.busy) return;
+  if (R.method === 'freehand') R.pts = []; else R.pts.pop();
+  R.cursor = null; drawGhost(); if (!R.pts.length) hintDraw();
+}
+function beginStroke(e) {
+  if (R.tool !== 'draw' || R.method !== 'freehand' || e.button || e.ctrlKey || e.altKey || R.busy || !can()) return;
+  if (R.stroke) { e.stopImmediatePropagation(); return; }
+  const start = groundAt(e.clientX, e.clientY);
+  if (!start) return;
+  e.stopImmediatePropagation(); e.currentTarget.setPointerCapture(e.pointerId);
+  R.stroke = { id: e.pointerId, samples: [snap(start)], prev: R.pts };
+  R.pts = []; R.cursor = null; ptr.moved = true;
+}
+function continueStroke(e) {
+  const d = R.stroke; if (!d || e.pointerId !== d.id) return;
+  e.stopImmediatePropagation();
+  const p = groundAt(e.clientX, e.clientY), last = d.samples.at(-1);
+  if (!p || Math.hypot(p.x - last.x, p.z - last.z) < 1.5) return;
+  if (d.samples.length >= 1500) d.samples = simplifyStroke(d.samples, 1, 500);
+  d.samples.push(p); ptr.moved = true;
+}
+function strokePoints(samples) {
+  const tolerance = Math.max(1.7, DEFAULT_ROAD_PROFILES[R.profile].outerHalf / 4e6);
+  let points = simplifyStroke(samples, tolerance);
+  // Relax just the small wobbles, never move the ends or erase a broad bend.
+  if (!R.stroke && !loopOn()) for (const scale of [1.4, 2, 2.8]) {
+    if (points.length < 3 || !checkAlignment(record(points)).length) break;
+    points = simplifyStroke(samples, tolerance * scale);
   }
-  for (const q of P) if (!q.r) delete q.r;
-  return rec;
+  return points;
+}
+function endStroke(e) {
+  const d = R.stroke; if (!d || e.pointerId !== d.id) return;
+  e.stopImmediatePropagation();
+  const p = groundAt(e.clientX, e.clientY) || d.samples.at(-1);
+  R.stroke = null;
+  if (d.samples.length < 2 && Math.hypot(p.x - d.samples[0].x, p.z - d.samples[0].z) < 3) R.pts = d.prev;
+  else {
+    const end = snap(p);
+    while (d.samples.length > 1 && Math.hypot(d.samples.at(-1).x - end.x, d.samples.at(-1).z - end.z) < SNAP) d.samples.pop();
+    R.pts = strokePoints([...d.samples, end]);
+    if (loopOn() && R.pts.length > 3 && Math.hypot(end.x - R.pts[0].x, end.z - R.pts[0].z) < SNAP) R.pts.pop();
+  }
+  drawGhost();
+  if (isTouch()) app.docks.open('left');
+}
+function cancelStroke(e) {
+  if (R.stroke?.id !== e.pointerId) return;
+  R.pts = R.stroke.prev; R.stroke = null; drawGhost();
 }
 
 // ------------------------------------------------------------------ drawing
 function startDraw() {
   if (!can()) { say('Only administrators change roads (on an island world).', true); return; }
   if (S.mode === 'play' || S.mode === 'furnish') app.setMode('explore');
-  setEdit(false); stopGrid();
+  stopGrid(); stopDraw(); setEdit(false);
   R.tool = 'draw'; R.pts = []; R.cursor = null;
   E.draw.classList.add('hidden'); E.edit.classList.add('hidden'); for (const b of [E.finish, E.cancel, E.namerow, E.undo]) b.classList.remove('hidden');
-  say('Click the ground to start the road, click again at each bend, double-click (or Enter) to finish. Backspace removes the last point, Esc cancels. It snaps to roads, road ends and the city\'s street ends; 📐 (or Shift held) keeps legs at 45°/90°.');
+  syncTools(); hintDraw();
 }
 /** The leg being drawn: from the last point, turning from the leg before it. */
 function drawGuide() { const n = R.pts.length; return n ? { from: R.pts[n - 1], prev: n > 1 ? R.pts[n - 2] : null } : null; }
 function stopDraw(text) {
+  if (R.tool === 'grid') { stopGrid(); return; }
+  R.stroke = null;
   if (R.tool === 'station' && E.placest) E.placest.textContent = '🚇 Place a subway station';
   R.tool = null; R.pts = []; R.cursor = null; clearGhost();
   E.draw.classList.remove('hidden'); E.edit.classList.remove('hidden'); for (const b of [E.finish, E.cancel, E.namerow, E.undo]) b.classList.add('hidden');
+  syncTools();
   if (text !== undefined) say(text);
 }
 async function finishDraw() {
   if (R.busy) return;
   if (R.pts.length < 2) { say('A road needs at least two points.', true); return; }
-  const rec = record(R.pts, { name: E.name.value.trim() || 'New Road' }), road = { name: rec.name, profile: rec.profile, pts: rec.pts };
+  if (R.stroke || !can() || (R.method !== 'straight' && !E.radius.reportValidity())) return;
+  const options = E.read(); if (!options) return;
+  const rec = record(R.pts, { name: E.name.value.trim() || 'New Road', ...options });
+  const why = checkAlignment(rec)[0]?.message;
+  if (why) { say(why, true); return; }
+  const { id: draft, ...road } = rec;
   R.busy = true; say('Building…');
   try {
     const r = await post('/api/edit', { ops: [{ op: 'road.set', road }] });
     const id = r.results?.[0]?.id;
     stopDraw(`Built ${rec.name}.`);
-    if (id) setTimeout(() => select(id), 0);
+    if (id) {
+      setEdit(true); select(id);
+      say('Built ' + rec.name + '. Select a handle or use Traffic to edit a junction.');
+    }
   } catch (e) { say(e.message, true); }
   finally { R.busy = false; }
 }
@@ -246,14 +361,24 @@ function onClick(e) {
   if (R.picked && performance.now() - R.picked < 700) { R.picked = 0; return true; }   // the click that selected a road
   if (R.tool === 'station' && S.mode !== 'play') { placeStation(); return true; }
   if (R.tool === 'grid' && S.mode !== 'play') { const p = groundAt(e.clientX, e.clientY); if (p) { GRID.at = p; GRID.pinned = p; gridGhost(true); } return true; }
+  if (R.traffic) { pickJunction(e); return true; }
   if (R.edit && R.tool !== 'draw' && S.mode !== 'play') { if (!roadAt(e.clientX, e.clientY)) select(null); return true; }   // editing roads: clicks are the tool's
   if (R.tool !== 'draw' || S.mode === 'play') return false;
+  if (R.busy || R.method === 'freehand') return true;
   const now = performance.now(), dbl = now - R.lastClick.t < 350 && Math.hypot(e.clientX - R.lastClick.x, e.clientY - R.lastClick.y) < 8;
   R.lastClick = { t: now, x: e.clientX, y: e.clientY };
   if (dbl) { finishDraw(); return true; }
   ptr.shift = e.shiftKey;
   const p = snap(groundAt(e.clientX, e.clientY), null, drawGuide());
-  if (p) { R.pts.push(p); drawGhost(); }
+  if (p) {
+    if (R.method === 'straight' && R.pts.length === 2) R.pts.pop();
+    if (R.pts.length >= 64) { say('Build this stretch first (64 points).', true); return true; }
+    if (loopOn() && R.pts.length >= 3 && Math.hypot(p.x - R.pts[0].x, p.z - R.pts[0].z) < SNAP) {
+      R.cursor = null; ptr.moved = false; drawGhost(); return true;
+    }
+    R.pts.push(p); R.cursor = null; ptr.moved = false; drawGhost();
+    if (isTouch() && R.method === 'straight' && R.pts.length === 2) app.docks.open('left');
+  }
   return true;
 }
 function onKey(e) {
@@ -266,22 +391,28 @@ function onKey(e) {
   if (R.tool === 'station') { if (e.key === 'Escape') { stopDraw(''); return true; } return false; }
   if (R.tool !== 'draw') {
     if (!R.edit) return false;
-    if (e.key === 'Escape') { if (R.sel) select(null); else setEdit(false); return true; }
+    if (e.key === 'Escape') { if (R.junction) trafficView(null); else if (R.sel) select(null); else setEdit(false); return true; }
     if ((e.key === 'Delete' || e.key === 'Backspace') && R.selPt >= 0) { removePoint(); return true; }
     return false;
   }
   if (e.key === 'Escape') { stopDraw(''); return true; }
   if (e.key === 'Enter') { finishDraw(); return true; }
-  if (e.key === 'Backspace') { R.pts.pop(); drawGhost(); return true; }
+  if (e.key === 'Backspace' || ((e.ctrlKey || e.metaKey) && e.key === 'z')) { undoSketch(); return true; }
   return false;
 }
 function frame() {
-  if (R.edit && !app.docks?.isOpen?.('l:roads')) setEdit(false);   // the section closed: editing ends with it
+  if ((R.edit || R.tool) && !app.docks?.isOpen?.('l:roads')) { stopDraw(); setEdit(false); }   // the section closed: editing ends with it
   if (ghost.children.length) {   // handles keep their size on screen at any distance
     const c = app.stage.camera.position;
     for (const m of ghost.children) if (m.userData.handle) { const s = Math.max(1, m.position.distanceTo(c) * HANDLE_SCREEN); m.scale.set(s, 1, s); }
   }
-  if (R.tool === 'draw' && ptr.moved) { ptr.moved = false; R.cursor = snap(groundAt(ptr.x, ptr.y), null, drawGuide()); drawGhost(); }
+  if (R.tool === 'draw' && ptr.moved) {
+    ptr.moved = false;
+    if (R.stroke) { R.pts = strokePoints(R.stroke.samples); drawGhost(); }
+    else if (R.method !== 'freehand' && !(R.method === 'straight' && R.pts.length >= 2)) {
+      R.cursor = snap(groundAt(ptr.x, ptr.y), null, drawGuide()); drawGhost();
+    }
+  }
   if (R.tool === 'grid' && ptr.moved) { ptr.moved = false; if (!GRID.pinned) { GRID.at = groundAt(ptr.x, ptr.y); gridGhost(); } }
   if (R.tool === 'station' && ptr.moved) { ptr.moved = false; stationGhost(); }
 }
@@ -290,7 +421,7 @@ function frame() {
 function startStation() {
   if (!can()) { say('Only administrators place subway stations (on an island world).', true); return; }
   setEdit(false); stopDraw(); stopGrid();
-  R.tool = 'station'; R.st = null; E.placest.textContent = '✕ Stop placing';
+  R.tool = 'station'; syncTools(); R.st = null; E.placest.textContent = '✕ Stop placing';
   say('Point beside a road beyond the city: the station faces the road. Click to open it, Esc to stop.');
 }
 /** The station the pointer would place: beside the nearest road, its entrance towards it. */
@@ -345,14 +476,14 @@ function startGrid() {
   setEdit(false); stopDraw();
   R.tool = 'grid'; GRID.pinned = null; GRID.at = null; GRID.plan = null;
   E.grid.classList.add('on'); E.gbox.classList.remove('hidden'); E.draw.classList.add('hidden'); E.edit.classList.add('hidden');
-  syncGridInputs(); gridChanged();
+  syncTools(); syncGridInputs(); gridChanged();
   say(`Move over the map: the grid follows. ${isTouch() ? 'Tap' : 'Click'} to put it there, then ✔ Build. R turns it 15°, Esc lets it follow again.`);
 }
 function stopGrid() {
   if (R.tool !== 'grid') return;
   R.tool = null; GRID.pinned = null; GRID.plan = null; clearGhost();
   E.grid.classList.remove('on'); E.gbox.classList.add('hidden'); E.draw.classList.remove('hidden'); E.edit.classList.remove('hidden');
-  say('');
+  syncTools(); say('');
 }
 function syncGridInputs() { for (const inp of E.gbox.querySelectorAll('.gin')) inp.value = GRID[inp.dataset.k]; }
 function turnGrid(d) { GRID.rot = ((Math.round(GRID.rot + d) + 540) % 360) - 180; syncGridInputs(); gridChanged(); }
@@ -366,10 +497,12 @@ function gridPlan(c) {
   const T = app.terrain, o = { c, ns: GRID.ns, ew: GRID.ew, lotsX: GRID.lotsX, lotsZ: GRID.lotsZ, lotFt: GRID.lotFt, rot: GRID.rot, profile: R.profile, name: GRID.name };
   const lv = T ? gridLevel(gridLayout(o), (x, z) => T.heightAt(x, z), (x, z) => T.isWater(x, z), T.params.seaLevel) : { level: null, cut: 0, fill: 0, wet: 0 };
   const L = gridLayout({ ...o, level: lv.level, grid: GRID.gid || (GRID.gid = `g${Date.now().toString(36)}`) });
+  if (R.options.speedMph) for (const r of L.roads) r.speedMph = R.options.speedMph;
   return { ...L, ...lv };
 }
 /** What stops the grid being built, as far as the browser can tell (the server checks water, lots and buildings too). */
 function gridWhy(plan) {
+  if (DEFAULT_ROAD_PROFILES[R.profile].oneWay || DEFAULT_ROAD_PROFILES[R.profile].highway) return 'Choose a two-way street or avenue for a grid';
   if (plan.roads.length > 50) return 'At most 50 roads in one grid: fewer roads each way';
   if (plan.wet) return 'There is water inside the grid: move it onto dry land (its land is levelled)';
   const g = makeGrid(S.world.grid), ix0 = g.X[0] + 0.5, ix1 = g.X.at(-1) - 0.5, iz0 = g.Z[0] + 0.5, iz1 = g.Z.at(-1) - 0.5;
@@ -442,27 +575,65 @@ async function buildGrid() {
 
 // ------------------------------------------------------------------ the ghost (centreline and both edges)
 function clearGhost() { for (const m of [...ghost.children]) { ghost.remove(m); m.geometry.dispose(); m.material.dispose(); } }
+// A translucent, full-width ribbon keeps curvature and direction visible on
+// top of trees. Use one mesh for the whole stroke, even on a long freehand road.
+function ribbon(line, color, opacity) {
+  const pos = [], idx = [];
+  for (const [a,b] of line) {
+    const k = pos.length / 3;
+    pos.push(...a,...b);
+    if (k) idx.push(k-2,k-1,k,k-1,k+1,k);
+  }
+  if (!idx.length) return;
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos,3)); g.setIndex(idx);
+  const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide, transparent: true, opacity, depthTest: false, depthWrite: false, fog: false }));
+  m.renderOrder = 5; ghost.add(m);
+}
 function drawGhost(pts = null, base = {}) {
   clearGhost();
-  const list = pts || [...R.pts, ...(R.cursor ? [R.cursor] : [])];
+  const last = R.pts.at(-1), cursor = R.cursor;
+  const extra = cursor && (!last || Math.hypot(cursor.x - last.x, cursor.z - last.z) > .5);
+  const list = pts || (extra ? [...R.pts, cursor] : R.pts);
+  if (!pts) { E.finish.disabled = R.pts.length < (loopOn() ? 3 : 2) || !!R.stroke; E.undo.disabled = !R.pts.length; }
   if (list.length < 2) { if (list.length) marker(list[0]); return; }
   const rec = record(list, base), probs = checkAlignment(rec), P = DEFAULT_ROAD_PROFILES[rec.profile], half = P.outerHalf / 1e6;
-  let G; try { G = alignmentGeometry(rec); } catch { return; }
-  const col = probs.length ? 0xf87171 : 0x4ade80, T = app.terrain;
-  for (const off of [-half, 0, half]) {
-    const line = samplePolyline(G, off, { maxChord: 4 }).map(q => new THREE.Vector3(q.x, (T ? Math.max(T.params.seaLevel, T.heightAt(q.x, q.z)) : 0) + 0.6, q.z));
-    const m = new THREE.Line(new THREE.BufferGeometry().setFromPoints(line), new THREE.LineBasicMaterial({ color: col, transparent: true, opacity: off ? 0.75 : 1, depthTest: false }));
+  if (probs.length) {
+    for (const q of list) marker(q, 0xf87171);
+    if (R.tool === 'draw' || R.drag) say(probs[0].message, true);
+    return;
+  }
+  const G = alignmentGeometry(rec), T = app.terrain, col = pts ? 0x53e29a : 0x47e4ff;
+  const coord = (s, off) => {
+    const q = pointAt(G, s), x = q.x - q.dz * off, z = q.z + q.dx * off;
+    return [x, Math.max(T.params.seaLevel, T.pointHeight(x,z)) + .65, z];
+  };
+  const count = Math.min(1200, Math.max(2, Math.ceil(G.length / 3)));
+  const rows = Array.from({ length: count + 1 }, (_, i) => [coord(i * G.length / count, -half), coord(i * G.length / count, half)]);
+  ribbon(rows, col, pts ? .14 : .32);
+  for (const side of [0,1]) {
+    const line = rows.map(row => new THREE.Vector3(...row[side]));
+    const m = new THREE.Line(new THREE.BufferGeometry().setFromPoints(line), new THREE.LineBasicMaterial({ color: col, transparent: true, depthTest: false, depthWrite: false, fog: false }));
     m.renderOrder = 6; ghost.add(m);
   }
-  for (const q of list) marker(q, col);
-  const len = G.length;
-  const c = R.tool === 'draw' ? R.cursor : R.drag ? R.drag.pts[R.drag.k] : null, ang = c && c.heading !== undefined ? ` · 📐 ${c.heading}°${c.turn !== null ? ` (turn ${c.turn}°)` : ''}${c.snapped === 'road' ? ' onto the road' : c.snapped === 'end' ? ' to the road end' : ''}` : '';
-  if (R.tool === 'draw') say(`${formatFt(Math.round(len * 1e6))} · ${list.length} points${ang}${probs.length ? ` — ${probs[0].message}` : ''}. Double-click or Enter to finish.${angleSnapOn() ? '' : ' Hold Shift (or 📐) to keep 45°/90° angles.'}`, !!probs.length);
-  else if (R.drag && ang) say(`Moving point ${R.drag.k + 1}${ang}.`);
+  if (P.oneWay && G.length > 6) {
+    const d = rec.reverse ? -1 : 1, n = Math.min(60, Math.ceil(G.length / 55));
+    for (let k = 0; k < n; k++) {
+      const s = (k + .5) * G.length / n;
+      ribbon([[coord(s-2*d,-2),coord(s-2*d,2)],[coord(s+3*d,0),coord(s+3*d,0)]],0xffdd86,1);
+    }
+  }
+  for (const q of list) marker(q, q.snapped === 'road' || q.snapped === 'end' ? 0xffcd5e : col, pts ? 1.1 : .65);
+  const c = R.tool === 'draw' ? R.cursor : R.drag ? R.drag.pts[R.drag.k] : null;
+  const angle = c?.heading !== undefined ? ' · ' + c.heading + '°' : '';
+  const end = list.at(-1), connected = ['end','road'].includes(end.snapped) ? ' · snapped' : '';
+  if (R.tool === 'draw') say(formatFt(mToUm(G.length)) + ' · ' + list.length + ' points' + angle + connected +
+    (R.stroke ? ' · release to preview' : rec.flyover ? ' · flyover (height set on build)' : ' · Build to confirm'));
+  else if (R.drag) say('Moving point ' + (R.drag.k + 1) + angle + connected);
 }
 function marker(q, col = 0x4ade80, r = 1.2, data = {}) {
   const T = app.terrain, y = (T ? Math.max(T.params.seaLevel, T.heightAt(q.x, q.z)) : 0) + 0.6;
-  const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, 0.3, 20), new THREE.MeshBasicMaterial({ color: col, depthTest: false }));
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, 0.3, 20), new THREE.MeshBasicMaterial({ color: col, transparent: true, depthTest: false, depthWrite: false, fog: false }));
   m.position.set(q.x, y, q.z); m.renderOrder = 7; m.userData = { handle: true, ...data }; ghost.add(m);
   return m;
 }
@@ -470,50 +641,111 @@ function marker(q, col = 0x4ade80, r = 1.2, data = {}) {
 // ------------------------------------------------------------------ selecting, inspecting, editing
 function roadAt(cx, cy) {
   const p = groundAt(cx, cy); if (!p) return null;
-  const q = network().nearest(p.x, p.z, 12);
+  const q = streets().nearest(p.x, p.z, 16);
   return q ? q.id : null;
 }
+// The touch event that picked the road can also send a compatibility
+// click to a just-opened phone scrim. Open only after that gesture.
+function revealInspector() {
+  if (!isTouch() && !matchMedia('(max-width: 760px)').matches) return;
+  setTimeout(() => { if (R.edit && (R.junction || R.sel)) app.docks.open('left'); }, 80);
+}
 function onDown(e) {
-  if (e.button !== 0 || !R.edit || S.mode === 'play' || S.mode === 'furnish' || R.tool === 'draw' || R.tool === 'station' || !can()) return;
+  if (e.button !== 0 || R.traffic || R.busy || !R.edit || S.mode === 'play' || S.mode === 'furnish' || R.tool === 'draw' || R.tool === 'station' || !can()) return;
   if (R.sel) {
     const rec = (S.world.roads || []).find(r => r.id === R.sel);
     if (rec) {
-      const pts = rec.pts.map(q => ({ x: q.x / 1e6, z: q.z / 1e6, r: q.r ? q.r / 1e6 : undefined }));
+      const pts = rec.pts.map(q => ({ x: q.x / 1e6, z: q.z / 1e6, r: q.r ? q.r / 1e6 : 0 }));
       const near = (x, z) => { const s = project3(x, z); return s ? Math.hypot(s.x - e.clientX, s.y - e.clientY) : Infinity; }, px = handlePx();
       let k = -1, bd = px;
       pts.forEach((q, i) => { const d = near(q.x, q.z); if (d < bd) { bd = d; k = i; } });
       let insert = false;
-      if (k < 0) for (let i = 0; i + 1 < pts.length; i++) {   // a '+' between two points: a new point there
-        const mx = (pts[i].x + pts[i + 1].x) / 2, mz = (pts[i].z + pts[i + 1].z) / 2, d = near(mx, mz);
+      if (k < 0) for (let i = 0; i < pts.length - (rec.closed ? 0 : 1); i++) {   // a '+' between two points: a new point there
+        const b = pts[(i + 1) % pts.length], mx = (pts[i].x + b.x) / 2, mz = (pts[i].z + b.z) / 2, d = near(mx, mz);
         if (d < bd) { bd = d; k = i + 1; insert = true; }
       }
       if (k >= 0) {
         if (cam.drag) cam.drag.kind = null;   // move the point instead of panning the camera
-        if (insert) pts.splice(k, 0, { x: (pts[k - 1].x + pts[k].x) / 2, z: (pts[k - 1].z + pts[k].z) / 2 });
+        if (insert) {
+          const a = pts[k - 1], b = pts[k % pts.length];
+          pts.splice(k, 0, { x: (a.x + b.x) / 2, z: (a.z + b.z) / 2 });
+        }
         R.drag = { k, rec, pts, insert, moved: false, sx: e.clientX, sy: e.clientY };
         return;
       }
     }
   }
   const id = roadAt(e.clientX, e.clientY);
-  if (id) { select(id); R.picked = performance.now(); }
+  if (id) { select(id); revealInspector(); R.picked = performance.now(); }
 }
 /** Edit roads on or off: off, nothing can be selected or moved (the world's clicks go to people and buildings). */
-function setEdit(on) {
+function pickJunction(e) {
+  const p = groundAt(e.clientX, e.clientY);
+  if (!p) return;
+  const dist = j => Math.hypot(j.x-p.x, j.z-p.z);
+  const j = streets().junctions().filter(editable).sort((a,b) => dist(a) - dist(b))[0];
+  if (!j || dist(j) > Math.max(27, .025 * cam.dist)) { trafficView(null); return; }
+  trafficView(j.key);
+  revealInspector();
+}
+function trafficView(key) {
+  clearGhost();
+  const N = streets(), list = N.junctions().filter(editable), j = list.find(v => v.key === key);
+  R.junction = j?.key || null;
+  E.insp.classList.toggle('hidden', !j);
+  E.insp.innerHTML = '';
+  if (!j) {
+    for (const q of list) marker(q, controlAt(N,q) ? 0xffbf63 : cityJunction(q) ? 0x79b8ff : 0x55dccf, 1.4);
+    say(list.length ? 'Select a junction. Blue: protected city streets · teal: other roads · gold: custom rules.' : 'Build intersecting roads outside the original grid first.');
+    return;
+  }
+  const show = (src, dest) => {
+    clearGhost();
+    const y = app.terrain.heightAt(j.x,j.z) + .8;
+    const pose = (l, sign) => {
+      const a = l.arm, r = Math.max(23, j.outerHalf / 1e6 + 12);
+      return { x: j.x + a.dirX * r - a.dirZ * l.offset, z: j.z + a.dirZ * r + a.dirX * l.offset,
+        dx: sign * a.dirX, dz: sign * a.dirZ, y };
+    };
+    const start = pose(src,-1);
+    marker(start,0xffbf63,.65);
+    for (const b of dest) {
+      const end = pose(b,1), path = connectorPoints(start,end);
+      ribbon(path.map((p,k) => {
+        const a = path[k-1] || p, b = path[k+1] || p, l = Math.hypot(b.x-a.x,b.z-a.z) || 1;
+        const offset = d => [p.x - d*(b.z-a.z)/l, p.y, p.z + d*(b.x-a.x)/l];
+        return [offset(-.58),offset(.58)];
+      }),0x50e4c8,.95);
+      marker(end,0x50e4c8,.55);
+    }
+  };
+  const save = async op => {
+    if (R.busy || !can()) return;
+    R.busy = true;
+    try { await post('/api/edit', { ops: [op] }); say('Traffic rules saved. New routes use these exits.'); }
+    catch (e) { say(e.message,true); }
+    finally { R.busy = false; }
+  };
+  say('Gold enters · teal exits. Select another junction on the map to switch.');
+  junctionInspector(E.insp, N, j, show, save, () => trafficView(null));
+}
+function setEdit(on, traffic = false) {
   on = !!on && can();
-  if (on) { stopDraw(); stopGrid(); }
-  R.edit = on; E.edit?.classList.toggle('on', on);
-  if (!on) { R.drag = null; select(null); }
-  if (on) say(isTouch() ? 'Tap a road to select it. Drag a handle to move a point, drag a + to add one, tap a point to remove it.' : 'Click a road to select it. Drag a handle to move a point, drag a + to add one, click a point and press Delete to remove it. Esc ends editing.');
+  if (on) { stopGrid(); stopDraw(); }
+  R.edit = on; R.traffic = on && traffic; R.junction = null; R.drag = null; R.picked = null;
+  select(null); syncTools();
+  if (R.traffic) { trafficView(null); return; }
+  if (on) say('Select a road. City streets show protected entrances and traffic controls. On other roads, drag handles to reshape.');
+  else say('');
 }
 function removePoint() {
   const rec = (S.world.roads || []).find(r => r.id === R.sel), k = R.selPt;
   if (!rec || k < 0) return;
-  if (rec.pts.length <= 2) { say('A road keeps at least two points; remove the road instead.', true); return; }
-  const pts = rec.pts.map(q => ({ x: q.x / 1e6, z: q.z / 1e6, r: q.r ? q.r / 1e6 : undefined }));
+  if (rec.pts.length <= (rec.closed ? 3 : 2)) { say('A road keeps at least two points; remove the road instead.', true); return; }
+  const pts = rec.pts.map(q => ({ x: q.x / 1e6, z: q.z / 1e6, r: q.r ? q.r / 1e6 : 0 }));
   pts.splice(k, 1); R.selPt = -1;
   const out = record(pts, rec);
-  post('/api/edit', { ops: [{ op: 'road.set', road: { id: rec.id, name: rec.name, profile: rec.profile, pts: out.pts } }] }).then(() => say('Point removed. Ctrl+Z puts it back.')).catch(err => say(err.message, true));
+  post('/api/edit', { ops: [{ op: 'road.set', road: { ...rec, pts: out.pts } }] }).then(() => say('Point removed. Ctrl+Z puts it back.')).catch(err => say(err.message, true));
 }
 function project3(x, z) {
   const T = app.terrain, v = new THREE.Vector3(x, (T ? T.heightAt(x, z) : 0) + 0.6, z).project(app.stage.camera), r = app.stage.renderer.domElement.getBoundingClientRect();
@@ -539,13 +771,45 @@ async function onUp() {
   }
   const rec = record(d.pts, d.rec);
   say('Moving the point…');
-  try { await post('/api/edit', { ops: [{ op: 'road.set', road: { id: d.rec.id, name: d.rec.name, profile: d.rec.profile, pts: rec.pts } }] }); say(`Changed ${d.rec.name || 'the road'}.`); }
+  try { await post('/api/edit', { ops: [{ op: 'road.set', road: { ...d.rec, pts: rec.pts } }] }); say(`Changed ${d.rec.name || 'the road'}.`); }
   catch (err) { say(err.message, true); }
   select(d.rec.id);
+}
+function inspectStreet(id) {
+  const N=streets(), r=N.get(id), g=makeGrid(S.world.grid);
+  if (!r) return;
+  const links=S.world.buildings.flatMap(b=>cityFrontages(g,b)).filter(f=>f.road===id);
+  const js=N.junctions().filter(j => editable(j) && j.arms.some(a=>a.id===id));
+  js.sort((a,b)=>a.x-b.x || a.z-b.z);
+  E.insp.classList.remove('hidden');
+  const line=(a,b,color,w) => {
+    // Entrances run across the street axis. Give each ribbon its own
+    // normal so those walks don't collapse into zero-area triangles.
+    const dx=b.x-a.x, dz=b.z-a.z, len=Math.hypot(dx,dz);
+    if (len<.01) return;
+    ribbon([a,b].map(p=>[-w,w].map(v=>[p.x+dz*v/len,.6,p.z-dx*v/len])),color,.84);
+  };
+  const G=N.geometry(id);
+  line(pointAt(G,0,{}),pointAt(G,G.length,{}),0x79b8ff,1.3);
+  for (const f of links) {
+    line(f.sill || f.access, f.band,0x55dccf,.65);
+    marker(f.band,0x55dccf,.42);
+  }
+  for(const j of js)marker(j,controlAt(N,j)?0xffbf63:0x79b8ff,.78);
+  E.insp.innerHTML = `<h4>${esc(r.name || r.id)}</h4>
+    <p class="rs-protected">Protected city street · 4 lanes</p>
+    <p class="hint">${links.length} sidewalk connections · ${js.length} junctions<br>Street width, curbs, addresses and lot lines are locked.</p>
+    <div class="rs-outs">${js.map((j,i) => '<button class="btn sm" data-j="'+i+'">'+(controlAt(N,j)?'★ ':'')+esc([...new Set(j.arms.filter(a=>a.id!==id).map(a=>N.get(a.id).name||a.id))].join(' / '))+'</button>').join('')}</div>`;
+  E.insp.querySelectorAll('[data-j]').forEach(b => b.onclick=()=>{
+    const j=js[+b.dataset.j]; setEdit(true,true); trafficView(j.key);
+    app.cam.flyTo(j.x,0,j.z,145,0,1.3);
+  });
+  say('Teal marks doors and gates. Choose a cross street to control its junction.');
 }
 function select(id) {
   if (id !== R.sel) R.selPt = -1;
   R.sel = id; clearGhost();
+  if (isCityRoad(id)) { inspectStreet(id); return; }
   const rec = id ? (S.world.roads || []).find(r => r.id === id) : null;
   E.insp.classList.toggle('hidden', !rec);
   if (!rec) { E.insp.innerHTML = ''; return; }
@@ -554,13 +818,30 @@ function select(id) {
   let grade = 0; if (prof) for (let i = 1; i < prof.y.length; i++) grade = Math.max(grade, Math.abs(prof.y[i] - prof.y[i - 1]) / prof.d);
   E.insp.innerHTML = `<h4>${esc(rec.name || rec.id)}</h4>
     <label class="row">Name <input class="iname" maxlength="60" value="${esc(rec.name || '')}"></label>
-    <label class="row">Type <select class="itype">${TYPES.map(t => `<option value="${t}"${t === rec.profile ? ' selected' : ''}>${esc(DEFAULT_ROAD_PROFILES[t].label || t)}</option>`).join('')}</select></label>
+    ${settingsHtml(rec)}
+    ${R.selPt >= 0 && (rec.closed || (R.selPt > 0 && R.selPt < rec.pts.length-1)) ?
+      `<label class="row">Bend ${R.selPt + 1} (ft) <input class="bend" type="number" min="0" max="10000" step="any" value="${+((rec.pts[R.selPt].r || 0)/304800).toFixed(2)}"></label>` : ''}
     <p class="hint">${G ? formatFt(Math.round(G.length * 1e6)) : '?'} long · ${rec.pts.length} points${radii.length ? ` · tightest curve ${formatFt(Math.min(...radii))} radius` : ''}${prof ? ` · steepest ${(grade * 100).toFixed(1)}%` : ''}. Drag a point's handle to move it.</p>
     <div class="row"><button type="button" class="btn sm save">Save</button>${R.selPt >= 0 && rec.pts.length > 2 ? ` <button type="button" class="btn sm rmpt">✕ Remove point ${R.selPt + 1}</button>` : ''} <button type="button" class="btn sm danger del">🗑 Remove road</button> <button type="button" class="btn sm done">Done</button></div>
     ${G && auth.can('property.admin') && app.lotTools ? '<div class="platbox"><button type="button" class="btn sm plots">🏘️ Make lots beside this road…</button></div>' : ''}`;
+  const read = setupSettings(E.insp, rec, opts => {
+    const changed = { ...rec, ...opts };
+    if (!checkAlignment(changed).length) drawGhost(pts, changed);
+  });
+  const bend = E.insp.querySelector('.bend');
   E.insp.querySelector('.save').onclick = async () => {
-    try { await post('/api/edit', { ops: [{ op: 'road.set', road: { ...rec, name: E.insp.querySelector('.iname').value.trim() || rec.name, profile: E.insp.querySelector('.itype').value } }] }); say('Saved.'); }
+    if (R.busy || !can()) return;
+    const opts = read(); if (!opts || (bend && !bend.reportValidity())) return;
+    const road = { ...rec, ...opts, name: E.insp.querySelector('.iname').value.trim() || rec.name };
+    if (bend && bend.value !== bend.defaultValue) {
+      road.pts = structuredClone(rec.pts);
+      road.pts[R.selPt].r = mToUm(+bend.value * FT);
+    }
+    const issue = checkAlignment(road)[0]; if (issue) { say(issue.message,true); return; }
+    R.busy = true;
+    try { await post('/api/edit', { ops: [{ op: 'road.set', road }] }); say('Road saved.'); }
     catch (err) { say(err.message, true); }
+    finally { R.busy = false; }
   };
   E.insp.querySelector('.del').onclick = async () => {
     if (!confirm(`Remove ${rec.name || 'this road'}? Traffic on it disappears; you can undo.`)) return;
@@ -571,8 +852,11 @@ function select(id) {
   const rm = E.insp.querySelector('.rmpt'); if (rm) rm.onclick = removePoint;
   const pl = E.insp.querySelector('.plots'); if (pl) pl.onclick = () => { setEdit(false); app.lotTools.forRoad(rec.id); };
   // the road highlighted, with a handle at each point (the selected one in yellow) and a '+' between each two
-  const pts = rec.pts.map(q => ({ x: q.x / 1e6, z: q.z / 1e6, r: q.r ? q.r / 1e6 : undefined }));
+  const pts = rec.pts.map(q => ({ x: q.x / 1e6, z: q.z / 1e6, r: q.r ? q.r / 1e6 : 0 }));
   drawGhost(pts, rec);
   if (R.selPt >= 0 && pts[R.selPt]) marker(pts[R.selPt], 0xffd166, 1.5);
-  for (let i = 0; i + 1 < pts.length; i++) marker({ x: (pts[i].x + pts[i + 1].x) / 2, z: (pts[i].z + pts[i + 1].z) / 2 }, 0xffffff, 0.7, { mid: i + 1 });
+  for (let i = 0; i < pts.length - (rec.closed ? 0 : 1); i++) {
+    const b = pts[(i + 1) % pts.length];
+    marker({ x: (pts[i].x + b.x) / 2, z: (pts[i].z + b.z) / 2 }, 0xffffff, .7, { mid: i + 1 });
+  }
 }

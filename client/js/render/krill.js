@@ -2,6 +2,8 @@
 import * as THREE from 'three';
 import { stream, clamp } from './ocean-habitat.js';
 import { podPose } from './whale-routes.js';
+import { marine } from './reef-light.js';
+import { animalLight } from './animal-light.js';
 
 const { sin, cos, sqrt }=Math;
 function basis(p){
@@ -90,16 +92,16 @@ export function seedSchool(path,seed,positions,impulses){
 // A single draw per school. At arm's length each sprite resolves into a
 // translucent segmented abdomen, tail fan, eyes and feelers. At distance
 // use a subpixel footprint rather than stippling the water with bright dots.
-function swarm(count,day){
+function swarm(count){
   const g=new THREE.BufferGeometry();
   for(const [key,n] of [['position',3],['impulse',4]]){
     g.setAttribute(key,new THREE.BufferAttribute(new Float32Array(n*count),n));
   }
   const mat=new THREE.ShaderMaterial({
     depthWrite:false,transparent:true,
-    uniforms:{day,elapsed:{value:0},pixels:{value:600},fade:{value:1},density:{value:1}},
-    vertexShader:`
-      uniform float elapsed,pixels,fade,density,day;
+    uniforms:{...marine,elapsed:{value:0},pixels:{value:600},fade:{value:1},density:{value:1}},
+    vertexShader:animalLight+`
+      uniform float elapsed,pixels,fade,density;
       attribute vec4 impulse;
       varying vec4 tint;
       varying vec3 spin;
@@ -134,7 +136,14 @@ function swarm(count,day){
         spin=vec3(mat2(cos(turn),sin(turn),-sin(turn),cos(turn))*axis,size);
         vec3 flesh=mix(vec3(.155,.024,.021),vec3(.84,.32,.17),seed*seed);
         flesh+=vec3(.16,.23,.22)*pow(max(0.,sin(phase+eddy*1.3)),8.);
-        tint=vec4(flesh*(.086+.88*day),alpha*min(.96,density*(.23+.46*seed)*smoothstep(.16,2.5,size)));
+        // One light sample per animal, not per pixel of its sprite.
+        vec3 P=(modelMatrix*vec4(q,1.)).xyz;
+        float depth=max(0.,uDiveSurface.x-P.y);
+        vec3 key;
+        vec3 up=vec3(0.,1.,0.);
+        vec3 sky=animalSky(P,up,depth,dist,key);
+        vec3 light=sky+.68*key+colonyLight(P,up)+vec3(1.,.92,.8)*headlamp(P);
+        tint=vec4(flesh*light*animalReturn(depth,dist),alpha*min(.96,density*(.23+.46*seed)*smoothstep(.16,2.5,size)));
       }`,
     fragmentShader:`
       varying vec4 tint;
@@ -170,8 +179,8 @@ function swarm(count,day){
 }
 
 export class KrillBanks {
-  constructor(group,compact,day){
-    this.group=group;this.day=day;this.compact=compact;
+  constructor(group,compact){
+    this.group=group;this.compact=compact;
     this.slots=[];this.routes=new WeakMap();this.buffer=new THREE.Vector2();
   }
   begin(renderer){
@@ -195,7 +204,7 @@ export class KrillBanks {
     if(!underwater || distance>=58 || sec<=-19)return;
     if(!slot){
       if(this.slots.length<(this.compact?2:4)){
-        slot=swarm(this.compact?6500:21500,this.day);
+        slot=swarm(this.compact?6500:21500);
         this.slots.push(slot);this.group.add(slot);
       }else{
         slot=this.slots.find(p=>!p.visible);

@@ -35,8 +35,7 @@ export function init(a) {
   app = a;
   (app.playerTargets ||= []).push(target);
   app.hooks.key.unshift(onKey);
-  window.addEventListener('keydown', e => { if (F.active && !typing(e)) F.keys.add(e.code); });
-  window.addEventListener('keyup', e => F.keys.delete(e.code));
+  window.addEventListener('keyup', e => F.keys.delete(e.code), true);
   window.addEventListener('blur', () => F.keys.clear());
   bus.on('msg:fstate', m => { app.net.take?.('fstate'); onState(m); });
   // (its aircraft, back in the cockpit after a reload: told before this module loaded — kept by core/net.js — taken once
@@ -318,6 +317,7 @@ function leave() {
 }
 function onKey(e) {
   if (!F.active) return false;
+  if (app.mapOpen || app.custOpen || document.querySelector('.modal-back:not(.hidden,.floating)')) return false;
   const c = e.code;
   if (c === 'KeyB' && !typing(e) && !e.ctrlKey && !e.metaKey && !e.altKey) {
     if (!e.repeat) pilotView(!F.head);
@@ -325,7 +325,9 @@ function onKey(e) {
   }
   if (c === 'KeyE') { if (!e.repeat) exit(); return true; }
   if (c === 'Escape') { if (app.cam.locked) return false; if (!e.repeat) { leave(); releaseView('Flying'); app.setMode?.('explore'); } return true; }
-  return ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyZ', 'KeyX', 'KeyC', 'KeyR', 'KeyF', 'Space', 'ShiftLeft', 'ShiftRight', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown'].includes(c);
+  if (!['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyZ', 'KeyX', 'KeyC', 'KeyR', 'KeyF', 'Space', 'ShiftLeft', 'ShiftRight', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown'].includes(c)) return false;
+  if (!e.repeat) F.keys.add(c);
+  return true;
 }
 
 // ------------------------------------------------------------------ touch: a stick on the left, buttons on the right

@@ -16,14 +16,16 @@
 import { pointAt, tangentAt, project } from './roads.js';
 import { connectorPoints, curveSpeed } from './lane-graph.js';
 import { signalFor } from './road-kit.js';
-import { sigLight, HELD_PAST } from './constants.js';
+import { sigLight, HELD_PAST, SIGN_PAUSE } from './constants.js';
 import { isCityRoad } from './city-roads.js';
 import { ixIndex } from './city.js';
 
+import { controlAt, permittedPairs, allows, speedOf, lanesOf } from './road-flow.js';
+const limitOf = (net, id) => speedOf(net.get(id), net.profileOf(id));
 const UM = 1e-6;
 /** How a resident drives: m/s² up and down, how far short of a stop bar its front stops (m), a stop sign's pause (s),
  *  the step (s), the slowest round a turn (m/s), its length (m). */
-export const DRIVE = Object.freeze({ accel: 2.2, decel: 2.6, stopShort: 0.6, signPause: 1.5, dt: 0.25, minTurn: 3, carLen: 4.6 });
+export const DRIVE = Object.freeze({ accel: 2.2, decel: 2.6, stopShort: 0.6, signPause: SIGN_PAUSE, dt: 0.25, minTurn: 3, carLen: 4.6 });
 const CITY_STOP = 11.7;     // m from an older grid's corner where its traffic stops (shared/vehicle-traffic.js)
 const JUNCTION_PAD = 2.5;   // m beyond the widest roadway at a junction without a plan (shared/lane-graph.js)
 const yawTo = (dx, dz) => Math.atan2(dx, dz);   // (the renderer's yaw: render/resident-cars.js)
@@ -66,7 +68,7 @@ function graphOf(net, grid = null) {
   }
   for (const [id, list] of at) {
     list.sort((p, q) => p.s - q.s);
-    const G = net.geometry(id), lim = net.profiles[net.get(id).profile].speedLimit;
+    const G = net.geometry(id), lim = limitOf(net, id);
     const pairs = [];
     for (let k = 0; k + 1 < list.length; k++) pairs.push([list[k], list[k + 1], list[k + 1].s - list[k].s]);
     if (G.closed && list.length > 1) pairs.push([list.at(-1), list[0], G.length - list.at(-1).s + list[0].s]);
@@ -76,7 +78,12 @@ function graphOf(net, grid = null) {
       add(q.key, { from: q.key, to: p.key, id, s0: q.s, s1: p.s, dir: -1, len: L, cost: L / lim });
     }
   }
-  return (net._carGraph = { J: new Map(J.map(j => [j.key, j])), adj, at });
+  const turns = new Map();
+  for (const j of J) {
+    const rule = controlAt(net, j);
+    if (rule?.links.length) turns.set(j.key, permittedPairs(net, j, rule));
+  }
+  return (net._carGraph = { turns, J: new Map(J.map(j => [j.key, j])), adj, at });
 }
 /** The way a car is heading along route edge e where it ends (end) or begins: { dx, dz }. */
 function headingOf(net, e, end) {
@@ -103,7 +110,7 @@ function span(G, s0, s1, dir) { const d = (s1 - s0) * dir; return G.closed ? ((d
 export function roadRoute(net, ax, az, bx, bz, { reach = 60, grid = null, fixedPickup = false, slow = null, avoid = null } = {}) {
   const A = net.nearest(ax, az, reach), B = net.nearest(bx, bz, reach);
   if (!A || !B) return null;
-  const g = graphOf(net, grid), lim = id => net.profiles[net.get(id).profile].speedLimit;
+  const g = graphOf(net, grid), lim = id => limitOf(net, id);
   // the ends: on their road between its junctions (either way along it)
   const ends = (E, key) => {
     const G = net.geometry(E.id), list = g.at.get(E.id) || [], out = [];
@@ -124,27 +131,45 @@ export function roadRoute(net, ax, az, bx, bz, { reach = 60, grid = null, fixedP
   for (const e of ends(B, 'B')) (intoB.get(e.key) || intoB.set(e.key, []).get(e.key)).push({ from: e.key, to: 'B', id: e.id, s0: e.s, s1: B.s, dir: -e.dir, len: e.len, cost: e.len / lim(e.id) + wrong(sB, -e.dir) });
   // both on the same stretch of one road: straight there
   if (A.id === B.id) {
-    const G = net.geometry(A.id), dir = B.s >= A.s ? 1 : -1, len = span(G, A.s, B.s, dir);
-    const between = (g.at.get(A.id) || []).some(q => (q.s - A.s) * dir > 0.5 && (B.s - q.s) * dir > 0.5);
-    if (!between) (extra.get('A') || extra.set('A', []).get('A')).push({ from: 'A', to: 'B', id: A.id, s0: A.s, s1: B.s, dir, len, cost: len / lim(A.id) + wrong(sA, dir) + wrong(sB, dir) });
+    const G = net.geometry(A.id);
+    for (const dir of G.closed ? [1, -1] : [B.s >= A.s ? 1 : -1]) {
+      const len = span(G, A.s, B.s, dir);
+      const between = (g.at.get(A.id) || []).some(q => {
+        const d = span(G, A.s, q.s, dir);
+        return d > 0.5 && d < len - 0.5;
+      });
+      if (!between) (extra.get('A') || extra.set('A', []).get('A')).push({ from: 'A', to: 'B', id: A.id, s0: A.s, s1: B.s, dir, len, cost: len / lim(A.id) + wrong(sA, dir) + wrong(sB, dir) });
+    }
   }
   // Dijkstra (a few hundred junctions: a plain scan is enough)
+  // At a restricted intersection reaching the node from a different arm
+  // can open different exits. Keep those arrivals as distinct search states.
+  const state = e => g.turns.has(e.to) ? e.to + '/' + e.id + '/' + e.dir : e.to;
   const dist = new Map([['A', 0]]), via = new Map(), done = new Set(), open = new Set(['A']);
   while (open.size) {
-    let k = null, best = Infinity; for (const n of open) { const d = dist.get(n); if (d < best) { best = d; k = n; } }
-    open.delete(k); done.add(k);
+    let here = null, best = Infinity; for (const n of open) { const d = dist.get(n); if (d < best) { best = d; here = n; } }
+    open.delete(here); done.add(here);
+    const prev = via.get(here)?.edge, k = prev?.to ?? 'A';
     if (k === 'B') break;
     const out = [...(k === 'A' ? extra.get('A') || [] : adj(k)), ...(intoB.get(k) || [])];
     for (const e of out) {
-      if (done.has(e.to) || (fixedPickup && k === 'A' && sA && e.dir !== sA)) continue;
-      if (avoid && k === avoid.key && via.has(k) && turnOf(net, via.get(k), e) === avoid.turn) continue;
+      const next = state(e);
+      if (done.has(next)) continue;
+      if (!e.link && !allows(net.get(e.id), net.profileOf(e.id), e.dir)) continue;
+      if (fixedPickup && k === 'A' && sA && e.dir !== sA && !net.profileOf(e.id).oneWay) continue;
+      if (avoid && k === avoid.key && prev && turnOf(net, prev, e) === avoid.turn) continue;
+      // Don't defeat a protected turn ban by immediately doubling back
+      // across the median at the next block. Through routes stay connected.
+      if (net.cityControls && g.turns.size && prev && prev.id === e.id && prev.dir === -e.dir && isCityRoad(e.id)) continue;
+      const pairs = g.turns.get(k);
+      if (pairs && !pairs.some(({ a, b }) => a.id === prev.id && a.dir === prev.dir && b.id === e.id && b.dir === e.dir)) continue;
       const turn = k === 'A' ? 0 : 2;   // (s: a junction costs a little: the straighter way wins a near tie)
       const d = best + e.cost + turn + (slow ? slow(e) : 0);
-      if (d < (dist.get(e.to) ?? Infinity)) { dist.set(e.to, d); via.set(e.to, e); open.add(e.to); }
+      if (d < (dist.get(next) ?? Infinity)) { dist.set(next, d); via.set(next, { edge: e, here }); open.add(next); }
     }
   }
   if (!via.has('B')) return null;
-  const legs = []; for (let k = 'B'; k !== 'A'; k = via.get(k).from) legs.unshift(via.get(k));
+  const legs = []; for (let k = 'B'; k !== 'A'; k = via.get(k).here) legs.unshift(via.get(k).edge);
   return legs;
 }
 
@@ -166,8 +191,8 @@ export const LANE_CHANGE = Object.freeze({ before: 12, over: 30, after: 8 });
 export function routePath(net, legs, { plans = new Map(), grid = null, kerbA = true, kerbB = true } = {}) {
   if (!legs?.length) return null;
   const g = graphOf(net, grid), P = [], vmax = [], stops = [];
-  const laneOff = id => { const L = net.profiles[net.get(id).profile].lanes; return (L.at(-1)?.offset ?? 0) * UM; };
-  const innerOff = id => { const L = net.profiles[net.get(id).profile].lanes; return (L[0]?.offset ?? 0) * UM; };
+  const laneOff = id => { const L = lanesOf(net.profileOf(id)); return (L.at(-1)?.offset ?? 0) * UM; };
+  const innerOff = id => { const L = lanesOf(net.profileOf(id)); return (L[0]?.offset ?? 0) * UM; };
   // how far from a junction its lanes end on an arm: its stop bar, else its roadway's half width and a little
   const trim = (key, id, s, dir) => {
     if (key === 'A' || key === 'B' || key.startsWith('link:')) return 0;
@@ -196,17 +221,26 @@ export function routePath(net, legs, { plans = new Map(), grid = null, kerbA = t
     // (a U-turn keeps the kerbside lanes: the widest arc a car can make, as before)
     return dot > 0.7 ? 'straight' : dot < -0.7 ? 'uturn' : (-ix.dz * out.dx + ix.dx * out.dz) > 0 ? 'right' : 'left';
   });
-  const twoWay = id => net.profiles[net.get(id).profile].lanes.length > 1;
+  const twoWay = id => lanesOf(net.profileOf(id)).length > 1;
+  // Pick an allowed lane pair before making either side of its connector.
+  const choices = legs.map((e, n) => {
+    const next = legs[n + 1], pairs = g.turns.get(e.to);
+    if (!pairs || !next) return null;
+    const possible = pairs.filter(({ a, b }) => a.id === e.id && a.dir === e.dir && b.id === next.id && b.dir === next.dir);
+    return turns[n] === 'left' ? possible[0] : possible.at(-1);
+  });
   let lastInner = false;   // (it went on through the last junction in the inside lane)
   const lanePlan = (e, n, L) => {
     const inner = innerOff(e.id), outer = laneOff(e.id);
     if (!twoWay(e.id)) { lastInner = false; return () => outer; }
     const fromInner = n > 0 && (turns[n - 1] === 'left' || (turns[n - 1] === 'straight' && lastInner)), toInner = n < legs.length - 1 && turns[n] === 'left';
-    lastInner = toInner;
-    const o0 = fromInner ? inner : outer, o1 = toInner ? inner : outer;
+    const before = choices[n - 1], after = choices[n];
+    const o0 = before ? before.b.offset : fromInner ? inner : outer;
+    const o1 = after ? -after.a.offset : toInner ? inner : outer;
+    lastInner = o1 === inner;
     if (o0 === o1) return () => o0;
     const C = LANE_CHANGE, short = L < C.before + C.over + C.after + 4;
-    const [w0, w1] = short ? [L * 0.15, L * 0.75] : toInner ? [L - C.before - C.over, L - C.before] : [C.after, C.after + C.over];
+    const [w0, w1] = short ? [L * 0.15, L * 0.75] : (toInner || after) ? [L - C.before - C.over, L - C.before] : [C.after, C.after + C.over];
     return d => { const u = Math.max(0, Math.min(1, (d - w0) / Math.max(0.1, w1 - w0))); return o0 + (o1 - o0) * u * u * (3 - 2 * u); };
   };
   const push = (x, z, v) => { const l = P.at(-1); if (l && Math.hypot(x - l[0], z - l[1]) < 0.3) { vmax[vmax.length - 1] = Math.min(vmax.at(-1), v); return; } P.push([x, z]); vmax.push(v); };
@@ -221,7 +255,7 @@ export function routePath(net, legs, { plans = new Map(), grid = null, kerbA = t
       prevEnd = { p: { x: e.x1, z: e.z1, dx, dz }, key: e.to, id: null, s: 0, dir: 1, lim: Math.min(lim, 8) };
       return;
     }
-    const G = net.geometry(e.id), lim = net.profiles[net.get(e.id).profile].speedLimit;
+    const G = net.geometry(e.id), lim = limitOf(net, e.id);
     const t0 = n === 0 ? 0 : trim(e.from, e.id, e.s0, -e.dir), t1 = n === legs.length - 1 ? 0 : trim(e.to, e.id, e.s1, e.dir);
     const usable = e.len - t0 - t1, a = sOn(G, e.s0, e.dir, Math.min(t0, e.len / 2)), b = sOn(G, e.s1, -e.dir, Math.min(t1, e.len / 2));
     const offAt = lanePlan(e, n, span(G, a, b, e.dir)), startPose = pose(e.id, a, e.dir, offAt(0));
@@ -233,7 +267,7 @@ export function routePath(net, legs, { plans = new Map(), grid = null, kerbA = t
       // the stop bar: where the last lane ended (its arc length), and what rules it
       const J = g.J.get(prevEnd.key), Pl = plans.get(prevEnd.key), arm = armIn(Pl, prevEnd.id, prevEnd.s, prevEnd.dir);
       const sBar = P.length - 1;   // (the bar: where the last lane ended — its point; its arc length once the path is done)
-      if (Pl && Pl.signalized && arm >= 0) stops.push({ s: sBar, kind: 'signal', key: prevEnd.key, arm, turn });
+      if (Pl && Pl.signalized && arm >= 0) stops.push({ s: sBar, kind: 'signal', key: prevEnd.key, arm, turn, ...(Pl.arms[arm].stopSign ? { fullStop:true } : {}) });
       else if (Pl && arm >= 0 && Pl.arms[arm].stopSign) stops.push({ s: sBar, kind: 'sign', key: prevEnd.key, arm, turn });
       else if (!Pl && grid && J && J.arms.every(q => isCityRoad(q.id))) {
         const i = Math.round((J.x - grid.X[0]) / grid.px), k = Math.round((J.z - grid.Z[0]) / grid.pz);
@@ -257,7 +291,7 @@ export function routePath(net, legs, { plans = new Map(), grid = null, kerbA = t
   if (P.length < 2) return null;
   // at the kerb where it sets off and arrives (a city street's parking lane, a country road's shoulder): pulled over
   // there, pulling out to its lane and in again over PULL_IN m
-  const kerb = id => { if (!id) return 0; const Pr = net.profiles[net.get(id).profile]; return Math.max(0, Pr.carriageHalf * UM - 1.1 - laneOff(id)); };
+  const kerb = id => { if (!id) return 0; const Pr = net.profileOf(id); if (Pr.highway) return 0; return Math.max(0, Pr.carriageHalf * UM - 1.1 - laneOff(id)); };
   // (an end at a world module's gate is not pulled over: it turns in through the gate, or came out of it)
   const first = legs.find(e => !e.link)?.id, last = [...legs].reverse().find(e => !e.link)?.id, kA = kerbA ? kerb(first) : 0, kB = kerbB ? kerb(last) : 0;
   const L0 = [0]; for (let k = 1; k < P.length; k++) L0.push(L0[k - 1] + Math.hypot(P[k][0] - P[k - 1][0], P[k][1] - P[k - 1][1]));
@@ -336,7 +370,8 @@ export function driveTimetable(path, t0, { plans = new Map(), carLen = DRIVE.car
     if (st) {
       const d = st.s - D.stopShort - carLen / 2 - s;   // (s: the car's middle; its front stops short of the bar)
       let go = false;
-      if (st.kind === 'sign') go = waited >= D.signPause;
+      if (st.fullStop && waited < D.signPause) go = false;
+      else if (st.kind === 'sign') go = waited >= D.signPause;
       else { const lt = lightAt(st, plans, t); go = lt === 2 || (lt === 3 && st.turn === 'left') || (lt === 1 && v > 1 && d < v * v / 6 + 0.5); }   // (an amber is run only by a car already moving)
       if (!go) {
         ceiling = Math.min(ceiling, s + Math.max(0, d));
@@ -349,6 +384,11 @@ export function driveTimetable(path, t0, { plans = new Map(), carLen = DRIVE.car
     const dv = want - v;
     v = Math.max(0, v + (dv > 0 ? Math.min(dv, D.accel * dt) : Math.max(dv, -2.5 * D.decel * dt)));
     v = Math.min(v, Math.max(0, ceiling - s) / dt);
+    // Keep the last stationary sample as well as the first one. Otherwise
+    // interpolation makes a car creep through the mandatory stop.
+    if (st?.fullStop && v>0 && lastV===0 && t-lastT>=dt) {
+      ks.push(+s.toFixed(2)); ts.push(+t.toFixed(2));
+    }
     s = Math.min(len, s + v * dt); t += dt;
     if ((resume && t - t0 <= 1) || Math.abs(v - lastV) > 0.8 || t - lastT >= 6 || (v === 0) !== (lastV === 0) || s >= len) { ks.push(+s.toFixed(2)); ts.push(+t.toFixed(2)); lastV = v; lastT = t; }
     if (s >= len - 0.05 && ceiling >= len) { s = len; break; }

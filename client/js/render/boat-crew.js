@@ -93,7 +93,7 @@ export class BoatCrew {
         const elapsed = performance.now() - r.start;
         r.plan ??= planClimb(r.from,pose,{...q,yaw},A.chars.bodyScale(i));
         if (elapsed >= r.plan.time || Math.hypot(q.x-r.from.x,q.z-r.from.z) > 9) r.from = null;
-        else { q = climbFrame(r.plan,pose,{...q,yaw},elapsed); yaw = q.yaw; }
+        else { q = climbFrame(r.plan,pose,{...q,yaw},elapsed); yaw = q.yaw; app.diveSound?.rail(r.plan,q); }
       }
       // its name tag and voice where it stands (render/labels.js reads rx/ry/rz), and off the boat it snaps to its plan
       A.rx[i] = q.x; A.ry[i] = q.y; A.rz[i] = q.z; A.yaw[i] = yaw; A.ctx[i] = -1; A.last[i] = F.frame; A.carF[i] = F.frame;

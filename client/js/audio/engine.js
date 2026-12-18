@@ -6,6 +6,7 @@ import { onRoof } from '/shared/constants.js';
 //
 // - The listener sits between the camera and what it looks at (halfway), facing the camera's way: walking, that is just
 //   behind the player's head; high above the city, high above it (the ground's small sounds fade out by distance).
+//   In a swim view or through a visor, use the lens, including the camera's pitch and roll.
 // - Where the listener is: outside, inside a building (walking in one, or looking into one of its floors), or
 //   underwater. Every sound belongs to a place too: 'out', 'water', or a building's index. The same place: as it is.
 //   Outside heard from inside: through the walls (quieter, dull). Inside heard from outside: only near, and dull.
@@ -25,7 +26,8 @@ import { level } from './mixer.js';
 
 const VOICES = 28, DUCK = 0.08;
 // how one place is heard from another: [gain, lowpass Hz]
-const THROUGH = { inOut: [0.28, 650], outIn: [0.3, 480], water: [0.22, 320], none: [0, 200] };
+const surfaceLeak = [0.22, 320];
+const THROUGH = { inOut: [0.28, 650], outIn: [0.3, 480], water: surfaceLeak, none: [0, 200] };
 let app = null, ctx = null, master = null, index = null, indexP = null;
 const kinds = new Map(), buffers = new Map(), last = new Map(), voices = new Set(), loops = new Set(), ducks = new Set(), grains = new Set();
 let grainMaps = {};
@@ -42,6 +44,8 @@ export function init(a) {
   bus.on('audio:duck', ({ who, on } = {}) => { if (!who) return; if (on) ducks.add(who); else ducks.delete(who); setVolumes(); });
   document.addEventListener('visibilitychange', () => { if (ctx) (document.hidden ? ctx.suspend() : ctx.resume()).catch(() => {}); });
   bus.on('frame', update);
+  // The line can correct the final lens direction after the fish moves.
+  bus.on('postframe',()=>{if(ctx?.state==='running' && app.cam?.swimFocus?.lock)listen();});
   a.sfx = {
     play, loop, grain, preload, through,
     out: kind => ctx ? kindBus(kind) : null,   // (a kind's bus, for players of their own: the radio)
@@ -182,18 +186,33 @@ function listen() {
   const dx = t.x - cp.x, dy = t.y - cp.y, dz = t.z - cp.z, m = Math.hypot(dx, dy, dz) || 1;
   L.fx = dx / m; L.fy = dy / m; L.fz = dz / m;
   const T = app.terrain, sea = T?.params?.seaLevel ?? 0;
+  // A third-person camera can be in air while the diver is already under.
+  // The visual surface test includes local waves and inland water. In first
+  // person the orbit target can actually be *behind* the viewer.
+  const under = app.stage.under === undefined ?
+    P?.active && P.diving || cp.y < sea - .25 && T?.isWater?.(cp.x, cp.z) : !!app.stage.under;
+  const view = (under || P?.swim || app.cam.swimView || app.cam.fpK > .5) && cam.matrixWorld?.elements;
+  let ux = 0, uy = 1, uz = 0;
+  if (view) {
+    L.x = cp.x; L.y = cp.y; L.z = cp.z;
+    L.fx = -view[8]; L.fy = -view[9]; L.fz = -view[10];
+    ux = view[4]; uy = view[5]; uz = view[6];
+  }
+  const submersion = Math.max(0, app.stage.under?.depth ?? 0);
+  surfaceLeak[0] = .22 / (1 + submersion * .22);
+  surfaceLeak[1] = 125 + 195 / (1 + submersion * .095);
   const ground = T ? Math.max(sea, T.heightAt(L.x, L.z)) : 0;
   L.alt = Math.max(0, L.y - ground);
   if (P?.active && P.ctx >= 0 && !onRoof(P.ctx)) { L.space = 'in'; L.b = P.ctx >> 6; L.f = P.ctx & 63; }
   else if (!P?.active && S.focus && S.focus.b >= 0) { L.space = 'in'; L.b = S.focus.b; L.f = S.focus.f | 0; }
-  else if ((P?.active && P.diving) || (cp.y < sea - 0.25 && T?.isWater?.(cp.x, cp.z))) { L.space = 'water'; L.b = -1; }
+  else if (under) { L.space = 'water'; L.b = -1; }
   else { L.space = 'out'; L.b = -1; }
   const l = ctx.listener, now = ctx.currentTime;
   if (l.positionX) {
     l.positionX.setTargetAtTime(L.x, now, 0.03); l.positionY.setTargetAtTime(L.y, now, 0.03); l.positionZ.setTargetAtTime(L.z, now, 0.03);
     l.forwardX.setTargetAtTime(L.fx, now, 0.03); l.forwardY.setTargetAtTime(L.fy, now, 0.03); l.forwardZ.setTargetAtTime(L.fz, now, 0.03);
-    l.upX.value = 0; l.upY.value = 1; l.upZ.value = 0;
-  } else { l.setPosition(L.x, L.y, L.z); l.setOrientation(L.fx, L.fy, L.fz, 0, 1, 0); }
+    l.upX.value = ux; l.upY.value = uy; l.upZ.value = uz;
+  } else { l.setPosition(L.x, L.y, L.z); l.setOrientation(L.fx, L.fy, L.fz, ux, uy, uz); }
 }
 const dist = p => p ? Math.hypot(p.x - L.x, p.y - L.y, p.z - L.z) : 0;
 /** How loud a placed sound is at the listener by distance alone (the panner's inverse law), for choosing what to play. */
@@ -204,7 +223,7 @@ function chain(o) {
   const g = ctx.createGain(), lp = ctx.createBiquadFilter();
   lp.type = 'lowpass'; lp.Q.value = 0.5;
   const [tg, tf] = through(o.space ?? 'out');
-  g.gain.value = (o.gain ?? 1) * tg; lp.frequency.value = tf;
+  g.gain.value = (o.gain ?? 1) * tg; lp.frequency.value = Math.min(tf, o.tone ?? 22000);
   g.connect(lp);
   let pan = null;
   if (o.pos) {
@@ -221,12 +240,35 @@ function setPos(pan, p, now) {
   else pan.setPosition(p.x, p.y, p.z);
 }
 
+// The first rock returns arrive only milliseconds after the direct path.
+// Reflect this very take *after* distance attenuation. Keep the taps on the
+// same mixer strip, with no feedback or persistent convolution processor.
+function reflections(source, kind, width) {
+  const filter = ctx.createBiquadFilter();
+  filter.type = 'lowpass'; filter.frequency.value = 2650; filter.Q.value = .45;
+  source.connect(filter);
+  const travel = Math.max(7, Math.min(width, 50)) / 1480;
+  const taps = [1.24, 2.92, 5.36].map((scale, i) => {
+    const tap = ctx.createDelay(.2), gain = ctx.createGain();
+    tap.delayTime.value = travel * scale;
+    gain.gain.value = [.21, .125, .066][i];
+    filter.connect(tap); tap.connect(gain); gain.connect(kindBus(kind));
+    return gain;
+  });
+  return () => setTimeout(() => {
+    filter.disconnect();
+    for (const gain of taps) gain.disconnect();
+  }, 210);
+}
+
 /** Plays one take of a sound once. Not started when nothing would be heard (out of reach, another building, muted). */
 function play(name, o = {}) {
   if (!ctx || ctx.state !== 'running' || !index) return null;
   const s = index[name]; if (!s) return null;
   const ref = o.ref ?? 6, heard = (o.gain ?? 1) * through(o.space ?? 'out')[0] * (o.pos ? atDistance(dist(o.pos), ref) : 1) * level(o.kind || 'world');
-  if (heard < (o.floor ?? 0.004)) return null;
+  // A plunge starts on the air side of the surface. Let its submerged
+  // counterpart run silently until the camera crosses, not from frame zero again.
+  if ((o.crossing ? level(o.kind || 'world') === 0 : heard < (o.floor ?? 0.004))) return null;
   if (voices.size >= VOICES) {   // full: the quietest playing one makes way, if it is quieter than this
     let q = null; for (const v of voices) if (!q || v.heard < q.heard) q = v;
     if (!q || q.heard >= heard) return null;
@@ -236,12 +278,14 @@ function play(name, o = {}) {
   v.stop = () => { v.dead = true; try { v.src?.stop(); } catch { /* not started */ } voices.delete(v); };
   voices.add(v);
   take(id, false).then(buf => {
-    if (!buf || v.dead || !ctx) { voices.delete(v); return; }
+    if (!buf || v.dead || !ctx) { v.finished = true; voices.delete(v); return; }
     const src = ctx.createBufferSource(); src.buffer = buf;
     src.playbackRate.value = o.rate ?? (1 + (Math.random() - 0.5) * 2 * (o.vary ?? 0.05));
     const n = chain({ ...o, gain: v.g0 });
     src.connect(n.g); v.src = src; v.nodes = n;
-    src.onended = () => { voices.delete(v); n.pan?.disconnect(); n.lp.disconnect(); };
+    const release = o.echo > 0 && L.space === 'water' && ctx.createDelay ?
+      reflections(n.pan || n.lp, o.kind || 'world', o.echo) : null;
+    src.onended = () => { v.finished = true; voices.delete(v); n.pan?.disconnect(); n.lp.disconnect(); release?.(); };
     src.start(ctx.currentTime + (o.delay || 0), o.offset || 0);
   });
   return v;
@@ -286,7 +330,7 @@ function update(dt = 1 / 60) {
     h.heard = h.want * tg * (h.pos ? atDistance(dist(h.pos), ref) : 1);
     if (h.heard > 0.002) { h.idle = 0; on(h); } else if (h.on && (h.idle += dt) > 4) off(h);
     if (!h.nodes) continue;
-    h.nodes.g.gain.setTargetAtTime(h.want * tg, now, 0.25);
+    h.nodes.g.gain.setTargetAtTime(h.want * tg, now, h.o.response ?? 0.25);
     h.nodes.lp.frequency.setTargetAtTime(Math.min(tf, h.tone ?? 22000), now, 0.12);
     if (h.src) h.src.playbackRate.setTargetAtTime(h.rate, now, 0.08);
     if (h.pos && h.nodes.pan) setPos(h.nodes.pan, h.pos, false);
@@ -295,6 +339,7 @@ function update(dt = 1 / 60) {
   for (const v of voices) {   // a one-shot keeps its place, but goes dull as the listener walks in or out
     if (!v.nodes) continue;
     const [tg, tf] = through(v.space);
-    v.nodes.g.gain.setTargetAtTime(v.g0 * tg, now, 0.1); v.nodes.lp.frequency.setTargetAtTime(tf, now, 0.1);
+    v.nodes.g.gain.setTargetAtTime(v.g0 * tg, now, 0.1); v.nodes.lp.frequency.setTargetAtTime(Math.min(tf, v.o.tone ?? 22000), now, 0.1);
+    if (v.o.follow && v.nodes.pan) setPos(v.nodes.pan, v.o.pos, false);
   }
 }

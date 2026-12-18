@@ -83,19 +83,38 @@ if(style==3 || style==8){
 }
 pigment=color;
 inkUV=uv;
-glow=part==7.?.45:style==5?.31:style==8?.067:0.;
+// Code 7 is a reflective eye glint on fish, not a light source.
+glow=style==5?(part==7.?.45:.31):0.;
 surfaceGloss=gloss;
 `;
 
 export const pearlescence=/* glsl */`
-vec3 wet=normalize(uWetSun.xyz+.001+eye);
-float fres=pow(edge,3.);
-float glint=pow(max(0.,dot(n,wet)),48.)*sun;
-float pearl=pow(max(0.,dot(n,eye)),17.)*beam;
-c+=surfaceGloss*(vec3(.84,.96,1.)*glint*2.+vec3(.17,.43,.57)*(fres+.27*pearl));
+// The painted scale rows, pale ray ocelli and stripes are already
+// filtered with the atlas. Their guanine reflects more than dark pigment.
+// Let these markings modulate a single highlight rather than adding a
+// second sun and a camera-locked hotspot over every animal.
+float pearl=smoothstep(.16,.81,dot(coat,vec3(.23,.55,.22)));
+float gloss=surfaceGloss;
+vec3 film=vec3(.79,.91,1.);
+if(style==3 || style==8){
+  gloss*=.76+.71*pearl;
+  film=mix(vec3(.99,.86,.74),vec3(.43,.94,1.),smoothstep(.08,.78,edge));
+} else if(style==4){
+  gloss*=.72+.41*pearl;
+} else if(style==6){
+  gloss*=.68+.25*pearl;
+}
+vec3 c=animalSkin(P,n,eye,depth,d,paint,gloss,film);
+if(style==8)c+=paint*.28*smoothstep(.14,.53,paint.g-paint.r);
 if(style==5){
-  // A gelatinous rim, not an alpha plane that the sea can overwrite.
+  // Radial canals meet at the bell crown, not on the tentacle tips.
+  // Fade towards the centre before adjacent canals become subpixel.
+  float reach=length(uvR);
+  float width=length(fwidth(uvR));
+  float bell=smoothstep(.07,.19,reach)*(1.-smoothstep(.37,.44,reach));
+  float fade=1.-smoothstep(.17,.39,width/max(.01,reach));
+  float canals=smoothstep(.61,1.,cos(12.*atan(uvR.y,uvR.x+.00001)));
   float rim=pow(edge,1.65);
-  c=mix(c,waterColor,.29*(1.-rim))+.25*rim*vec3(.31,.85,1.);
+  c=mix(c,waterColor,.29*(1.-rim))+vec3(.31,.85,1.)*(.25*rim+.096*bell*fade*canals);
 }
 `;

@@ -5,7 +5,7 @@ import { subj } from './economy.js';
 import { LedgerError } from './ledger.js';
 import { openDealer } from '../../shared/showroom.js';
 import { openStore, partList, partState, quotePart } from '../../shared/parts.js';
-import { inventory, carSpec, stock } from '../../shared/garage.js';
+import { inventory, carSpec, storedBuild, stock } from '../../shared/garage.js';
 import { VEHICLE_KINDS, utilityModel, coupeSize } from '../../shared/vehicle-specs.js';
 
 export class AgentCars {
@@ -60,7 +60,7 @@ export class AgentCars {
         model: s.model,
         version: row.version || 0,
         owned: row.parts ? JSON.parse(row.parts) : [],
-        build: row.build ? JSON.parse(row.build) : stock(s),
+        build: row.build ? storedBuild(JSON.parse(row.build)) : stock(s),
       }
     );
   }

@@ -5,6 +5,8 @@ import { SERVICE_BASE, SERVICE_END, SERVICES, serviceOf } from '../../shared/rob
 import { PF_OBSERVING, PF_USING } from '../../shared/playerproto.js';
 import { pointAt, tangentAt } from '../../shared/roads.js';
 import { pathAt, lightAt, DRIVE, withTaxiTurns } from '../../shared/car-route.js';
+import { driveLevel } from '../../shared/flyovers.js';
+import { travelDir } from '../../shared/road-flow.js';
 import { obstacleRoom } from '../../shared/vehicle-traffic.js';
 import { vehicleEnvelopeDistance } from '../../shared/vehicle-specs.js';
 
@@ -18,7 +20,8 @@ const stops = new WeakMap();
 export function kerb(net, p, reach, clear = () => true) {
   const r = net.nearest(p.x,p.z,reach);
   if (!r) return null;
-  const g = net.geometry(r.id), dir = r.offset < 0 ? -1 : 1;
+  const g = net.geometry(r.id), rec = net.get(r.id), profile = net.profiles[rec.profile];
+  const dir = profile.oneWay ? travelDir(rec) : r.offset < 0 ? -1 : 1;
   let byRoad = stops.get(net);
   if (!byRoad) {
     stops.set(net, byRoad = new Map());
@@ -27,7 +30,7 @@ export function kerb(net, p, reach, clear = () => true) {
       byRoad.get(a.id).push(a.s);
     }
   }
-  const off = net.profiles[net.get(r.id).profile].carriageHalf / 1e6 - 1.1;
+  const off = profile.carriageHalf / 1e6 - 1.1;
   if (off < .8) return null;
   for (let j=0; j<=32; j++) {
     const s = r.s + (j%2 ? 1 : -1)*Math.ceil(j/2)*2;
@@ -75,7 +78,8 @@ export class TaxiService {
       id = this.next + SERVICES.indexOf(model);
       this.next = this.next+2>=SERVICE_END ? SERVICE_BASE : this.next+2;
     } while (v.all.has(id));
-    const c = { ...at, y:v.players.groundY(at.x,at.z,-1)||0, id, k:4, col:0xeac384, mode:2,
+    const level = driveLevel(v.traffic?.bridgeRoads,at.x,at.z,Math.cos(at.yaw),-Math.sin(at.yaw));
+    const c = { ...at, y:level ?? (v.players.groundY(at.x,at.z,-1)||0), onDeck:level !== null, id, k:4, col:0xeac384, mode:2,
       seq:1, driver:0, riders:new Set(), booked:p.id, until:v.now()+120000, s:0, v:0 };
     v.addKinematic(c); v.all.set(c.id,c); this.cars.add(c);
     v.reply(ws,m,true,'Waiting at the kerb',parked(c)); v.stream(ws);
@@ -142,7 +146,7 @@ export class TaxiService {
           if (now>=c.updateAt) this.notify(c);
         }
       }
-      obstacles.push({x:c.x,z:c.z,len:spec.L,taxi:c.id,fx:Math.cos(c.yaw),fz:-Math.sin(c.yaw)});
+      obstacles.push({x:c.x,z:c.z,y:c.y,onDeck:c.onDeck,len:spec.L,taxi:c.id,fx:Math.cos(c.yaw),fz:-Math.sin(c.yaw)});
     }
   }
   advance(c,spec,r,dt,time,obstacles) {
@@ -155,7 +159,7 @@ export class TaxiService {
     if (st) {
       const gap=st.s-DRIVE.stopShort-spec.halfLength-s;
       const lt=st.kind==='sign' ? 0 : lightAt(st,plans,time);
-      const go=st.kind==='sign' ? r.wait>=DRIVE.signPause :
+      const go=st.fullStop && r.wait<DRIVE.signPause ? false : st.kind==='sign' ? r.wait>=DRIVE.signPause :
         lt===2 || (lt===3 && st.turn==='left') || (lt===1 && gap<c.v**2/6+.5);
       if (gap<-.5 || (go && gap<.15)) { r.next++; r.wait=0; }
       else if (!go) {
@@ -177,7 +181,9 @@ export class TaxiService {
     r.idle=c.v<.05?r.idle+dt:0;
     c.s=Math.min(len,s+c.v*dt);
     const p=pathAt(r.path,c.s);
-    c.x=p.x; c.z=p.z; c.y=this.v.players.groundY(c.x,c.z,-1)||0;
+    const level = driveLevel(this.v.traffic?.bridgeRoads,p.x,p.z,p.dx,p.dz);
+    c.onDeck=level!==null;
+    c.x=p.x; c.z=p.z; c.y=level ?? (this.v.players.groundY(c.x,c.z,-1)||0);
     c.yaw=Math.atan2(-p.dz,p.dx); c.vx=c.v*p.dx; c.vz=c.v*p.dz;
     if (c.s>=len-.06) this.finish(c,'arrived');
     else if (r.idle>75) this.finish(c,'stopped');

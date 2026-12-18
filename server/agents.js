@@ -5,7 +5,7 @@
 // - An agent is shared with accounts or roles at "use" (chat, see its work) or "manage" (also configure, share, remove).
 // - The record is the agent's stable subject id (agents.id). The economy (Virtual Coin wallet, ledger, employment
 //   contracts, licences, Rep, XP and Civic Credit) gets its own tables keyed by that id later; the versioned extension
-//   object ext_json is reserved for it and is empty today (E20).
+//   object ext_json can also hold the provider's per-agent capabilities (E20).
 // - The resident body, the appearance and the desks are OPAQUE references (body_ref, look_ref, desk_json). This module
 //   never reads inside them; a resolver does, and only the resolver changes when the character system is reworked (E20).
 import { RANK } from './auth/permissions.js';
@@ -144,6 +144,18 @@ export class Agents {
   setBodyRef(id, ref) {
     this.db.prepare('UPDATE agents SET body_ref = ?, updated = ? WHERE world_id = ? AND id = ?').run(ref, this.now(), this.w, Number(id));
     this.changed();
+  }
+  /** Store only verified feature flags from a native listing, never the remote agent object or credentials. */
+  setExt(id, kind, value) {
+    const a = this.get(id);
+    if (!a || kind !== 'nanobot') return false;
+    const ext = { ...(a.ext || emptyExt()) };
+    const next = value ? { tasks: value.tasks === true, attachments: value.attachments === true } : null;
+    if (JSON.stringify(ext[kind] ?? null) === JSON.stringify(next)) return false;
+    if (next) ext[kind] = next; else delete ext[kind];
+    this.db.prepare('UPDATE agents SET ext_json = ?, updated = ? WHERE world_id = ? AND id = ? AND deleted IS NULL').run(JSON.stringify(ext), this.now(), this.w, a.id);
+    this.changed();
+    return true;
   }
   /** Removes the record and its shares. The record is kept (marked deleted) so history that names it still resolves. */
   remove(id, actor = null) {

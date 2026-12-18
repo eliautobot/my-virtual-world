@@ -6,14 +6,15 @@
 // sell them, give them, trade them. A dock's store buys them (inside it, or at its door) for Virtual Coin from the
 // economy's Fish market faucet, at most the policy's daily cap a day per angler (fishMarket: { on, pct, dailyCap }).
 import { subj } from '../economy/economy.js';
-import { itemOf, itemValue } from '../../shared/items.js';
+import { saleQty } from '../../shared/catch-prices.js';
+import { itemOf, itemValue, dockBuys } from '../../shared/items.js';
 import { TRIP_BY_ID } from '../../shared/fishing-trip.js';
 
 const DAY = 86400e3, AT_STORE = 18;
 export class FishError extends Error { constructor(status, code, msg) { super(msg); this.status = status; this.code = code; } }
 const fail = (status, code, msg) => { throw new FishError(status, code, msg); };
-/** What the store buys: the fishing game's catch. */
-export const SELLABLE = it => /^(fish|find):/.test(it);
+/** What the store buys: rod catches, finds, dive catches and harvested parts. */
+export const SELLABLE = dockBuys;
 /** Who an angler is in the economy: a player's account, or an AI agent (it fishes as minus its id: server/play/play.js) —
  *  its own inventory and wallet (2026-11-17: companions fishing with their owner, server/play/fishing-crew.js). */
 export const anglerOf = id => (Number(id) < 0 ? subj('agent', -Number(id)) : subj('account', id));
@@ -44,11 +45,11 @@ export class FishMarket {
     const stacks = [];   // (the pieces it made: a session's catch moved on to its owner, server/play/fishing-crew.js claim)
     (d.items || []).forEach((it, k) => {
       if (!Array.isArray(it)) return;
-      const [what, cm, kg, vc, size] = it, isFish = !!itemOf(`fish:${what}`);
+      const [what, cm, kg, vc, size, zone = null] = it, isFish = !!itemOf(`fish:${what}`);
       try {
         const res = isFish
-          ? inv.add(who, `fish:${what}`, 1, { cm, kg, size: size || '', vc: Math.round(vc * 100), trip: r.course, at: r.at }, { kind: 'catch', memo: label, ref: `play_run:${r.id}`, idem: `fish-stow:${r.id}:${k}` })
-          : itemOf(`find:${what}`) ? inv.add(who, `find:${what}`, 1, null, { kind: 'catch', memo: label, ref: `play_run:${r.id}`, idem: `fish-stow:${r.id}:${k}` }) : null;
+          ? inv.add(who, `fish:${what}`, 1, { cm, kg, size: size || '', vc: Math.round(vc * 100), trip: r.course, at: r.at, zone }, { kind: 'catch', memo: label, ref: `play_run:${r.id}`, idem: `fish-stow:${r.id}:${k}` })
+          : itemOf(`find:${what}`) ? inv.add(who, `find:${what}`, 1, zone ? { zone } : null, { kind: 'catch', memo: label, ref: `play_run:${r.id}`, idem: `fish-stow:${r.id}:${k}` }) : null;
         if (res && !res.dup) { stowed++; stacks.push(...(res.stacks || [])); }
       } catch (e) { if (e.code === 'full') full = true; else throw e; }
     });
@@ -70,14 +71,20 @@ export class FishMarket {
   /** The market's terms now: { on, pct, dailyCap, left } (left: what the angler can still sell today, hundredths). */
   terms(accountId) {
     const E = this.econ, P = E?.enabled?.() && !E.paused?.() ? E.policy().fishMarket : null;
-    if (!P || !P.on) return { on: false, pct: 0, dailyCap: 0, left: 0 };
+    if (!P?.on || !P.pct || !P.dailyCap) return { on: false, pct: 0, dailyCap: 0, left: 0 };
     return { on: true, pct: P.pct, dailyCap: P.dailyCap, left: Math.max(0, P.dailyCap - this.q.sold.get(this.w, actorOf(accountId), this.now() - DAY).v) };
   }
   /** What the counter shows: what of yours the store buys and for how much, the terms, whether you're at a store (at: the
    *  store an agent's body is at — server/play/fishing-crew.js —, a player's is where its player stands). */
   view(account, at = null) {
     const b = at || this.storeAt(account.id), inv = this.inv, T = this.terms(account.id);
-    const items = inv ? inv.list(anglerOf(account.id)).filter(s => SELLABLE(s.item) && !s.held).map(s => ({ stack: s.id, item: s.item, qty: s.qty, attrs: s.attrs, price: Math.round(itemValue(itemOf(s.item), s.attrs) * T.pct / 100) })) : [];
+    const items = inv ? inv.list(anglerOf(account.id)).filter(s => SELLABLE(s.item) && !s.held).map(s => {
+      // A single trophy could otherwise exceed an entire day's allowance
+      // and never be saleable. Never discount it just to fit today's remainder.
+      const quote = Math.max(1, Math.round(itemValue(itemOf(s.item), s.attrs) * T.pct / 100));
+      return { stack: s.id, item: s.item, qty: s.qty, attrs: s.attrs,
+        price: Math.min(quote, T.dailyCap), limited: T.on && quote > T.dailyCap };
+    }) : [];
     return { atStore: b ? { name: b.name || 'Dock Store' } : null, items, terms: T };
   }
   /** Sells the fish and finds (all, or `stacks`) at the store the angler is in (at: the store an agent's body is at, checked
@@ -92,17 +99,20 @@ export class FishMarket {
     let left = T.left, paid = 0, capped = false;
     const sold = [], who = anglerOf(account.id), wallet = E.walletFor(who).id;
     for (const s of want) {
-      const price = s.price * s.qty;
-      if (price > left) { capped = true; continue; }
+      const qty = saleQty(s.qty, s.price, left);
+      if (qty < s.qty) capped = true;
+      if (!qty) continue;
+      const price = s.price * qty;
       E.dbs.tx(() => {   // the fish out of the inventory and the coin in, together
         const idem = `fish-sale:${s.stack}:${s.qty}:${s.attrs?.at ?? ''}:${this.now()}`;
-        inv.take(who, s.stack, s.qty, { kind: 'sell', actor: actorOf(account.id), memo: b.name || 'Dock Store', ref: `store:${b.id ?? ''}`, idem });
-        if (price > 0) E.ledger.transfer(E.faucet('fishMarket').id, wallet, price, { kind: 'fish_sale', actor: 'system:fishing', memo: `Fish market — ${itemOf(s.item)?.name || 'catch'} at ${b.name || 'the Dock Store'}`, idem });
+        const taken = inv.take(who, s.stack, qty, { kind: 'sell', paid: price, actor: actorOf(account.id), memo: b.name || 'Dock Store', ref: `store:${b.id ?? ''}`, idem });
+        if (taken.dup) fail(409, 'sold', 'That sale was already recorded');
+        E.ledger.transfer(E.faucet('fishMarket').id, wallet, price, { kind: 'fish_sale', actor: 'system:fishing', memo: `Fish market — ${itemOf(s.item)?.name || 'catch'} at ${b.name || 'the Dock Store'}`, idem });
       });
       // (the log line's worth is what was paid: the daily cap counts it)
-      left -= price; paid += price; sold.push({ stack: s.stack, paid: price });
+      left -= price; paid += price; sold.push({ stack: s.stack, qty, paid: price });
     }
-    if (!sold.length && capped) fail(429, 'limit', 'You\'ve sold all the fish market buys from you today — come back tomorrow');
+    if (!sold.length && capped) fail(429, 'limit', 'That exceeds today’s remaining allowance. Try a less expensive catch or come back later.');
     return { sold, paid, capped, store: b.name || 'Dock Store' };
   }
 }

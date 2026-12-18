@@ -24,9 +24,13 @@ export class Transcripts {
         AND session_id = ? AND id < ? ORDER BY id DESC LIMIT ?`),
       // Provider-owned transcripts only need the city's annotations, not a
       // second copy of every answer, tool result and attachment.
-      marks: this.db.prepare(`SELECT * FROM chat_messages WHERE world_id = ? AND account_id = ? AND agent_id = ?
-        AND session_id = ? AND ((role = 'system' AND status IN ('outing','failed','uncertain')) OR
-        (role = 'user' AND (meta_json LIKE '%"attachments"%' OR meta_json LIKE '%"to"%'))) ORDER BY id`),
+      // A plain submission with the same words as an uploaded one occupies a turn too.
+      // Scope both sides to the session. Leave unrelated plain turns and all answers in SQLite.
+      marks: this.db.prepare(`WITH scoped AS NOT MATERIALIZED (
+        SELECT * FROM chat_messages WHERE world_id = ? AND account_id = ? AND agent_id = ? AND session_id = ?)
+        SELECT * FROM scoped WHERE (role = 'system' AND status IN ('outing','failed','uncertain')) OR
+          (role = 'user' AND (meta_json LIKE '%"to"%' OR text IN (
+            SELECT text FROM scoped WHERE role = 'user' AND meta_json LIKE '%"attachments"%'))) ORDER BY id`),
       outings: this.db.prepare("SELECT agent_id, ts, meta_json FROM chat_messages WHERE world_id = ? AND account_id = ? AND agent_id IN (?, ?) AND status = 'outing' ORDER BY ts, id LIMIT 4000"),
       ins: this.db.prepare('INSERT INTO chat_messages (world_id, account_id, agent_id, session_id, role, text, run_id, status, meta_json, ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
       one: this.db.prepare('SELECT * FROM chat_messages WHERE world_id = ? AND account_id = ? AND session_id = ? AND id = ?'),
@@ -72,7 +76,13 @@ export class Transcripts {
     return { messages, earlier: more ? { id: messages[0].id } : null };
   }
   marks(accountId, agentId, sessionId) {
-    return this.q.marks.all(this.w, id(accountId), id(agentId), id(sessionId)).map(r => this.view(r));
+    const words = new Map(), rows = [];
+    for (const r of this.q.marks.iterate(this.w, id(accountId), id(agentId), id(sessionId))) {
+      if (!words.has(r.text)) words.set(r.text, r.text);
+      r.text = words.get(r.text);
+      rows.push(this.view(r));
+    }
+    return rows;
   }
   get(accountId, sessionId, messageId) {
     const r = this.q.one.get(this.w, id(accountId), id(sessionId), Number(messageId) || 0);

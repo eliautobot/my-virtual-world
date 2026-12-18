@@ -17,12 +17,10 @@ import { CLIP_NAMES } from '../render/anim.js';
 import { biome } from '/shared/biome.js';
 
 const NEAR = 16, MOST = 8;            // residents' steps: within this many metres, at most this many at once
-const PACE = { walk: 'walk', walk_hold: 'walk', walk_phone: 'walk', run: 'run', jog: 'run' };
-// where in each loop of the walk and the run clips a heel meets the ground (measured from the characters' own animation:
-// the sole's lowest point through every frame, all 48 bodies; each loop is two strides, four steps): a step sounds as
-// the animation passes one, so it lands with the foot (2026-10-26: "running and walking should be ... matching the feet
-// touching the ground")
-const STRIKES = { walk: [0.125, 0.4, 0.625, 0.87], run: [0.18, 0.45, 0.68, 0.95] };
+const PACE = { walk: 'walk', walk_hold: 'walk', walk_phone: 'walk', run: 'run', jog: 'run', sprint: 'run' };
+// Walk: measured from the baked soles. Jog through sprint: each contact at
+// u=0 on its own leg (shared/foot-motion.js), four steps per texture loop.
+const STRIKES = { walk: [0.125, 0.4, 0.625, 0.87], run: [.125, .375, .625, .875] };
 /** Whether the clip's phase went past a heel strike between a and b (0..1, wrapping). */
 function struck(pace, a, b) {
   if (a == null || b == null || a === b) return false;
@@ -83,17 +81,20 @@ function you(dt) {
   const surf = () => P.wet && P.wet.level - P.y > 0.08 ? 'water' : surfaceAt(P.x, P.y, P.z, P.ctx);
   // the water: in, under, up, out
   if (!!P.swim !== was.swim) {
-    if (P.swim) fx.play(was.vy < -3 ? 'water-in' : 'water-wade', { pos, space: 'out', gain: was.vy < -3 ? 0.9 : 0.6, kind: 'effects', ref: 4 });
-    else if (!P.air) fx.play('water-out', { pos, space: 'out', gain: 0.6, kind: 'effects', ref: 4 });
+    if (P.swim && !app.diveSound) fx.play(was.vy < -3 ? 'water-in' : 'water-wade', { pos, space: 'out', gain: was.vy < -3 ? 0.9 : 0.6, kind: 'effects', ref: 4 });
+    else if (!P.swim && !P.air && !app.boating?.active) fx.play('water-out', { pos, space: 'out', gain: 0.6, kind: 'effects', ref: 4 });
     was.swim = !!P.swim;
   }
-  if (!!P.diving !== was.diving) { fx.play(P.diving ? 'dive' : 'surface', { pos, space: 'any', gain: 0.7, kind: 'effects', ref: 4 }); was.diving = !!P.diving; }
+  if (!!P.diving !== was.diving) {
+    if (!app.diveSound) fx.play(P.diving ? 'dive' : 'surface', { pos, space: 'any', gain: 0.7, kind: 'effects', ref: 4 });
+    was.diving = !!P.diving;
+  }
   // jumps and landings
   if (P.air && !was.air && P.vy > 1) fx.play('jump', { pos, space, gain: 0.55, kind: 'effects', ref: 3 });
   if (!P.air && was.air && !P.swim) { const s = surf(), hit = Math.min(1, Math.abs(was.vy) / 7); fx.play(LAND[s] || 'land-hard', { pos, space, gain: 0.4 + 0.6 * hit, kind: 'effects', ref: 3 }); }
   was.air = P.air; was.vy = P.vy;
   if (P.swim) {   // strokes while moving
-    if (P.speed > 0.3 && !P.diving && (was.stroke -= dt) <= 0) { was.stroke = 0.75 + Math.random() * 0.2 - Math.min(0.25, P.speed * 0.08); fx.play('swim-stroke', { pos, space: 'out', gain: 0.6, kind: 'effects', ref: 4 }); }
+    if (!app.diveSound && P.speed > 0.3 && !P.diving && (was.stroke -= dt) <= 0) { was.stroke = 0.75 + Math.random() * 0.2 - Math.min(0.25, P.speed * 0.08); fx.play('swim-stroke', { pos, space: 'out', gain: 0.6, kind: 'effects', ref: 4 }); }
     return;
   }
   const pace = PACE[CLIP_NAMES[P.clip]], ph = P.ph, prev = was.ph;
@@ -107,7 +108,7 @@ function others(dt) {
   const A = app.agents, L = app.sfx.listener; if (!A?.n) return;
   const near = [];
   for (let i = 0; i < A.n; i++) {
-    if (!A.mov[i]) continue;
+    if (!A.mov[i] || A.swimmers?.tracks.get(i)?.swim || app.diveHunt?.buddies.has(i)) continue;
     const dx = A.rx[i] - L.x, dz = A.rz[i] - L.z;
     if (Math.abs(dx) > NEAR || Math.abs(dz) > NEAR) continue;
     const d = Math.hypot(dx, A.ry[i] - L.y, dz); if (d > NEAR) continue;

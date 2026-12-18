@@ -84,3 +84,25 @@ Numbers follow option order unless the row identifies a group of interchangeable
 | Differential | 450 / 1,215 | [Ford M-4204-F318C / MB Torsen](https://performanceparts.ford.com/search/IRS) |
 | Light panels / shell | 2,199 / 4,399 | [Anderson fiberglass / dry carbon Mustang door sets as panel benchmarks](https://andersoncomposites.com/product-search/shop-by/vehicle-body-type_2doorcoupe-make_ford-product-category_doors.html) |
 | Final drive | 285 / 280 | [Ford M-4209-88410 / 88331](https://performanceparts.ford.com/search/IRS) |
+
+### Atelier — additional designs
+
+Append-only per model. Prices for the new fictional variants are **substitutions**, not new vendor quotes:
+each repeats a listed USD kit reference in the same family, exact cents (see the literal price rows in
+`shared/garage-prices.js`). Additional road wheels use the existing four-wheel road references; utility
+wheels use the utility sets. The new lip, aero and competition shapes reuse the corresponding three kit
+prices; utility steps use the board, slider and tube references. Clear coats, alternative hoods and tunes
+reuse the two relevant base references. The additional exhausts use the three existing complete systems.
+The 300ZX retains twin-unit pricing; the electric pickup retains EV-specific power parts and no exhaust.
+Finish, trim and light colours use the same per-unlock prices. More paint swatches are part of the
+existing one-time paint purchase. Original part IDs, prices, installed values and saved builds do not migrate.
+Option indices are not multipliers or promises of higher performance. Consult the preview before purchasing.
+
+### Racing collection
+The 12 new road and six utility profiles (IDs 37–48 and 23–28 respectively) use existing complete-set
+reference values from the road or utility wheel rows above. These are original in-game designs. The prices
+are not quotes for the manufacturers' products. [References and fit notes](racing-wheels.md).
+
+### Select collection
+Road 49–65 and utility 29 use the complete-set reference bands above, not retail prices from the
+design references. The default face finish is included; repaint unlocks work as before.

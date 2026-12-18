@@ -3,9 +3,9 @@
 // (+ baked night light map), street trees, traffic + pedestrian signals (live, deterministic), subway kiosks,
 // street props and door walkways.
 import * as THREE from 'three';
-import { makeGrid, blockRect, lotRect, blockAt } from '/shared/city.js';
+import { cityFrontages, landing } from '/shared/city-frontage.js';
+import { makeGrid, blockRect, lotRect } from '/shared/city.js';
 import { GROUND_Y, sigLight, pedLight } from '/shared/constants.js';
-import { toWorld, footprint } from '/shared/geom.js';
 import { FINISHES } from '/shared/catalog.js';
 import { GU } from './scene.js';
 import { makeGroundMat, makeFurnMat, makeFloorMat } from './mats.js';
@@ -42,7 +42,7 @@ export class City {
     this.occ = [];
     // A city whose streets are the avenue (shared/city-roads.js): the road kit draws its streets, sidewalks, corners,
     // crosswalks and signals, like every road beyond it; the city draws its lots and everything on them.
-    this.roadSet = cityRoadSet(world.grid, world.roads);
+    this.roadSet = cityRoadSet(world.grid, world.roads, undefined, world.cityControls);
     this.buildGround();
     this.buildStations();
     if (this.roadSet) { this.roadLayer = new IslandRoadsLayer(this.roadSet, { lift: 0, only: this.roadSet.only }); this.add(this.roadLayer.group); this.keepClearOfSignals(); }
@@ -144,7 +144,7 @@ export class City {
   rebuildRoads() {
     if (!this.roadSet) return;
     if (this.roadLayer) { this.group.remove(this.roadLayer.group); this.roadLayer.dispose(); }
-    this.roadSet = cityRoadSet(this.world.grid, this.world.roads);
+    this.roadSet = cityRoadSet(this.world.grid, this.world.roads, undefined, this.world.cityControls);
     this.roadLayer = new IslandRoadsLayer(this.roadSet, { lift: 0, only: this.roadSet.only });
     this.add(this.roadLayer.group);
   }
@@ -361,16 +361,22 @@ export class City {
     if (this.pathMesh) { this.group.remove(this.pathMesh); this.pathMesh.geometry.dispose(); }
     const q = new QB({ aPat: 1, aFC: 3, aL: 2 }), g = this.g, fin = FINISHES.paving, col = lin(fin.color);
     for (const b of this.world.buildings) {
-      if (b.gone || b.type === 'park' || !b.door) continue;
-      const blk = blockAt(g, b.x, b.z); if (!blk) continue;
-      const lot = lotRect(g, blk.i, blk.j), fp = footprint(b);
-      const r = ((b.rot % 360) + 360) % 360;
-      const setback = r === 0 ? lot.z1 - fp.z1 : r === 180 ? fp.z0 - lot.z0 : r === 90 ? lot.x1 - fp.x1 : fp.x0 - lot.x0;
-      if (setback < 0.2) continue;
-      const hw = b.door.w / 2 + 0.5, y = GROUND_Y + 0.006;
-      const pts = [[b.door.x - hw, b.d / 2], [b.door.x + hw, b.d / 2], [b.door.x + hw, b.d / 2 + setback + 0.05], [b.door.x - hw, b.d / 2 + setback + 0.05]]
-        .map(([lx, lz]) => { const w = toWorld(b, lx, lz); return [w.x, y, w.z]; });
-      q.quad(pts, [0, 1, 0], null, k => ({ aPat: fin.pattern, aFC: col, aL: [pts[k][0], pts[k][2]] }));
+      for (const f of cityFrontages(g,b)) {
+        const pave = (points, lift) => {
+          const pts = points.map(p => [p.x, GROUND_Y + lift, p.z]);
+          q.quad(pts,[0,1,0],null,k => ({ aPat:fin.pattern, aFC:col, aL:[pts[k][0],pts[k][2]] }));
+        };
+        // Keep the original footprint and width of private entrance paving.
+        // On the public side follow the exact same walk as the residents.
+        const [x,z] = f.normal;
+        if (f.sill && b.door) {
+          const l = (f.edge.x-f.sill.x)*x + (f.edge.z-f.sill.z)*z;
+          const hw = b.door.w / 2 + .5;
+          if (l >= .2) pave([[-hw,0],[hw,0],[hw,l+.05],[-hw,l+.05]].map(([u,v]) =>
+            ({ x:f.sill.x+z*u+x*v, z:f.sill.z-x*u+z*v })), .006);
+        }
+        if (this.roadSet) pave(landing(f,b.door?.w || 2), .009);
+      }
     }
     const geo = q.build();
     if (!geo) return;

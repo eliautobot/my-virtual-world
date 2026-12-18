@@ -3,7 +3,7 @@ import { liftStops, levelKey, deckRise } from '../../shared/roof-access.js';
 import { ROOF, floorNumber } from '../../shared/constants.js';
 // Motion plan builder: turns routes (indoor A* paths, street polylines, crosswalks with signal waits, elevator rides,
 // subway rides, furniture use) into absolute-time piecewise-linear segments in WORLD coordinates.
-import { GROUND_Y, floorAt, CROSS_SPEED, ELEVATOR_BASE, ELEVATOR_PER_FLOOR, ctxOf, ctxB, ctxF, pedStart } from '../../shared/constants.js';
+import { GROUND_Y, floorAt, CROSS_SPEED, PED_WIN, ELEVATOR_BASE, ELEVATOR_PER_FLOOR, ctxOf, ctxB, ctxF, pedStart } from '../../shared/constants.js';
 import { A, SEATED } from '../../shared/anims.js';
 import { instantTransfer, F_HIDDEN, F_FACE, CTX_OUT, CTX_UNDER, VEH_CAR, VEH_BOAT } from '../../shared/proto.js';
 import { toWorld, toLocal, bRot } from '../../shared/geom.js';
@@ -272,11 +272,22 @@ export class Router {
   crossing(P, info, p, o) {
     const x0 = P.x, z0 = P.z, dx = p.x - x0, dz = p.z - z0, L = Math.hypot(dx, dz);
     if (L < 0.05) return;
-    const speed = Math.max(o.speed, CROSS_SPEED), dur = L / speed;
+    // A long diagonal on a wide avenue can exceed the walk window even
+    // at CROSS_SPEED. Keep the same allowance as pedStart, including both
+    // curb transitions. Never spill a crossing into the next green.
+    const speed = Math.max(o.speed, CROSS_SPEED, L / (PED_WIN[1] - PED_WIN[0] - 1.4)), dur = L / speed;
     const t0 = pedStart(info.ix, P.t, dur + 0.4);
     if (t0 > P.t + 0.05) P.hold(t0 - P.t, A.wait, U_WAIT, o.prop || 0, Math.atan2(dx, dz));
-    const ra = this.nav.blockRectOf(info.ba), rb = this.nav.blockRectOf(info.bb);
-    const te = exitT(x0, z0, dx, dz, ra), ti = enterT(x0, z0, dx, dz, rb);
+    const ra = !info.edge && this.nav.blockRectOf(info.ba), rb = !info.edge && this.nav.blockRectOf(info.bb);
+    let te,ti;
+    if (info.edge) {
+      const g=this.nav.g;
+      const delta = Math.abs(dx)>Math.abs(dz) ? x0-g.X[info.ix%(g.nx+1)] : z0-g.Z[Math.floor(info.ix/(g.nx+1))];
+      te = Math.max(0,(Math.abs(delta)-g.hr)/L);
+      ti = Math.min(1,te+g.road/L);
+    } else {
+      te=exitT(x0,z0,dx,dz,ra); ti=enterT(x0,z0,dx,dz,rb);
+    }
     const step = 0.28 / L;
     const X = []; // [t, y]
     if (te > 0.001 && te < ti) {

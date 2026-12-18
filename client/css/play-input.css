@@ -1,0 +1,70 @@
+/* My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE). */
+/* Only the on-foot cluster changes; swimming, aircraft and vehicles have
+   their own layouts. Do not let the gap between buttons capture camera pans. */
+body.play:not(.driving,.flying,.boating) #pbtns:not(.swimming) {
+  --foot-size: clamp(48px, 13vw, 60px);
+  display: grid;
+  grid-template-columns: repeat(2, var(--foot-size));
+  grid-template-rows: repeat(2, var(--foot-size));
+  gap: 9px;
+  right: calc(17px + env(safe-area-inset-right));
+  bottom: calc(34px + env(safe-area-inset-bottom));
+  pointer-events: none;
+}
+body.play:not(.driving,.flying,.boating) #pbtns:not(.swimming) .btn {
+  width: var(--foot-size); height: var(--foot-size); pointer-events: auto;
+  background: #12161bc4; color: #f6f9fd; border: 1px solid #ffffff70;
+  box-shadow: 0 3px 12px #0a0e181a; user-select: none; -webkit-user-select: none;
+  padding: 0; font-size: 18px;
+}
+body.play:not(.driving,.flying,.boating) #pbtns:not(.swimming) [data-a="sprint"] { grid-area: 2 / 1; font-size: 13px; }
+body.play:not(.driving,.flying,.boating) #pbtns:not(.swimming) [data-a="sprint"].on { color: #16191e; background: #ffca60; }
+body.play:not(.driving,.flying,.boating) #pbtns:not(.swimming) [data-a="e"] { grid-area: 1 / 2; font-size: 14px; }
+body.play:not(.driving,.flying,.boating) #pbtns:not(.swimming) [data-a="jump"] { grid-area: 2 / 2; font-size: 13px; }
+body.play:not(.driving,.flying,.boating) #pbtns:not(.swimming) [data-a="chat"] { grid-area: 1 / 1; }
+body.play:not(.driving,.flying,.boating) #joy:not(.swimming) {
+  left: calc(17px + env(safe-area-inset-left)); bottom: calc(34px + env(safe-area-inset-bottom));
+  background: #14192372; border: 2px solid #ffffff90;
+}
+body.play:not(.driving,.flying,.boating) #joy:not(.swimming) i { background: #ffffffab; }
+body.play .foot-pad-focus:focus { outline: 3px solid var(--gold, #ffca60) !important; outline-offset: -3px; }
+body.play:not(.driving,.flying,.boating) #pbtns:not(.swimming) .btn[data-a] {grid-area:var(--foot-slot,auto)}
+body.play.foot-mirror:not(.driving,.flying,.boating) #pbtns:not(.swimming) {left:calc(17px + env(safe-area-inset-left));right:auto}
+body.play.foot-mirror:not(.driving,.flying,.boating) #joy:not(.swimming) {right:calc(17px + env(safe-area-inset-right));left:auto}
+#play-controls {display:grid;min-width:0;gap:12px;container-type:inline-size}
+#play-controls .bind-heading,#play-controls .bind-row,#play-controls .bind-feedback {display:flex;align-items:center;justify-content:space-between;gap:8px}
+#play-controls .bind-heading h4 {font-size:17px}
+#play-controls .bind-heading .dim {font-size:12px}
+#play-controls .bind-switch {display:grid;grid-template-columns:1.35fr 1fr .85fr;gap:5px}
+#play-controls .bind-switch button {padding:6px;min-height:38px}
+#play-controls [aria-pressed=true] {border-color:var(--vw-accent);color:var(--vw-accent);background:var(--line)}
+#play-controls .bind-info {line-height:1.5;margin:0}
+#play-controls .bind-list {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px 18px}
+#play-controls .bind-row {border-bottom:1px solid var(--vw-border);min-height:44px;font-size:13px}
+#play-controls .bind-row :is(.btn,select) {width:45%;min-width:96px;text-align:center;font-weight:650;padding:6px 4px}
+#play-controls .bind-extra {grid-column:1 / -1;display:flex;align-items:center;gap:8px;min-height:44px}
+#play-controls .bind-extra input {width:18px;height:18px}
+#play-controls .bind-feedback {position:sticky;bottom:-16px;background:var(--vw-panel, var(--panel,#202328));padding:10px;border-radius:10px;font-size:12px}
+#play-controls [role=status] {color:var(--vw-accent);text-align:right}
+@container (max-width:530px) {
+ #play-controls .bind-list {grid-template-columns:minmax(0,1fr)}
+ #play-controls .bind-row {min-height:48px}
+ #play-controls .btn,#play-controls select {min-height:42px;white-space:normal;font-size:12px}
+ #play-controls .bind-switch button {padding:3px}
+ #play-controls .bind-heading h4 {font-size:15px}
+}
+@media(max-height:500px){#play-controls .bind-feedback{position:static}}
+@media(pointer:coarse) and (max-width:660px) {
+ body.play.focus-play #phud {bottom:calc(188px + env(safe-area-inset-bottom));width:90vw}
+ body.focus-play.demo-locked #phud {bottom:calc(242px + env(safe-area-inset-bottom))}
+ body.play.focus-play :is(#joy,#pbtns):not(.swimming) {bottom:calc(42px + env(safe-area-inset-bottom))}
+ body.focus-play.demo-locked :is(#joy,#pbtns):not(.swimming) {bottom:calc(94px + env(safe-area-inset-bottom))}
+}
+
+/* An available ledge adds a single contextual action beside Float. No
+   extra grid row over the view or the dive/swim controls. */
+#pbtns.swimming .btn[data-a="jump"] {
+  position:absolute; right:76px; bottom:0; width:66px; height:60px;
+  border-radius:21px; padding:0; font-size:13px; font-weight:650;
+  color:#fff; background:#116361ed; border:1px solid #a6fff1aa;
+}

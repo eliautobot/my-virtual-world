@@ -87,7 +87,7 @@ export class RoadSurfaces {
     if (!I) return asphalt;
     // A road or pier may stand directly over a river. Check its *deck*
     // before the water, and use the actual tire plane, not the car centre.
-    const top = I.roads?.top(x, z);
+    const top = I.roads?.top(x, z, y);
     if (top != null && Math.abs(top - y) < 0.65) return asphalt;
     const mod = groundAt(this.world, x, z, y);
     if (mod === 'wood') return asphalt;

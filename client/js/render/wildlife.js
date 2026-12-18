@@ -11,7 +11,9 @@ import { eagleFlight, followPlan, footing, strideMotion } from './fauna-travel.j
 import { MODE, sense, steer } from './fauna-encounters.js';
 import { riverSwim, fishingSites, swimFish, forageSite } from './freshwater.js';
 import { FishSchool } from './fish-school.js';
-import { swimWild, wildSwimmer } from './fish-wild.js';
+import { coastalGlide } from './coastal-glide.js';
+import { wetSkin } from './animal-light.js';
+import { swimWild, wildSwimmer, trackWild } from './fish-wild.js';
 const inlandFish=new FishSchool();
 import { animalGesture } from './fauna-expression.js';
 import { waterImpulse } from './water-disturbances.js';
@@ -135,13 +137,20 @@ export async function init(a) {
   FoxPlay.init(app, shared);
 }
 
+// Only marine swimmers use ocean optics. Preserve freshwater rendering
+// and avoid applying the generic underwater filter a second time.
+function swimmerMaterial(sp, mat) {
+  if (!SWIMMERS.includes(sp.model)) return mat;
+  const T = app.terrain;
+  if (sp.habitats?.some(h => h === 'sea' || h === 'reef')) return wetSkin(mat, { value: T?.params?.seaLevel ?? 0 });
+  return T?.uw ? T.uw(mat) : mat;
+}
+
 /** A species drawn from its built model (render/fauna-models.js): one instanced draw. */
 function addBuilt(sp, parent = app.stage.scene) {
   const cap = CAP[sp.id] || 160, geo = MODELS[sp.model](sp.id);
   geo.setAttribute('aAnim', new THREE.InstancedBufferAttribute(new Float32Array(cap * 4), 4));
-  // (what swims below the sea is seen through its water, with the full sea: render/water.js underwater)
-  const swims = SWIMMERS.includes(sp.model), T = app.terrain;
-  const mesh = new THREE.InstancedMesh(geo, swims && T?.uw ? T.uw(faunaMaterial(sp.model)) : faunaMaterial(sp.model), cap);
+  const mesh = new THREE.InstancedMesh(geo, swimmerMaterial(sp, faunaMaterial(sp.model)), cap);
   mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3);
   mesh.count = 0; mesh.frustumCulled = false; mesh.castShadow = sp.model === 'deer'; mesh.userData.smallCaster = true; mesh.name = `wildlife-${sp.id}`;
   mesh.matrixAutoUpdate = false;   // (it never moves: its animals are placed by their instance matrices)
@@ -155,8 +164,7 @@ function addBuilt(sp, parent = app.stage.scene) {
 function addSkinned(sp, A) {
   const cap = CAP[sp.id] || 160;
   const pk = { sp, cap, n: 0, skinned: skinnedPack(A, cap, app.stage.scene, `wildlife-${sp.id}`, coatsOf(sp, A)), clips: A.man.clips, span: feetSpan(A.man) };
-  // (a modelled swimmer is seen through the water, as the built ones are: render/water.js underwater)
-  if (SWIMMERS.includes(sp.model) && app.terrain?.uw) new Set(pk.skinned.meshes.map(m => m.material)).forEach(m => app.terrain.uw(m));
+  swimmerMaterial(sp, pk.skinned.meshes[0].material); // all LODs share this material
   const r = app.stage.renderer;
   try { for (const t of [A.color, A.mask, A.bones]) r.initTexture?.(t); } catch { /* sent with its first draw instead */ }
   app.stage.compileForDrawing?.(app.stage.camera, pk.skinned.meshes[0]).catch(() => {});
@@ -677,21 +685,28 @@ function update(dt, now) {
     if ((g.sp.behaviour === 'school' || g.sp.behaviour === 'cruise') && Math.hypot(g.a.x - cam.x, g.a.z - cam.z) > (g.sp.breathe ? 320 : 170) + cam.y * 0.3) continue;
     g.members.forEach((m, i) => {
       m.hide = false; m.pitch = 0; m.roll = 0; m.vigor = 1;
-      pose(g, m, i, t, dt, seconds);
+      const dead=m.nav?.battle?.dead,override=dead || m.nav?.battle?.pose;
+      const held=m.nav?.independent && m.nav.tide && m.nav.tide.state!=='tow';
+      if(seconds<m.nav?.until){m.hide=true;m.seen=-Infinity;return;}
+      if(!override && !held)pose(g, m, i, t, dt, seconds);
       if (m.hide || pk.n >= pk.cap) { m.seen = -Infinity; return; }
       const school=g.sp.fish?inlandFish:app.oceanLife?.school;
-      const nearby=school && wildSwimmer(g.sp) && (g.sp.fish ||
+      const nearby=override || held || school && wildSwimmer(g.sp) && (g.sp.fish ||
         app.terrain.oceanAtlas && Math.hypot(cam.x-m.x,cam.z-m.z)<95);
       if(nearby){
         if(!swimWild(app,g,m,school,dt,seconds,swimmer)){
           m.hide=true;m.seen=-Infinity;return;
         }
-      }else if(!g.sp.fish)steer(g,m,dt,seconds,ground,wet,sea);
+      }else if(!g.sp.fish){
+        steer(g,m,dt,seconds,ground,wet,sea);
+        if(Math.abs(cam.x-m.x)<86 && Math.abs(cam.z-m.z)<86)
+          coastalGlide(m,g.sp,app.terrain.oceanAtlas,sea,seconds,dt);
+      }
       const d = Math.hypot(m.x - cam.x, m.y - cam.y, m.z - cam.z); if (d > 700) return;
       const size = m.length ?? g.sp.size * (.85 + .3 * m.r[3]), sc = size * fade * (nearby?m.nav.fade:1);
       if (sc <= .0001) return;
       const id = g.sp.id, feet = id === 'rabbit' || id === 'crab', wade = id === 'flamingo';
-      if (feet || wade) {
+      if (!override && !held && (feet || wade)) {
         const span = wade ? WADER : id === 'rabbit' ? HOPPER : CRAB;
         const stance = m.stance ||= {};
         m.y = d < 85 ? footing(stance, m.x, m.z, m.yaw, sc, span, surface, dt) : surface(m.x, m.z);
@@ -699,8 +714,9 @@ function update(dt, now) {
         if (m.travel) m.travel /= Math.cos(id === 'crab' ? m.roll : m.pitch);
         if (wade) { m.mode = m.travel ? MODE.walk : MODE.rest; if (m.travel) m.action = 'wade'; }
       }
+      const animal=nearby?m.nav:school && d<95 && trackWild(g.sp,m,size,school,dt,seconds);
       // A few small stern ripples share the existing local water simulation. Keep room for hulls and splashes.
-      if (d < 21 && wakes < 3 && seconds >= (m.wake ?? 0) &&
+      if (!dead && d < 21 && wakes < 3 && seconds >= (m.wake ?? 0) &&
           (m.surface != null || ['pod', 'roam', 'patrol'].includes(g.sp.behaviour))) {
         const level = m.surface ?? sea;
         const splash = g.sp.id === 'fish' || m.action === 'breach';
@@ -715,12 +731,16 @@ function update(dt, now) {
       if (m.pitch) _q.multiply(_qp.setFromAxisAngle(_side, m.pitch));
       if (m.roll) _q.multiply(_qp.setFromAxisAngle(_forward, m.roll));
       _m.compose(_p.set(m.x, m.y, m.z), _q, _s.set(sc, sc, sc));
-      if (feet) contacts.put(_m, null, d, fade);
+      if (feet && !override && !held) contacts.put(_m, null, d, fade);
       if (pk.skinned) {
         const burst = m.action === 'chase' || m.action === 'flee';
         const sm = !wade && burst && pk.clips.run ? 2 : slotOf(pk, m.mode);
         const clip = pk.clips[SLOT_CLIP[sm]], uT = GU.uTime.value, st = m.st ||= {};
-        if (wade) {
+        if (dead) {
+          // A zero mode plays the default breathing/rest loop even at zero rate.
+          motion(st,st.mode || 6,0,uT,m.r[0]);
+          st.prev=null;
+        } else if (wade) {
           const distance = m.travel / sc;
           strideMotion(st, sm, clip, distance, dt ? distance / dt : 0, uT, m.r[0], pk.skinned.restRate);
         } else {
@@ -733,21 +753,24 @@ function update(dt, now) {
           m.slot = sm;
           motion(st, sm, m.beat, uT, m.r[0], sm === 4 || sm === 5 ? .28 : .2);
         }
-        if(g.sp.fish)st.fish=m.nav;
-        if(nearby && m.nav)m.nav.drawn=seconds;
-        const gesture = animalGesture(st, g.sp.id, m.action, sm, GU.uTime.value, m.r[0], d);
-        if (pk.skinned.put(_m, m.col, st.off, st.rate, st.mode, d, st.prev, true, gesture, st)) pk.n++;
+        if(g.sp.fish||id==='shark')st.fish=m.nav;
+        const gesture = dead?null:animalGesture(st, g.sp.id, m.action, sm, GU.uTime.value, m.r[0], d);
+        if (pk.skinned.put(_m, m.col, st.off, st.rate, st.mode, d, st.prev, true, gesture, st)) {
+          if(animal)animal.drawn=seconds;
+          pk.n++;
+        }
         return;
       }
+      if(animal)animal.drawn=seconds;
       pk.mesh.setMatrixAt(pk.n, _m);
       pk.mesh.instanceColor.setXYZ(pk.n, pk.colors[m.col].r, pk.colors[m.col].g, pk.colors[m.col].b);
       // Built models use several different harmonics, so integrate the phase instead of wrapping a rate change.
       let phase = m.phase ?? m.r[0] * (feet ? 1 : TAU);
-      if (feet) {
+      if (!dead && feet) {
         const stride = m.travel && dt ? builtStride(id, m.travel / (dt * sc)) : 0;
         m.stride = (m.stride ?? 0) + (stride - (m.stride ?? 0)) * (1 - Math.exp(-dt * 20));
         if (stride) phase = (phase + m.travel / (stride * sc)) % 1;
-      } else {
+      } else if(!dead) {
         const paddle = id === 'beaver' || id === 'fish' || id === 'reef-fish';
         const demand = paddle ? Math.min(1.7, .46 + .54 * m.pace / g.sp.speed) : 1;
         phase += dt * m.rate * (paddle ? Math.sqrt(m.vigor) : m.vigor) * demand;
@@ -755,7 +778,7 @@ function update(dt, now) {
       m.phase = phase;
       const posture = id === 'firefly' ? m.signal : feet ?
         (m.action === 'alert' ? -1 : m.mode ? 0 : 1) : m.action === 'peck' ? 1 : 0;
-      m.pose = (m.pose ?? 0) + (posture - (m.pose ?? 0)) * (1 - Math.exp(-dt * 8));
+      m.pose = dead ? 0 : (m.pose ?? 0) + (posture - (m.pose ?? 0)) * (1 - Math.exp(-dt * 8));
       // Within a bird's wing, blend flap → glide → fold. Keep the peck control in w.
       let target = m.mode === MODE.rest ? 1 : m.mode === MODE.glide ? .5 : 0;
       if (g.sp.behaviour === 'flock' && target < .5) {

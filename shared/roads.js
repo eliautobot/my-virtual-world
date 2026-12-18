@@ -67,7 +67,22 @@ const ftClassic = (shoulderFt) => ({
   centre: FT(1.2), gutter: FT(1.4), shoulder: FT(shoulderFt), curb: FT(1.2), sidewalk: FT(8),
   carriageHalf: FT(0.6 + 12 + shoulderFt + 1.4), lanes: [{ offset: FT(0.6 + 6), width: FT(12) }],
 });
+// Highways have a painted median and paved shoulders. One-way sections still
+// describe half the symmetric pavement; road-flow expands it to signed lane centres.
+const highway = n => makeProfile({
+  id: 'highway-' + 2 * n, label: 2 * n + ' lane highway', description: n + ' lanes each way, painted median and paved shoulders.',
+  highway: true, centre: FT(6), centreLine: 'median', shoulder: FT(8), carriageHalf: FT(3 + 12 * n + 8),
+  lanes: Array.from({ length: n }, (_, i) => ({ offset: FT(9 + 12 * i), width: FT(12) })),
+  maxGrade: 0.065, speedLimit: MPH(65),
+});
 export const DEFAULT_ROAD_PROFILES = freeze({
+  'highway-4': highway(2), 'highway-6': highway(3),
+  'one-way': makeProfile({ id: 'one-way', label: 'One-way street', description: 'Two lanes in the same direction, with sidewalks.',
+    oneWay: 2, centreLine: 'white', carriageHalf: FT(13), curb: FT(1), sidewalk: FT(7), gutter: FT(1),
+    lanes: [{ offset: FT(6), width: FT(12) }], speedLimit: MPH(30) }),
+  ramp: makeProfile({ id: 'ramp', label: 'One-way ramp', description: 'One lane with paved shoulders. Draw from entry to exit.',
+    oneWay: 1, highway: true, centreLine: 'none', carriageHalf: FT(10), shoulder: FT(4),
+    lanes: [{ offset: FT(3), width: FT(6) }], maxGrade: 0.1, speedLimit: MPH(40) }),
   'two-lane': makeProfile({ id: 'two-lane', label: '2 Lane Roadway', description: 'Two 12 ft travel lanes with a centre line.', ...ftClassic(0), maxGrade: 0.1, speedLimit: MPH(30) }),
   'two-lane-shoulder': makeProfile({ id: 'two-lane-shoulder', label: '2 Lane Roadway + Shoulder', description: 'Two 12 ft travel lanes plus a 10 ft bike lane / shoulder on each side.', ...ftClassic(10), maxGrade: 0.1, speedLimit: MPH(35) }),
   'country': makeProfile({ id: 'country', label: 'Country Road', description: 'Two 12 ft lanes with 4 ft gravel shoulders, no sidewalks.',
@@ -391,7 +406,7 @@ export class RoadNetwork {
     this.roads = new Map();   // id → stored record (µm)
     this.geom = new Map();    // id → derived geometry (m)
     this.index = new Map();   // "cx,cz" → Set of ids
-    this._junctions = null;
+    this._junctions = null; this._carGraph = null;
   }
   get size() { return this.roads.size; }
   get(id) { return this.roads.get(id) || null; }
@@ -407,17 +422,21 @@ export class RoadNetwork {
     const problems = checkAlignment(al, this.profiles);
     if (problems.length) { const e = new Error(problems[0].message); e.problems = problems; throw e; }
     const rec = { id: al.id, profile: al.profile, name: al.name ?? '', closed: !!al.closed, pts: al.pts.map(p => (p.r ? { x: p.x, z: p.z, r: p.r } : { x: p.x, z: p.z })), ...(Number.isFinite(al.level) ? { level: al.level } : {}) };   // level: a flat road (a grid's), m
+    if (al.reverse) rec.reverse = true;
+    if (al.flyover) rec.flyover = true;
+    if (al.speedMph) rec.speedMph = al.speedMph;
+    if (al.controls?.length) rec.controls = structuredClone(al.controls);
     if (this.roads.has(al.id)) this.delete(al.id);
     const g = alignmentGeometry(rec, this.profiles);
     this.roads.set(rec.id, rec); this.geom.set(rec.id, g);
     for (const s of g.segs) this._cells(segBox(s), TOUCH_TOL, k => { let set = this.index.get(k); if (!set) this.index.set(k, set = new Set()); set.add(rec.id); });
-    this._junctions = null;
+    this._junctions = null; this._carGraph = null;
     return rec;
   }
   delete(id) {
     const g = this.geom.get(id); if (!g) return false;
     for (const s of g.segs) this._cells(segBox(s), TOUCH_TOL, k => { const set = this.index.get(k); if (set) { set.delete(id); if (!set.size) this.index.delete(k); } });
-    this.roads.delete(id); this.geom.delete(id); this._junctions = null; return true;
+    this.roads.delete(id); this.geom.delete(id); this._junctions = null; this._carGraph = null; return true;
   }
   /** Ids of roads whose cells overlap a box (m), optionally padded. */
   candidates(box, pad = 0) { const ids = new Set(); this._cells(box, pad, k => { const s = this.index.get(k); if (s) for (const id of s) ids.add(id); }); return ids; }
@@ -479,6 +498,18 @@ export class RoadNetwork {
    */
   junctions() {
     if (this._junctions) return this._junctions;
+    this.crossings = [];
+    // Only an elevated road's ends connect at grade. Retain each crossing
+    // separately for profiling the deck, but never as a turn or a stop.
+    const over = (id, s) => this.get(id).flyover && s > CLUSTER_TOL && s < this.geometry(id).length - CLUSTER_TOL;
+    const separate = (a, s, b, t) => {
+      if (!over(a, s) && !over(b, t)) return false;
+      if (!over(a, s)) [a, s, b, t] = [b, t, a, s];
+      if (!this.crossings.some(c => c.id === a && c.below === b && Math.abs(c.s - s) < CLUSTER_TOL)) {
+        this.crossings.push({ id: a, s, below: b, t });
+      }
+      return true;
+    };
     const events = [], ids = [...this.geom.keys()].sort(), done = new Set();
     for (const idA of ids) {
       const A = this.geom.get(idA);
@@ -498,6 +529,7 @@ export class RoadNetwork {
             const s1 = sa.s0 + h.ta, s2 = sb.s0 + h.tb;
             if (idA === idB && Math.abs(s1 - s2) < CLUSTER_TOL) continue;   // consecutive pieces of one road
             if (idA === idB && A.closed && Math.abs(Math.abs(s1 - s2) - A.length) < CLUSTER_TOL) continue;
+            if (separate(idA, s1, idB, s2)) continue;
             events.push({ x: h.x, z: h.z, id: idA, s: s1 }, { x: h.x, z: h.z, id: idB, s: s2 });
           }
         }
@@ -506,7 +538,7 @@ export class RoadNetwork {
           if (P.closed || idP === idQ) continue;
           for (const s of [0, P.length]) {
             const e = pointAt(P, s, {}), q = project(Q, e.x, e.z);
-            if (q && q.dist <= TOUCH_TOL && q.dist > ROAD_EPS) events.push({ x: e.x, z: e.z, id: idP, s }, { x: e.x, z: e.z, id: idQ, s: q.s });
+            if (q && q.dist <= TOUCH_TOL && q.dist > ROAD_EPS && !separate(idP, s, idQ, q.s)) events.push({ x: e.x, z: e.z, id: idP, s }, { x: e.x, z: e.z, id: idQ, s: q.s });
           }
         }
       }
@@ -529,8 +561,8 @@ export class RoadNetwork {
         seen.push({ id: raw.id, s });
         const prof = this.profiles[G.profile];
         const atStart = !G.closed && s < CLUSTER_TOL, atEnd = !G.closed && G.length - s < CLUSTER_TOL;
-        if (!atEnd) { const d = tangentAt(G, s, false); arms.push({ id: raw.id, s, dirX: d.dx, dirZ: d.dz, profile: G.profile, prof }); }
-        if (!atStart) { const d = tangentAt(G, s, true); arms.push({ id: raw.id, s, dirX: -d.dx, dirZ: -d.dz, profile: G.profile, prof }); }
+        if (!atEnd) { const d = tangentAt(G, s, false); arms.push({ id: raw.id, s, dirX: d.dx, dirZ: d.dz, along: 1, profile: G.profile, prof }); }
+        if (!atStart) { const d = tangentAt(G, s, true); arms.push({ id: raw.id, s, dirX: -d.dx, dirZ: -d.dz, along: -1, profile: G.profile, prof }); }
       }
       if (arms.length < 1) continue;
       const roads = new Set(arms.map(a => a.id));

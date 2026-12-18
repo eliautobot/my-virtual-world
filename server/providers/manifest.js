@@ -1,4 +1,5 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+// My Virtual Office. Copyright (c) 2026 My Virtual Office. Upstream: GNU AGPL-3.0. This edition: PolyForm Noncommercial 1.0.0 by permission (see LICENSE).
 // Provider manifests (PLAN WP2.2; DECISIONS C11, A9, E20; CHECKLIST X12).
 // A manifest is what the server and the pages know about a kind of agent connection before any adapter exists: its
 // label, how it connects, which fields it needs (and which are secret), and what it can do. Settings → Connections is
@@ -24,7 +25,7 @@
 // service for the agents' PC (docs/features/agent-pc.md §5)
 export const CAPABILITIES = Object.freeze(['chat', 'sessions', 'models', 'effort', 'attachments', 'approvals', 'stop', 'taskProgress', 'presence', 'decisions', 'speak', 'listen',
   'agents', 'tools', 'context', 'questions', 'plan', 'commands', 'observe', 'settings', 'rewrite', 'media', 'queue', 'tasks', 'browser', 'phone', 'files',
-  'rewind', 'branch', 'titles', 'archive', 'native', 'search', 'computer', 'screen', 'stopSession']);
+  'rewind', 'branch', 'titles', 'archive', 'native', 'search', 'computer', 'screen', 'stopSession', 'projectInstructions', 'nativeProjects', 'permissions']);
 export const CONNECTION_KINDS = Object.freeze(['remote', 'host-process']);
 export const TRANSPORTS = Object.freeze(['network', 'process']);
 export const FIELD_TYPES = Object.freeze(['text', 'url', 'secret', 'select', 'number', 'path', 'boolean']);
@@ -74,6 +75,16 @@ export function assertManifest(m) {
 /** 'remote' or 'host-process' for one connection: a manifest with modes (Hermes: API or command line) decides by the
  *  mode in the connection's settings; otherwise the manifest's own kind. Who may add a connection follows from this. */
 /** Whether a kind is a decision service (Free Will) rather than an agent provider. */
+export function connectionCaps(c, m) {
+  const all = { ...(m && m.capabilities) };
+  if (c?.kind === 'nanobot' && c.config?.access !== 'full') return { ...all, tasks:false };
+  if (c?.kind === 'agent-zero' && c.config?.enhanced === 'on')
+    return { ...all, stop:true, models:true, tools:true, presence:true };
+  if (c?.kind === 'paperclip' && c.config?.access !== 'full') return { ...all, approvals:false };
+  if (c?.kind === 'letta' && c.config?.access !== 'full')
+    return { ...all, stop:false, approvals:false };
+  return all;
+}
 export const isDecisionKind = m => !!(m && m.capabilities && m.capabilities.decisions);
 
 export function connectionKindFor(m, config = {}) {
@@ -137,8 +148,9 @@ export const BUILTIN_MANIFESTS = Object.freeze([
     // menu: its sub-menu in Agent Providers (client/js/ui/providers/openclaw.js); menuWrite: which of the sub-menu's calls change
     // something (the server records each; the adapter takes only listed calls — ./openclaw/menu.js)
     id: 'openclaw', label: 'OpenClaw', transport: 'network', connectionKind: 'remote', live: true, hub: true, pairs: true, detect: ['ws://host.docker.internal:18789'],
-    menu: 'openclaw', menuWrite: ['agents.create', 'agents.update', 'agents.delete', 'skills.update', 'plugins.setEnabled', 'cron.update', 'cron.run', 'cron.remove',
-      'exec.approvals.set', 'exec.approval.resolve', 'exec.approval.grants.revoke', 'sessions.patch', 'sessions.delete', 'config.patch'],
+    menu: 'openclaw', menuWrite: ['agents.create', 'agents.update', 'agents.delete', 'skills.update', 'plugins.setEnabled', 'cron.add', 'cron.update', 'cron.run', 'cron.remove',
+      'exec.approvals.set', 'exec.approval.resolve', 'plugin.approval.resolve', 'exec.approval.grants.revoke', 'session.saveFile', 'session.stopProcess',
+      'session.switchBranch', 'project.register', 'project.rename', 'project.move', 'profile.rename', 'sessions.patch', 'sessions.delete', 'config.patch'],
     official: 'OpenClaw Gateway WebSocket protocol v4 (documented), through OpenClaw\'s published client @openclaw/gateway-client',
     docs: 'https://docs.openclaw.ai/gateway/protocol',
     fields: [
@@ -158,11 +170,97 @@ export const BUILTIN_MANIFESTS = Object.freeze([
       f('deviceToken', 'Device token', 'secret', { system: true, perAddress: true }),
     ],
     capabilities: { chat: true, sessions: true, models: true, effort: true, attachments: true, approvals: true, stop: true, presence: true,
-      agents: true, tools: true, context: true, questions: true, plan: true, commands: true, observe: true, settings: true, rewrite: false, media: true, queue: true, tasks: true, browser: true, files: true,
+      agents: true, tools: true, context: true, questions: true, plan: true, commands: true, observe: true, settings: true, nativeProjects: true, branch: true, archive: true, titles: true, rewrite: false, media: true, queue: true, tasks: true, browser: true, files: true,
       computer: true, stopSession: true },
     // computer: its agents' own computer, in their owner's PC (docs/features/agent-pc.md §4.1; ./openclaw/files.js) —
     // where its files are (each agent's workspace), the calls the adapter takes and which of them change something
     computer: { where: 'workspace', docs: true, ops: ['list', 'read', 'docs', 'doc', 'docSet'], writes: ['docSet'] },
+  },
+  {
+    id: 'agent-zero', verifyReconnect: true, label: 'Agent Zero', transport: 'network', connectionKind: 'remote', live: true, managerRuns: true,
+    menu: 'agent-zero', menuWrite: ['context.profile','context.skill','context.project'], official: 'Agent Zero external API (X-API-KEY)',
+    docs: 'https://github.com/agent0ai/agent-zero/blob/v2.16/docs/developer/connectivity.md',
+    fields: [
+      f('url', 'Agent Zero address', 'url', { required: true, originOnly: true, rePairWith: 'secret',
+        hint: 'Use the address of the Agent Zero UI, without /api. Private servers require This installation and administrator access.' }),
+      f('secret', 'API key', 'secret', { required: true, hint: 'Agent Zero → Settings → External Services → API key. Not your sign-in password.' }),
+      f('enhanced', 'Agent Zero controls', 'select', { default:'off', options:['off','on'],
+        labels:{off:'Standard external API',on:'Enhanced · requires MVW extension'},
+        hint:'Install integrations/agent-zero/mvo.py in Agent Zero first. Enables live responses, Stop, models and context discovery.' }),
+      f('profile', 'Agent profile (optional)', 'text', { hint: 'Exact profile for new contexts. Leave empty to use the server default.' }),
+      f('project', 'Agent Zero project (optional)', 'text', { hint: 'Existing project name in Agent Zero. Applies to new contexts only.' }),
+      f('lifetime', 'Chat lifetime in hours', 'number', { default: 24, required: true, min: 1, max: 8760,
+        hint: '1–8760 hours. Each message sets this expiry on the remote chat, including existing contexts.' }),
+    ],
+    capabilities: { chat: true, agents: true, sessions: true, settings: true, stop: false, attachments: true, files: true },
+  },
+  {
+    id: 'letta', verifyReconnect: true, label: 'Letta', transport: 'network', connectionKind: 'remote', live: true, managerRuns: true,
+    menu: 'letta', menuWrite: ['approvals.resolve', 'tools.approval', 'agents.create', 'agents.update', 'memory.update', 'tools.attach', 'tools.detach', 'conversations.update', 'conversations.cancel', 'conversations.fork'], official: 'Letta REST API v1 · Agents, Conversations and Blocks',
+    docs: 'https://docs.letta.com/api/resources/conversations',
+    fields: [
+      f('url', 'Letta server', 'url', { default: 'https://api.letta.com', required: true, originOnly: true, rePairWith: 'secret',
+        hint: 'Letta Cloud or your secured server address, without /v1. For private servers use This installation as an administrator.' }),
+      f('secret', 'API key', 'secret', { required: true, hint: 'Use the API key for your Letta project or a secured server token. Not a model key.' }),
+      f('agentId', 'Only this agent ID (optional)', 'text', { hint: 'Paste an agent-… ID to connect one desk. Leave empty to import every agent visible to this key (up to 500).' }),
+      f('access', 'Office access', 'select', { options:['chat','full'], default:'chat',
+        labels:{chat:'Chat and history',full:'Chat and management'}, hint:'Management also allows changes to agents and memory, tool approvals and stopping all runs in a conversation.' }),
+    ],
+    capabilities: { chat: true, agents: true, sessions: true, settings: true, stop: true, models: true, approvals: true, presence: true, tools: true, attachments: true },
+  },
+  {
+    id: 'paperclip', verifyReconnect: true, label: 'Paperclip', transport: 'network', connectionKind: 'remote', live: true, managerRuns: true,
+    menu: 'paperclip', menuWrite: ['agents.update', 'agents.pause', 'agents.resume', 'agents.create', 'issues.create', 'issues.update', 'runs.cancel', 'instructions.update', 'approvals.resolve', 'budgets.update'], official: 'Paperclip board API · company agents and Agent Chat',
+    docs: 'https://docs.paperclip.ing/reference/api/authentication/',
+    fields: [
+      f('url', 'Paperclip server', 'url', { required: true, originOnly: true, rePairWith: 'secret',
+        hint: 'Address of the board, without a company path or /api. Private servers require This installation and administrator access.' }),
+      f('secret', 'Board API key', 'secret', { required: true, hint: 'Use a board operator key with access to this company and its chats. Agent keys and run tokens are not accepted.' }),
+      f('companyId', 'Company ID', 'text', { required: true, hint: 'Company UUID, not its name or issue prefix. One company per connection.' }),
+      f('agentId', 'Only this agent ID (optional)', 'text', { hint: 'Use an agent UUID to import one desk. Leave empty to include the company team. Managers share the board identity and its chats.' }),
+      f('access', 'Office access', 'select', { options:['chat','full'], default:'chat',
+        labels:{chat:'Chat and history',full:'Chat and management'}, hint:'Management can change the shared board, including its agent settings. Only grant access to trusted managers.' }),
+    ],
+    capabilities: { chat: true, agents: true, sessions: false, settings: true, approvals: true, stop: true, presence: true, attachments: true, files: true },
+  },
+  {
+    // A nanobot gateway is one personal assistant. Its authority is not partitioned by chat_id.
+    id: 'nanobot', verifyReconnect: true, label: 'nanobot', transport: 'network', connectionKind: 'remote', live: true, managerRuns: true,
+    menu: 'nanobot', menuWrite: ['pairing.resolve', 'recovery.continue', 'recovery.dismiss', 'skill.toggle', 'sessions.restore', 'settings.update', 'jobs.toggle', 'mcp.reconnect'],
+    official: 'HKUDS nanobot WebUI protocol 1, authenticated WebSocket and HTTP API',
+    docs: 'https://github.com/HKUDS/nanobot/blob/main/docs/websocket.md',
+    fields: [
+      f('url', 'Gateway address', 'url', { default: 'http://127.0.0.1:8765', required: true, originOnly: true, rePairWith: 'secret',
+        hint: 'Use the direct WebUI address without a path. For a private network choose This installation as an administrator.' }),
+      f('secret', 'WebUI password', 'secret', { required: true,
+        hint: 'Use channels.websocket.tokenIssueSecret, or token if no password is configured. Not a model API key or a temporary sign-in link.' }),
+      f('clientId', 'Client ID', 'text', { default: 'mvo', required: true,
+        hint: 'Keep mvo unless your gateway’s allowFrom requires a different client ID.' }),
+      f('access', 'Office access', 'select', { options: ['chat', 'full'], default: 'chat', labels: { chat: 'Chat and history', full: 'Chat and management' },
+        hint: 'Only managers can use this desk. Management can change gateway-wide models, runtime settings, jobs, skills and chats. Chat can still use nanobot tools.' }),
+    ],
+    capabilities: { chat: true, agents: true, sessions: true, settings: true, presence: true, stop: true, tools: true,
+      models: true, tasks: true, context: true, attachments: true, files: true, projectInstructions: true, archive: true },
+  },
+  {
+    // The paired server used by MausBot's app and its official MCP client. No CLI or model credentials here.
+    id: 'mausbot', label: 'MausBot', selfRevoke: true, transport: 'network', connectionKind: 'remote', live: true, pairs: true,
+    detect: ['http://host.docker.internal:8799'],
+    menu: 'mausbot', menuWrite: ['agents.create', 'agents.update', 'channels.create', 'channels.update', 'channels.send', 'automations.create', 'automations.update'],
+    official: 'OpenMausBot paired device HTTP API and event stream, as used by the official app and openmausbot mcp',
+    docs: 'https://github.com/milind-soni/OpenMausBot/blob/main/docs/mcp-server.md',
+    fields: [
+      f('url', 'MausBot address', 'url', { default: 'http://127.0.0.1:8799', required: true, originOnly: true, rePairWith: 'pairCode',
+        hint: 'Paste a pairing link to fill both fields, or use Find if MausBot runs here.' }),
+      f('pairCode', 'One-time pairing code', 'secret', { required: true, unlessSet: 'deviceToken', handoff: true,
+        hint: 'MausBot → Settings → Devices → Add a device → Computer. Copy the link or code and keep that screen open.' }),
+      f('access', 'Access', 'select', { options: ['full', 'chat'], default: 'full', labels: { full: 'Chat and management', chat: 'Chat only' },
+        hint: 'To manage bots, channels and automations, grant full access in MausBot too.' }),
+      f('deviceToken', 'MausBot device session', 'secret', { system: true, perAddress: true }),
+    ],
+    capabilities: { chat: true, agents: true, sessions: true, settings: true, presence: true, observe: true,
+      stop: true, tools: true, models: true, rewrite: false, effort: true, attachments: true, approvals: true,
+      questions: true, media: true, files: true, titles: true, archive: true, projectInstructions: true },
   },
   {
     // Agent Providers §9 (docs/features/agent-providers.md): the adapter is server/providers/hermes/. It connects to a
@@ -171,7 +269,7 @@ export const BUILTIN_MANIFESTS = Object.freeze([
     // backend bound to its own machine) or its username-and-password sign-in (one bound beyond it); tokens: what that
     // sign-in issued, kept by the server (the password is used once). menuWrite: the sub-menu's changing calls (./hermes/menu.js).
     id: 'hermes', label: 'Hermes', transport: 'network', connectionKind: 'remote', live: true, detect: ['http://host.docker.internal:9119'],
-    menu: 'hermes', menuWrite: ['profiles.create', 'model.default', 'toolsets.set', 'skills.set', 'mcp.set', 'cron.pause', 'cron.resume', 'cron.run', 'cron.remove', 'sessions.delete', 'config.patch'],
+    menu: 'hermes', menuWrite: ['profiles.create', 'model.default', 'toolsets.set', 'skills.set', 'mcp.set', 'cron.pause', 'cron.resume', 'cron.run', 'cron.remove', 'sessions.delete', 'config.patch', 'env.set'],
     official: 'Hermes gateway JSON-RPC over the backend\'s /api/ws (its OpenRPC contract, the protocol Hermes Desktop and its dashboard speak) and the dashboard REST API, as Hermes\' Programmatic Integration guide documents',
     docs: 'https://hermes-agent.nousresearch.com/docs/developer-guide/programmatic-integration',
     fields: [

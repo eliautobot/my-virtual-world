@@ -2,6 +2,7 @@
 // The play modules' HTTP routes (docs/features/play-modules.md): the modules and their badges, a player's profile and
 // progress, leaderboards, and starting, playing (a module's own moves: act) and finishing a run. Every module uses the
 // same routes.
+import { diveContact } from './dive-contact.js';
 import { PlayError } from './play.js';
 import { FishError } from './fish-market.js';
 import { LedgerError } from '../economy/ledger.js';
@@ -63,7 +64,7 @@ export function addPlayRoutes(router, d) {
   // fishing together: aboard someone's boat as its crew, their trip joined — a run of one's own along on it (server/play/fishing-crew.js)
   if (d.fishingCrew) router.add({ method: 'POST', path: '/api/fishing/join', cap: 'play.use', handler: wrap(({ body, P: who }) => d.fishingCrew()?.joinTrip(who, str(body.run)) ?? { ok: false, why: 'off', text: 'Fishing together is off here' }) });
   if (d.fishingCrew) router.add({ method: 'POST', path: '/api/fishing/session/claim', cap: 'play.use', handler: wrap(({ body, P: who }) => d.fishingCrew()?.claim(who, str(body.run), body.take === true) ?? { ok: false, why: 'off', text: 'Companions don\'t fish here' }) });
-  if (d.diveCatch) router.add({ method: 'POST', path: '/api/fishing/dive', cap: 'play.use', handler: wrap(({ body, P }) => d.diveCatch.act(P, body)) });
+  if (d.diveCatch) router.add({ method: 'POST', path: '/api/fishing/dive', cap: 'play.use', handler: wrap(({ body, P }) => body?.action === 'contact' ? diveContact(d.diveCatch, P, body) : d.diveCatch.act(P, body)) });
   // the angler (server/play/angler.js): the counter's tackle, bait and boat upgrades, what you fish with, your skills
   const A = d.angler;
   if (A) {

@@ -4,6 +4,7 @@
 // matching capability, and the dialog never covers the middle of the world view. The tab bodies live in admin.js
 // (Users, Invites, Audit, General, Permissions) and account.js (Account); Display, Player, Connections, Voice, Data and
 // About are here. The owner may change a capability's minimum role (permissions.manage) with a confirmed password.
+import { attachLanguagePicker } from '../core/i18n.js';
 import { FPS_MODES } from '../core/framepace.js';
 import { RENDER_FLAGS, setRenderFlag, storedRenderFlag } from '../core/render-flags.js';
 import { auth } from '../core/auth.js';
@@ -30,6 +31,7 @@ import { econAdminTab, useEconAdmin } from './econ-admin.js';
 import { freeWillAdminTab, useFreeWillAdmin } from './free-will.js';
 import { mindAdmin, useMindAdmin } from './mind.js';
 import { voiceTab as voiceSettings } from './voice-settings.js';
+import { controlsTab } from './control-settings.js';
 import { clockTab } from './clock-settings.js';
 
 const say = (a, m) => { if (a && a.toast) a.toast(m); };
@@ -39,6 +41,7 @@ const TABS = [
   ['display', '🖥️ Display', 'Display', () => true],
   ['sound', '🔊 Sound', 'Sound', () => true],
   ['player', '🎮 Player', 'Player', () => true],
+  ['controls', 'Controls', 'Controls', () => !!auth.account && auth.can('account.self')],
   ['account', '👤 Account', 'Account', () => !!auth.account && auth.can('account.self')],
   ['settings', '⚙️ General', 'General', () => auth.can('settings.view')],
   ['clock', '🕒 World clock', 'World clock', () => auth.can('world.clock')],
@@ -76,10 +79,16 @@ export function open(a, want = 'display') {
       <div class="st-foot"><span class="dim st-note">Changes take effect at once.</span><button type="button" class="btn cancel">Close</button></div>
     </div>`, { settings: true });
   const body = d.q('.atab');
+  let dispose;
   const show = k => {
+    dispose?.(); dispose = null;
+    d.q('.st-note').textContent = k === 'controls' ? 'Save before switching tabs.' : 'Changes take effect at once.';
+    d.q('.st-body').scrollTop = 0;
     for (const b of d.el.querySelectorAll('.st-tabs .tab')) b.classList.toggle('on', b.dataset.tab === k);
     d.q('.err').classList.add('hidden');
+    body.dataset.settingsTab = k;
     body.innerHTML = '';
+    if (k === 'controls') { dispose = controlsTab(d,body); return; }
     ({
       display: displayTab, sound: soundTab, player: playerTab, account: accountTab, settings: generalTab, clock: (d2, b) => clockTab(d2, b, { app, say: m => say(app, m) }),
       users: usersTab, invites: invitesTab, permissions: permissionsTab, audit: auditTab,
@@ -133,6 +142,12 @@ function soundTab(d, body) {
 function displayTab(d, body) {
   const qual = (app && app.stage && app.stage.q.name) || S.quality;
   body.innerHTML = `
+    <div class="st-language-box">
+      <label>🌐 Interface language<span class="row"><select class="input st-language" aria-describedby="st-language-hint"></select></span></label>
+      <p id="st-language-hint" class="hint">Changes immediately in this browser. Messages and agent instructions stay unchanged.</p>
+      <div class="row" hidden><span class="st-language-notice warn" role="status"></span>
+        <button type="button" class="btn small st-language-retry">Retry</button></div>
+    </div>
     <label>Theme<span class="row"><select class="input theme">
       ${THEMES.map(([v, t]) => `<option value="${v}"${pref('theme') === v ? ' selected' : ''}>${t}</option>`).join('')}</select></span></label>
     <p class="hint">Dark is the default. The choice follows your account; a guest's stays in this browser.</p>
@@ -161,11 +176,12 @@ function displayTab(d, body) {
     <p class="hint">Phones and tablets run cooler and longer on Auto: full speed while you move around, half once the view is still. Stays with this device.</p>
     <label>Motion blur (vehicles)<span class="row"><select class="input mblur">
       ${[['realistic', 'Realistic'], ['subtle', 'Subtle'], ['off', 'Off']].map(([v, t]) => `<option value="${v}"${(localStorage.getItem('mvw.motionBlur') || 'realistic') === v ? ' selected' : ''}>${t}</option>`).join('')}</select></span></label>
-    <p class="hint">Driving, boating and flying, by speed and distance: close things streak, far ones barely. Turn it off if blur makes you uncomfortable. Stays with this device.</p>
+    <p class="hint">Close scenery streaks as you drive, boat or fly. Spinning wheels blur around their hubs, even on passing cars. Turn it off if blur makes you uncomfortable. Stays with this device.</p>
     <label class="check"><input type="checkbox" class="simblur"${localStorage.getItem('mvw.simBlur') !== '0' ? ' checked' : ''}> Motion blur in Sim (fast camera turns, zooms and flights)</label>
     <label>Renderer</label>
     ${RENDER_FLAGS.map(([k, label, note]) => `<label class="check" title="${esc(note)}"><input type="checkbox" class="rf" data-k="${k}"${storedRenderFlag(k) ? ' checked' : ''}> ${esc(label)}</label>`).join('')}
     <p class="hint">Lighter ways of drawing the same picture. Turn one off to compare; the page reloads. Stays with this device.</p>`;
+  attachLanguagePicker(body);
   for (const sel of body.querySelectorAll('.dp')) sel.onchange = e => { setPref(e.target.dataset.k, e.target.value); say(app, `${e.target.closest('label').firstChild.textContent}: ${e.target.selectedOptions[0].textContent}`); };
   // transparency: shown while the slider moves, saved when it is let go
   const tr = body.querySelector('.tr'), trV = body.querySelector('.tr-v');

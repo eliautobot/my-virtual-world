@@ -54,6 +54,7 @@ export function stage(canvas) {
   let car,
     view = 0.96,
     tilt = 0.225,
+    focusWheel = false,
     zoom = 1,
     auto = false,
     raf,
@@ -71,11 +72,17 @@ export function stage(canvas) {
     last = now;
     eye.aspect = w / h;
     renderer.setSize(w, h, false);
-    const d = zoom * Math.max(1.31 * L, (Math.hypot(W, L) * 2.21) / eye.aspect, H * 3.93);
-    const y = H * 0.36;
-    eye.position.set(Math.sin(view) * Math.cos(tilt) * d, y + Math.sin(tilt) * d, Math.cos(view) * Math.cos(tilt) * d);
-    eye.lookAt(0, y, 0);
+    const [wx, wy, wz] = car.asset.wheels[0].centre;
+    const d = zoom * (focusWheel
+      ? car.asset.wheel.radius * 6.4 * Math.max(1, 1 / eye.aspect)
+      : Math.max(1.31 * L, (Math.hypot(W, L) * 2.21) / eye.aspect, H * 3.93));
+    const x = focusWheel ? Math.abs(wx) : 0, y = focusWheel ? wy : H * 0.36, z = focusWheel ? wz : 0;
+    eye.position.set(x + Math.sin(view) * Math.cos(tilt) * d, y + Math.sin(tilt) * d, z + Math.cos(view) * Math.cos(tilt) * d);
+    eye.lookAt(x, y, z);
     eye.updateProjectionMatrix();
+    // The stats strip and cameras sit on top of the canvas.
+    if (focusWheel) eye.projectionMatrix.elements[9] -= 0.115;
+    eye.projectionMatrixInverse.copy(eye.projectionMatrix).invert();
     cabin.preview(car.asset.cockpit?.kind === 'z32' || car.asset.cockpit?.gt ? car : null);
     renderer.render(scene, eye);
     if (auto) queue();
@@ -108,7 +115,8 @@ export function stage(canvas) {
       scale(a / Math.max(1, distance()));
     } else {
       view -= (e.clientX - v[0]) * 0.009;
-      tilt = Math.max(0.04, Math.min(1.31, tilt + (e.clientY - v[1]) * 0.007));
+      if (focusWheel) view = Math.max(0.57, Math.min(2.6, view));
+      tilt = Math.max(0.04, Math.min(focusWheel ? 0.52 : 1.31, tilt + (e.clientY - v[1]) * 0.007));
       pointers.set(e.pointerId, pointer(e));
       queue();
     }
@@ -136,7 +144,11 @@ export function stage(canvas) {
     },
     camera(a) {
       auto = false;
-      if (a === 'spin') auto = true;
+      if (a === 'spin') {
+        focusWheel = false;
+        zoom = 1;
+        auto = true;
+      }
       else if (a === 'dark') {
         night.value = 1 - night.value;
         hemi.intensity = night.value ? 0.61 : 1.48;
@@ -147,8 +159,9 @@ export function stage(canvas) {
         });
       } else {
         view = { side: Math.PI / 2, rear: 2.47, front: 0.86, wheel: 1.39 }[a];
-        tilt = a === 'side' ? 0.094 : 0.194;
-        zoom = a === 'wheel' ? 0.69 : 1;
+        focusWheel = a === 'wheel';
+        tilt = focusWheel ? 0.108 : a === 'side' ? 0.094 : 0.194;
+        zoom = 1;
       }
       queue();
     },

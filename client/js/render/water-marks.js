@@ -20,6 +20,10 @@ const HN = 4;   // hulls the water keeps out of at once (the nearest)
 export const MARKS_U = {
   // Small, bounded regions for the centimetre-scale surface pass. The
   // existing marks target and foam atlas serve both water materials.
+  uLapCount: {value:0},
+  uLapTiming: {value:Array.from({length:4},()=>new THREE.Vector2())},
+  uLapBody: {value:Array.from({length:4},()=>new THREE.Vector4())},
+  uLapStroke: {value:Array.from({length:4},()=>new THREE.Vector4())},
   uSwimZone: { value: Array.from({ length: 4 }, () => new THREE.Vector4()) },
   uMarks: { value: blank }, uMarksRect: { value: new THREE.Vector4(0, 0, 1, 0) }, uFoamTex: { value: blank },
   uHullM: { value: Array.from({ length: HN }, () => new THREE.Matrix4()) }, uHullS: { value: Array.from({ length: HN }, () => new THREE.Vector4()) },
@@ -40,6 +44,9 @@ float mkN(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f)
 export const MARKS_GLSL = /* glsl */`
 uniform sampler2D uMarks, uFoamTex;
 uniform vec4 uMarksRect, uSwimZone[4];
+uniform int uLapCount;
+uniform vec2 uLapTiming[4];
+uniform vec4 uLapBody[4],uLapStroke[4];
 uniform mat4 uHullM[${HN}];
 uniform vec4 uHullS[${HN}], uHullT[${HN}];
 uniform int uHullN;
@@ -75,6 +82,62 @@ void mkAt(vec2 p, out float foam, out float aer, out vec2 slope) {
   float h = m.g - m.b;
   slope = vec2(mx.g - mx.b - h, mz.g - mz.b - h) * (${HMAX.toFixed(2)} / (uMarksRect.z * t)) * e;
   foam = m.r * e; aer = m.a * e;
+}
+// The atlas that carries wake history can be coarser than a shoulder.
+// Resolve the immediate pressure ridge, outgoing ripples and breaking lip
+// at the water pixel instead, with the same normal in both light passes.
+float mkBody(vec2 p,float plane,float px,float tm,inout vec2 slope) {
+  float froth=0.;
+  for(int i=0;i<4;i++) {
+    if(i>=uLapCount)break;
+    vec4 body=uLapBody[i];
+    vec2 delta=p-body.xy;
+    if(dot(delta,delta)>7.84 || abs(plane-body.z)>.55 || px>.21)continue;
+    vec4 stroke=uLapStroke[i];
+    vec2 f=stroke.xy, side=vec2(f.y,-f.x);
+    float prone=stroke.z, power=stroke.w;
+    float weight=body.w*(1.-smoothstep(.04,.21,px))*(1.-smoothstep(4.,7.84,dot(delta,delta)));
+    vec2 q=vec2(dot(delta,side),dot(delta,f))/uLapTiming[i].x;
+    // The stern lengthens from the shoulders to the fins as the swimmer rolls flat.
+    float beat=uLapTiming[i].y;
+    float roll=sin(beat+q.y*5.);
+    vec2 r=vec2(q.x-.035*roll,q.y-clamp(q.y,-.07-.33*prone,.05+.46*prone));
+    float radius=.242+.028*roll-.078*prone*(1.-smoothstep(-.39,.19,q.y));
+    // Leave the stern open: water parts at the chest and slips along
+    // the flanks. Kicks, not a second bow wave, disturb the trailing leg.
+    float chest=mix(1.,smoothstep(-.44,.26,q.y),prone);
+    float lod=max(0.,log2(max(.001,px)*115.));
+    vec4 lace=textureLod(uFoamTex,p*.45+vec2(.025,.054)*tm,lod);
+    vec4 grain=textureLod(uFoamTex,mat2(.8,.6,-.6,.8)*p*1.38
+      +.26*lace.ba-vec2(.031,.058)*tm,lod+1.62);
+    float d=length(r)-radius+.14*(lace.b-.5)+.074*(grain.b-.5);
+    vec2 outDir=(side*r.x+f*r.y)/max(.035,length(r));
+    float dist=max(0.,d);
+    float arc=dot(outDir,f);
+    float shoulder=.66+.34*abs(dot(outDir,side));
+    float band=exp(-115.*d*d);
+    float wave=dist*21.-tm*6.9+.83*sin(7.*q.y+beat)+.61*lace.b;
+    float envelope=smoothstep(-.09,.045,d)*exp(-2.36*dist);
+    float ring=sin(wave)+.38*sin(1.63*wave+beat);
+    float swell=(.185+.13*power)*envelope*ring*shoulder;
+    float lip=(.47+.31*power)*band*(-d*13.+.23*ring);
+    // Shoulder waves peel sideways behind a moving body. No permanent
+    // painted line: wind breaks the crest into patches of entrained air.
+    float aft=.51-q.y;
+    float flank=abs(q.x)-(.239+aft*.34)+.18*(lace.b-.5)+.093*(grain.b-.5);
+    float tail=power*smoothstep(.0,.34,aft)*(1.-smoothstep(.48,2.54,aft));
+    float branch=tail*exp(-22.*flank*flank);
+    vec2 peel=side*sign(q.x)+.36*f;
+    slope+=weight*(chest*(lip+swell)*outDir+peel*branch*.29*sin(flank*23.+.58*ring));
+    float scum=chest*band*(.37+.28*power+.18*power*arc)+.36*branch;
+    float rim=chest*exp(-860.*d*d)*(.27+.11*power);
+    vec4 fine=textureLod(uFoamTex,p*2.91+grain.ba*.19-lace.ab*.15+tm*.08,lod+2.7);
+    float pockets=smoothstep(.27,.72,.36*lace.b+.44*grain.b+.2*fine.b);
+    float fleck=smoothstep(.27,.72,.45*fine.g+.24*fine.r+.31*grain.g);
+    float foam=rim*(.46+.81*pockets)+scum*(.06+.42*fleck+.98*pockets*fleck);
+    froth=max(froth,weight*foam);
+  }
+  return min(.94,froth);
 }
 // (the foam's pattern from a tiling texture, foamTexture(): three lookups — working its webs out per pixel cost the
 // phone a third of its frame rate, 2026-10-15)
@@ -273,6 +336,18 @@ class WaterMarks {
     if (this.live.length >= SPOTS) this.live.shift();
     this.live.push({ x, y, z, t: GU.uTime.value, life, r, amp, lam, foam, pfoam, pr, aer, plife, eddy });
     this.level = y;
+  }
+  // At most four close contacts. The remaining swimmers still shed
+  // ordinary marks. No additional textures, geometry or draw calls.
+  bathers(list) {
+    MARKS_U.uLapCount.value=list.length;
+    for(let i=0;i<list.length;i++){
+      const q=list[i];
+      const beat=Number.isFinite(q.phase)?q.phase*6.2831853:q.time*3.18+q.x*.13+q.z*.17;
+      MARKS_U.uLapTiming.value[i].set(q.size,beat);
+      MARKS_U.uLapBody.value[i].set(q.x,q.z,q.level,q.strength);
+      MARKS_U.uLapStroke.value[i].set(Math.sin(q.yaw),Math.cos(q.yaw),q.prone,q.stroke);
+    }
   }
   /** Where the map goes this frame: round where the view meets the water, as wide as it reaches from there. */
   place() {

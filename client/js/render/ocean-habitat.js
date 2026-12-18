@@ -1,16 +1,10 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
 // Metres in world space. The diver, camera, animals and renderer share this layout;
 // it must not depend on tile upload order, graphics quality, time or visibility.
-import { FAULT, faultAt } from '../../../shared/seafloor.js';
+import { FAULT, faultAt, cathedralAt, gallery, offshoot, passage, faultRelief } from '../../../shared/seafloor.js';
 
 export const CELL = 20;
-export function habitat(x,z,depth) {
-  if(depth>78 && Math.cos(z*.03+x*.031)>.06)return 'Caldera fields';
-  if(depth>=64)return 'Midnight rift';
-  if(depth>=39)return 'Prism gorge';
-  if(depth>=17)return Math.cos(x*.043+z*.022)>-.42?'Titan kelp':'Shadow banks';
-  return null;
-}
+export { habitat } from './sea-provinces.js';
 export const REGIONS = ['Sun gardens', 'Ribbon forest', 'Twilight gardens', 'Glass depths'];
 export const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
 
@@ -31,6 +25,10 @@ export function localPoint(s, x, z) {
   return { u:(x-s.x)*s.sin + (z-s.z)*s.cos, v:(x-s.x)*s.cos - (z-s.z)*s.sin };
 }
 export function vault(s, u) {
+  if(s.levels){
+    const {centre,width}=gallery(s,u), q=rockColumn(s,u,0);
+    return {site:s,u,centre,width,edge:width+8,height:q.ceiling,crown:q.top};
+  }
   if(s.buried){
     const f=clamp((u/s.length+1)*12,0,24), i=Math.min(23,Math.floor(f));
     const bed=s.spine[i]+(s.spine[i+1]-s.spine[i])*(f-i);
@@ -53,8 +51,8 @@ export function vault(s, u) {
     crown:s.base + 4.62 + 1.23*dome + .19*Math.sin(2*k)
   };
 }
-export const soffit = (rib, v) => rib.height - (rib.arch??1.16)*(v/rib.width)**2;
-export const roof = (rib, v) => rib.crown - (rib.drop??1.86)*(v/rib.edge)**2;
+export const soffit = (rib, v) => rib.site?rockColumn(rib.site,rib.u,v).ceiling:rib.height - (rib.arch??1.16)*(v/rib.width)**2;
+export const roof = (rib, v) => rib.site?rockColumn(rib.site,rib.u,v).top:rib.crown - (rib.drop??1.86)*(v/rib.edge)**2;
 
 // Rough limestone domes support the larger colonies. The same radial profile
 // is sampled by the shell builder, the swimmer and the animals.
@@ -126,10 +124,7 @@ function garden(g, i, j, seed, sea) {
   return s;
 }
 
-// A second scale, independent of the 20 m scatter cells. Align a cavern
-// roughly along the contours and leave a completely clear route at both ends.
-export const DISTRICT=120;
-function cathedral(g,i,j,seed,sea){
+function flatCathedral(g,i,j,seed,sea){
   const x=i*DISTRICT,z=j*DISTRICT,y=seaBed(g,x,z,sea,38);
   if(y==null)return null;
   const id=hash(i,j,seed^517),r=stream(id);
@@ -148,27 +143,125 @@ function cathedral(g,i,j,seed,sea){
   return Object.assign(s,{base:hi+1,toe:lo-2.7});
 }
 
-// Sample the actual post-carve ground at each mesh rib. Do not span
-// a shallow shelf, edited terrain, or a blind exit with a solid lid.
-function undercroft(g,i,j,sea){
-  if(g.island?.s==null)return null;
-  const s=faultAt(i,j,g.island.s);
+// One lattice per family, both carved with the exact terrain seed. Keep
+// synthetic flat seas (no Island) on the unexcavated fixture profile.
+export const DISTRICT=FAULT;
+const STEP=4,N=21;
+function survey(g,i,j,sea,buried) {
+  const seed=g.island.s;
+  const offset=buried ? .5 : 0;
+  const x=(i+offset)*DISTRICT,z=(j+offset)*DISTRICT;
+  // Preserve the original inclined bedding, not a horizontal lid spanning
+  // both sides of the hill. Height-only providers can sample uncut ground
+  // just outside the catchment. Never infer a trench from depth alone.
+  const natural=g.island.natural?((x,z)=>g.island.natural(x,z,true)):null;
+  const datum=natural?natural(x,z):
+    (g.height(x-43,z)+g.height(x+43,z)+g.height(x,z-43)+g.height(x,z+43))*.25;
+  const depth=sea-datum;
+  if(depth<54 || faultRelief(x,z,depth,seed)>-20)return null;
+  const s=buried?faultAt(i,j,seed,depth):cathedralAt(i,j,seed,depth);
   if(!s)return null;
-  const y=g.height(s.x,s.z);
-  if(sea-y<72 || g.water(s.x,s.z)?.kind!=='sea')return null;
-  const spine=[];
-  let low=y;
-  for(let k=-12;k<=12;k++){
-    const u=s.length*k/12, p=worldPoint(s,u,0), h=g.height(p.x,p.z);
-    if(sea-h<69 || k>-12 && Math.abs(h-spine.at(-1))>1.95)return null;
-    spine.push(h);low=Math.min(low,h);
-    for(const v of [-5,5]){
-      const w=worldPoint(s,u,v);
-      if(g.height(w.x,w.z)>h+4.7)return null;
-    }
+  const y=seaBed(g,s.x,s.z,sea,81);
+  if(y==null || datum-y<20)return null;
+  const levels=new Float32Array(N*N);
+  for(let k=0;k<N;k++)for(let l=0;l<N;l++){
+    const u=k*STEP-40,v=l*STEP-40;
+    const p=worldPoint(s,u,v);
+    levels[k*N+l]=natural?natural(p.x,p.z):datum;
   }
-  return {...s,y,sea,spine,depth:sea-y,base:y,toe:low-5,angle:Math.atan2(s.sin,s.cos),
-    cave:true,mega:true,buried:true};
+  Object.assign(s,{levels,y,sea,seed,depth:sea-y,rimDepth:depth,base:y,angle:Math.atan2(s.sin,s.cos),
+    cave:true,mega:true,incised:!buried,buried});
+  // A roof fall in a broad side chamber can leave an additional
+  // opening between the junction and the side mouth.
+  const arm=s.variant?s.branches[s.id%s.branches.length]:s.branches[1];
+  if(arm && arm.width>4.15 && arm.length>25 && (!s.variant || s.phase<.53)){
+    s.well=branchPoint(arm,16+3*arm.phase);
+  }
+  // Check the actual edited, gridded floor, including the approaches. No
+  // false roofs on narrow shelves or where a branch would end in a cliff.
+  for(let u=-33;u<=33;u+=3)for(let v=-33;v<=33;v+=3){
+    const {bank,end}=passage(s,u,v);
+    if(bank<-.85 || end<-3)continue;
+    const p=worldPoint(s,u,v), bed=g.height(p.x,p.z), h=bedding(s,u,v);
+    if(h-bed<17 || sea-h<48 || Math.abs(h-bedding(s,u+2,v))>2.48 ||
+      Math.abs(h-bedding(s,u,v+2))>2.48)return null;
+  }
+  // The sounder should take a diver to open water, not the direction
+  // of an old straight tunnel. Record the mouths in world coordinates
+  // once here, including the smaller lateral channels and any roof fall.
+  s.entries=[];
+  const entrance=({u,v},shaft=false)=>{
+    const q=worldPoint(s,u,v);
+    if(rockColumn(s,u,v).cover<-.65)
+      s.entries.push({...q,shaft,depth:sea-g.height(q.x,q.z)-4});
+  };
+  for(const u of [-s.length-3,s.length+3])entrance({u,v:gallery(s,u).centre});
+  for(const b of s.branches)entrance(branchPoint(b,b.length+3));
+  if(s.well)entrance(s.well,true);
+  if(!buried){
+    // Give the den routine a sill reference over its central patrol.
+    // The moving animal still follows the local floor on steeper runs.
+    let high=y,low=Infinity;
+    for(let u=-.56*s.length;u<=.56*s.length;u+=1.5)for(const v of [-1,1]){
+      const p=worldPoint(s,u,v);
+      high=Math.max(high,g.height(p.x,p.z));
+      low=Math.min(low,rockColumn(s,u,v).ceiling);
+    }
+    s.base=Math.max(y,Math.min(high,low-8.5));
+  }
+  return s;
+}
+
+function bedding(s,u,v){
+  const x=clamp((u+40)/STEP,0,N-1),z=clamp((v+40)/STEP,0,N-1);
+  const i=Math.min(N-2,Math.floor(x)),j=Math.min(N-2,Math.floor(z));
+  const f=x-i,g=z-j,h=s.levels,k=i*N+j;
+  const a=h[k]+(h[k+1]-h[k])*g,b=h[k+N]+(h[k+N+1]-h[k+N])*g;
+  return a+(b-a)*f;
+}
+
+// Coordinates are local to the parent site. Use the full cross section at
+// this u for pendants and colonies: it includes junctions, not a second lid.
+export function branchPoint(b,d,offset=0){
+  const {centre,width}=offshoot(b,d);
+  return {u:centre+offset,v:d*b.side,width};
+}
+
+// Two signed distances define every surface: cover bounds the lid, bank
+// bounds the navigable void. Positive bank at zero cover is a skylight lip.
+// Roll the roof down into the cut at the outer edge, not up into a dome.
+export function rockColumn(s,u,v){
+  const {bank,end}=passage(s,u,v);
+  let cover=Math.min(bank+8,end,37-Math.sqrt(u*u+v*v));
+  if(s.well){
+    const z=v-s.well.v,x=u-s.well.u+z*(s.phase-.5)+.046*z*z;
+    cover=Math.min(cover,Math.sqrt(1.37*x*x+.72*z*z)-2.86);
+  }
+  const stone=bedding(s,u,v), phase=s.phase*6.28;
+  const scallop=.49*Math.sin(.68*u+.34*v+phase)+.33*Math.cos(.51*v-.27*u);
+  const ripple=.27*Math.sin(.32*u+phase-.15*v)+.13*Math.cos(.82*v+.57*u);
+  const bevel=clamp(1-cover/2.85,0,1)**2;
+  const top=stone+ripple-1.56*bevel-1.7*clamp(-bank/8,0,1)**3;
+  const arch=clamp(1-bank/8,0,1);
+  // Carve up into the overburden, never build up a hill above it. Fluted
+  // fissures, rounded tubes and low-bedded galleries read differently
+  // from the open water as well as under the diver's light.
+  let ceiling=stone-(s.buried?9.1:8.5)-3.68*arch*arch+scallop+
+    .89*Math.cos(.23*u-.28*v+phase)+.92*bevel;
+  if(s.variant){
+    const crown=1-arch;
+    const ribs=Math.cos(.72*u+.16*v+phase);
+    switch(s.variant){
+      case 'Rift': ceiling+=2.72*crown*crown+.58*ribs; break;
+      case 'Lava tube': ceiling+=2.02*crown-.83*arch+.48*Math.sin(.8*u-.22*v); break;
+      case 'Scallop hall': ceiling+=.95*arch+1.24*scallop; break;
+      case 'Arcade': ceiling+=1.86*crown+.55*ribs; break;
+      case 'Pillar hall': ceiling+=1.37*Math.sin(.25*v+phase)*crown; break;
+      case 'Crosscut': ceiling+=1.7*Math.abs(ribs)-.84; break;
+    }
+    ceiling=Math.min(ceiling,top-3);
+  }
+  return {bank,cover,top,ceiling};
 }
 
 export class OceanAtlas {
@@ -193,7 +286,9 @@ export class OceanAtlas {
     const key=i+','+j;
     if(!this.districts.has(key)){
       if(this.districts.size>=48)this.districts.delete(this.districts.keys().next().value);
-      this.districts.set(key,cathedral(this.ground,i,j,this.seed,this.terrain.params.seaLevel));
+      const sea=this.terrain.params.seaLevel;
+      this.districts.set(key,this.ground.island?.s==null?flatCathedral(this.ground,i,j,this.seed,sea):
+        survey(this.ground,i,j,sea,false));
     }
     return this.districts.get(key);
   }
@@ -202,7 +297,8 @@ export class OceanAtlas {
     const key='fault:'+i+','+j;
     if(!this.districts.has(key)){
       if(this.districts.size>=48)this.districts.delete(this.districts.keys().next().value);
-      this.districts.set(key,undercroft(this.ground,i,j,this.terrain.params.seaLevel));
+      this.districts.set(key,this.ground.island?.s==null?null:
+        survey(this.ground,i,j,this.terrain.params.seaLevel,true));
     }
     return this.districts.get(key);
   }
@@ -217,7 +313,7 @@ export class OceanAtlas {
         const s=this.deep(Math.round(patch.x/DISTRICT),Math.round(patch.z/DISTRICT));
         if(s){
           const {u,v}=localPoint(s,patch.x,patch.z);
-          if(Math.abs(u)<s.length+15 && Math.abs(v)<37){
+          if(s.levels?u*u+v*v<45*45:Math.abs(u)<s.length+15 && Math.abs(v)<37){
             patch.cave=false; patch.ledge=null; patch.vent=null; patch.chamber=s;
           }
         }
@@ -234,10 +330,25 @@ export class OceanAtlas {
   }
   at(x,z) { return this.site(Math.floor(x/CELL),Math.floor(z/CELL)); }
   section(x,z,margin=.42) {
-    // Query the fault in world coordinates, not by the nearest scatter
-    // cell: the two mouths and their walls straddle multiple patches.
-    const site=this.at(x,z), f=this.fault(Math.floor(x/FAULT),Math.floor(z/FAULT));
-    const s=f && Math.hypot(f.x-x,f.z-z)<34 ? f : site?.chamber||site;
+    // Both lattices can cross scatter tiles. Near a junction the closest
+    // tile centre may be in open water, so never derive a lid from it.
+    if(this.sync()?.island?.s!=null){
+      const i=Math.round(x/DISTRICT),j=Math.round(z/DISTRICT);
+      const dx=x-i*DISTRICT,dz=z-j*DISTRICT;
+      const s=dx*dx+dz*dz<40*40?this.deep(i,j):
+        (FAULT/2-Math.abs(dx))**2+(FAULT/2-Math.abs(dz))**2<40*40?
+          this.fault(Math.floor(x/FAULT),Math.floor(z/FAULT)):null;
+      if(s){
+        const {u,v}=localPoint(s,x,z);
+        const {bank,cover,top,ceiling}=rockColumn(s,u,v);
+        if(cover < -margin)return null;
+        // Pad for the rock displacement and interpolation across curved ribs.
+        return {site:s,u,v,bank,top:top+.12+.2*margin,
+          ceiling:bank>margin?ceiling-.12-.6*margin:-Infinity};
+      }
+    }
+    const site=this.at(x,z),s=site?.chamber||site;
+    if(s?.levels)return null;
     if (s?.ledge) {
       const top = ledgeAt(s.ledge,x,z,margin);
       return top===-Infinity ? null : {site:s,top:top+.06,ceiling:-Infinity};
@@ -274,6 +385,34 @@ export function clearSight(atlas, from, to) {
 export function escapeCourse(section, feet) {
   if (!section?.site.cave || feet >= section.top-.14) return null;
   const {site:s,u,v} = section;
+  if(s.levels){
+    // Follow the tangent ahead as well as recentering. A swimmer in the
+    // side run heads directly for its own shaft, not through a pillar.
+    const {centre,width}=gallery(s,u), d=Math.abs(v);
+    let along,across,b,best=width-Math.abs(v-centre);
+    // At a bifurcation choose the lane on this side of the pier. The
+    // first branch in the list can be on the other side of solid rock.
+    if(d>5)for(const arm of s.branches){
+      if(v*arm.side<=0)continue;
+      const cross=offshoot(arm,d),gap=cross.width-Math.abs(u-cross.centre);
+      if(gap>best){best=gap;b=arm;}
+    }
+    if(b){
+      across=b.side*2.5;
+      along=clamp((offshoot(b,d+.85).centre-u)*2.8,-3.4,3.4);
+    }else{
+      const sign=u<0?-1:1;
+      along=sign*2.5;
+      across=clamp((gallery(s,u+.85*sign).centre-v)*2.8,-3.4,3.4);
+    }
+    // Near a concave spur the nearer axis can change in one step. Take
+    // a short inward stroke before resuming the tangent around the bend.
+    if(section.bank<1 && passage(s,u+.1*along,v+.1*across).bank<section.bank){
+      if(passage(s,u+.1*along,v).bank>passage(s,u,v+.1*across).bank)across=0;
+      else along=0;
+    }
+    return {x:along*s.sin+across*s.cos,z:along*s.cos-across*s.sin};
+  }
   const along = (u < 0 ? -1 : 1)*2.35, across = clamp(-v*2,-1.8,1.8);
   return {x:along*s.sin + across*s.cos,z:along*s.cos - across*s.sin};
 }

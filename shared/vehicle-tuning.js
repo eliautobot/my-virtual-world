@@ -57,6 +57,9 @@ const transition = Object.freeze({
   apex: Object.freeze({ ...setup.apex, maxSpeed: 42 }),
   veloce: Object.freeze({ ...setup.veloce, maxSpeed: 44 }),
 });
+// Responsive, large, quick-spool and endurance units. Belt drive and
+// electrically assisted twins make immediate boost.
+const turbos = { 1: [3.8, 0.092], 2: [1.86, 0.155], 4: [5.3, 0.067], 5: [2.68, 0.133] };
 export function addRoadVehicle(dynamics, id, rig, position, rotationY, velocity, legacyHost = false, build) {
   const handling = roadHandling(rig, id, build);
   const v = dynamics.add(String(id), {
@@ -72,9 +75,10 @@ export function addRoadVehicle(dynamics, id, rig, position, rotationY, velocity,
     hullVertices: new Float32Array(rig.hull),
   });
   v.handling = legacyHost && rig.type === 'sedan' ? transition[sedanModel(id)] || handling : handling;
-  if (handling.induction===1||handling.induction===2) {
-    const big=handling.induction===2;
-    v.boost={peak:handling.acceleration,load:0,rate:big?1.86:3.8,lag:big ? .155 : .092};
+  const spoolCurve = turbos[handling.induction];
+  if (spoolCurve) {
+    const [rate, lag] = spoolCurve;
+    v.boost = { peak: handling.acceleration, load: 0, rate, lag };
   }
   if (velocity) v.speed = velocity.x * Math.cos(rotationY) - velocity.z * Math.sin(rotationY);
   const c = v.controller,

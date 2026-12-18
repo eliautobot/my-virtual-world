@@ -31,7 +31,7 @@ export class LotRights {
     if (o.op === 'person.set' && !actor.admin && Object.keys(o).every(k => k === 'op' || k === 'i' || k === 'app')) return actor.agentBody?.(o.i | 0) ? null : 'Only administrators manage residents';
     if (!this.active) return actor.admin ? null : 'Only administrators can edit this world';
     if (o.op === 'person.set' || o.op === 'person.add' || o.op === 'person.del') return actor.admin ? null : 'Only administrators manage residents';
-    if (o.op === 'road.set' || o.op === 'road.del') return actor.admin ? null : 'Only administrators change roads';
+    if (o.op === 'road.set' || o.op === 'road.del' || o.op === 'road.control') return actor.admin ? null : 'Only administrators change roads';
     if (o.op === 'terrain.add' || o.op === 'terrain.del') return actor.admin ? null : 'Only administrators change the land';
     if (o.op === 'deco.add' || o.op === 'deco.move' || o.op === 'deco.del') return null;   // checked where it stands (decorWhy)
     if (o.op === 'sign.hide') return actor.admin ? null : 'Only administrators hide signs';   // moderation, on any lot

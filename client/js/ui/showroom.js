@@ -83,16 +83,23 @@ export function initSalon(app) {
     app.taxi?.dismiss();
     let data;
     loading = true;
+    // A walk-up exhibit goes straight into the seat. Start its detail while
+    // the account request is in flight, without waiting for the next frame.
+    if (exhibit) lot.inspect(exhibit);
     try {
       const res = await fetch('/api/garage', { cache: 'no-store' });
       if (!res.ok) throw Error();
       data = await res.json();
     } catch {
+      if (exhibit) lot.inspect(null);
       return app.toast('Unable to load your garage. Reconnect and try again.', 'warn');
     } finally {
       loading = false;
     }
-    if (lot !== here() || S.hold || session) return;
+    if (lot !== here() || S.hold || session) {
+      if (exhibit) lot.inspect(null);
+      return;
+    }
     let row = exhibit || lot.choose(select || lot.centre.model),
       spec = carSpec(row.model),
       seat = -1,
@@ -107,6 +114,7 @@ export function initSalon(app) {
       stopSound,
       activePointer = null,
       receipt = '';
+    if (!exhibit) lot.inspect(row);
     const title = () => data.cars.find((t) => t.model === spec.model);
     const dialog = document.createElement('dialog');
     dialog.id = 'aurum';
@@ -129,6 +137,7 @@ export function initSalon(app) {
       resetDoors();
       stopSound?.();
       session = null;
+      lot.inspect(null);
       spin = false;
       a.fov = orig;
       a.updateProjectionMatrix();
@@ -159,16 +168,27 @@ export function initSalon(app) {
       resetDoors();
       stopSound?.();
       row = lot.choose(s.model);
+      lot.inspect(row);
       spec = s;
       row.yaw = -0.94;
       receipt = '';
       outside();
+    }
+    let cabinLabel;
+    function updateCabinLabel() {
+      if (!cabinLabel) return;
+      const status = seat >= 0 && lot.interiorStatus;
+      const text = status === 'loading' ? 'Loading detailed interior…'
+        : status === 'retry' ? 'Basic interior · Retrying shortly' : 'Sit inside · Display only';
+      if (cabinLabel.textContent !== text) cabinLabel.textContent = text;
+      if (!status) cabinLabel = null;
     }
     // Use the actual floor, car, door channels and seat transforms. This
     // camera never sets vehicleId or sends steering, entry or throttle.
     function frame(dt) {
       if (here() !== lot || !row.car || app.driving.id) return close();
       const car = row.car;
+      updateCabinLabel();
       if (spin) {
         if (row === lot.centre) row.yaw += Math.min(dt, 0.08) * 0.55;
         else pan += Math.min(dt, 0.08) * 0.55;
@@ -301,7 +321,7 @@ export function initSalon(app) {
       } else {
         if (tab === 'cabin') {
           html +=
-            '<div class="s-tag">Sit inside · Display only</div><div class="s-grid">' +
+            '<div class="s-tag" role="status"></div><div class="s-grid">' +
             row.car.asset.seats.map((s, i) => btn('seat:' + i, seatLabel(s, i), i === seat)).join('') +
             '</div>';
           html +=
@@ -359,6 +379,8 @@ export function initSalon(app) {
         btn('sound', spec.ev ? 'Motor' : 'Rev test') +
         '</div>';
       dialog.dataset.inside = String(inside);
+      cabinLabel = q('.s-tag[role=status]');
+      updateCabinLabel();
     }
     async function collect(paid) {
       let result;

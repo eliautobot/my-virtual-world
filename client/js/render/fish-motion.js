@@ -23,6 +23,7 @@
 // The bending is done in the vertex shader on the model's own mesh (one fish, so a plain mesh with uniforms), the swim's
 // state on the CPU (FishMotion). Finds (a boot, a tyre…) are drawn rigid.
 import * as THREE from 'three';
+import { fitSwimmer } from './pelagic-strokes.js';
 import { speciesOf } from '/shared/fish-species.js';
 
 // swimming styles: e (sideways reach of the wave at u, 0 the nose … 1 the tail tip, as a fraction of the length, at
@@ -60,6 +61,9 @@ void fishBend(vec3 p, vec3 n) {
   float kind = uFishStyle2.x, L = uFishStyle2.z;
   if (kind > 2.5) return;
   float u = clamp((uFishStyle2.y - p.x) / L, 0.0, 1.0), lam = uFishStyle.w;
+  // Evaluate the wave at the hinge as well as rotating about it.
+  // Otherwise different parts of the wide hammer get different slopes.
+  if (uFishHead > 0.29 && kind < 0.5) u = max(u, uFishHead);
   float w = 6.28318 * (uFishWave.x - u / lam), amp = uFishWave.y;
   if (kind > 0.5 && kind < 1.5) {
     // the ray: a wave back along the wings' edges, up and down (more at the tips), the tail trailing
@@ -124,7 +128,7 @@ function material(A, coat) {
         diffuseColor.rgb = min(c, vec3(1.0));
       }`);
   };
-  m.customProgramCacheKey = () => 'fish-motion-1';
+  m.customProgramCacheKey = () => 'fish-motion-2';
   return m;
 }
 
@@ -140,7 +144,8 @@ export class FishMotion {
   /** A: the loaded model (render/fauna-skinned.js loadSkinned), what: { species } or { find }, coat: { body, hair, legs } */
   constructor(A, what, coat, scene, uw = null) {
     this.A = A; this.what = what; this.style = styleOf(what);
-    const g = A.lods[0], L0 = A.man.lods[0];
+    this.fitted = what.species === 'hammerhead' ? fitSwimmer(A.lods[0].clone(),what.species) : null;
+    const g = this.fitted || A.lods[0], L0 = A.man.lods[0];
     this.mat = material(A, coat); if (uw) uw(this.mat);
     const st = this.style, u = this.mat.userData.u;
     u.uFishStyle.value.set(st.e[0], st.e[1], st.e[2], st.lam);
@@ -151,7 +156,7 @@ export class FishMotion {
     scene.add(this.mesh); this.scene = scene;
     this.s = null;   // the swim state, from its first frame
   }
-  dispose() { this.scene.remove(this.mesh); this.mat.dispose(); }
+  dispose() { this.scene.remove(this.mesh); this.fitted?.dispose(); this.mat.dispose(); }
   /** Hide it (the state is forgotten: shown again, it starts afresh where it is put). */
   hide() { this.mesh.visible = false; this.s = null; }
   /** The nose's point now (where the line goes in), or null. */

@@ -96,7 +96,15 @@ export const SKILL_MAX = 5;
 export const RESPEC_PRICE = 250;
 
 export const TIDEGLASS = Object.freeze({ id:'tideglass', name:'Tideglass fishing spear', level:1, tier:2, price:50, blurb:'Underwater line fishing · Permanent dive gear. Small catches go in your dive log. Giants can tow you.' });
-export const GEAR = Object.freeze(Object.fromEntries([...RODS, ...REELS, ...LINES, ...HOOKS, LEADER, TIDEGLASS].map(g => [g.id, g])));
+// Each is separate, permanent tackle, not a rod slot or a suit loan.
+export const KNIVES = Object.freeze([
+  { id: 'reefknife', name: 'Reef dive knife', icon: '🔪', level: 1, tier: 2, price: 20,
+    blurb: 'Silver drop point · A curved satin edge, aqua grip and polished guard for close strikes.' },
+  { id: 'tideknife', name: 'Trench dive knife', icon: '🔪', level: 1, tier: 3, price: 30,
+    blurb: 'Black tanto · An angular tip, amber inlay and ribbed graphite grip for close strikes.' },
+].map(Object.freeze));
+export const DIVE_GEAR = Object.freeze([TIDEGLASS, ...KNIVES]);
+export const GEAR = Object.freeze(Object.fromEntries([...RODS, ...REELS, ...LINES, ...HOOKS, LEADER, ...DIVE_GEAR].map(g => [g.id, g])));
 /** What every angler starts with. */
 export const STARTER = Object.freeze({ rod: 'rod_starter', reel: 'reel_spincast', line: 'line_mono8', hook: 'hook_j', leader: false, lures: { worm: 10, shrimp: 10, spinner: 1, soft: 4 }, boat: {}, skills: {} });
 

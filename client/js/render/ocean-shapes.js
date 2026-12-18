@@ -2,7 +2,10 @@
 // Original benthic and pelagic meshes. One indexed geometry per species, including
 // markings, filaments and eyes. shape.x is the joint weight, shape.y the living light.
 import * as THREE from 'three';
-import { stream, vault, roof, soffit, ledgeY } from './ocean-habitat.js';
+import { twilightGarden } from './twilight-garden.js';
+import { ventColonies, pillowBasalt } from './vent-colonies.js';
+import { gardenCorals } from './reef-models.js';
+import { stream, vault, roof, soffit, ledgeY, rockColumn } from './ocean-habitat.js';
 
 const TAU = Math.PI*2, {sin,cos} = Math;
 const color = new THREE.Color();
@@ -50,180 +53,292 @@ class Skin {
   }
 }
 
-function stone() {
-  const m = new Skin(), r = stream(781);
+// Interrupted bedding planes follow the dive surface. The outer skirt is
+// buried in the sand; inset seams stop short of the colony attachment sites.
+export function ledge(lite,near=false) {
+  const m=new Skin(), r=stream(41), n=near?144:lite?30:48;
+  const profile={y:0,height:1};
+  const crown=m.vertex(0,1,0,0x807950);
   let last;
-  for (const [y,d,c] of [[-.56,.64,0x203444],[-.19,1,0x324953],[.16,.94,0x476064],[.33,.63,0x5a7770],[.41,0,0x628477]]) {
+  const rings=[.14,.28,.42,.55,.64,.68,.71,.735,.76,.8,.83,.855,.88,.9,.93,.96,1,1.04,1.09];
+  // Preserve the original notches. Intermediate rings lift the visible
+  // face of the ledge instead of increasing the hidden skirt resolution.
+  const radii=[];
+  for(const [i,end] of rings.entries()){
+    const start=rings[i-1]??0;
+    if(near && end<=1){
+      const count=Math.ceil((end-start)*(end>.7?92:38));
+      for(let k=1;k<count;k++)radii.push(start+(end-start)*k/count);
+    }
+    radii.push(end);
+  }
+  for(const radius of radii) {
     const row=[];
-    for (let j=0;j<10;j++) {
-      const a=j*TAU/10, w=d*(.85+r()*.28);
-      row.push(m.vertex(cos(a)*w,y+d*r()*.14,sin(a)*w*.86,c,0,0,.52+r()*.66));
-    }
-    if (last) m.join(last,row);
-    last=row;
-  }
-  return m.mesh();
-}
-
-function antlers(fire) {
-  const m=new Skin(), r=stream(fire?312:257);
-  const stem=fire?0xb12948:0x51279f, mid=fire?0xff6238:0xbf59ff, tip=fire?0xffdd83:0xffabf3;
-  function branch(x,y,z,a,h,tier) {
-    const d=(.3+r()*.68)*h, dx=d*cos(a), dz=d*sin(a), w=h*.17;
-    const b=[x+dx,y+h,z+dz];
-    m.pipe([[x,y-.04,z,w,stem,.07*y],[x+dx*.8,y+.44*h,z+dz*.8,w*.84,mid,.08*y,.04],
-      [...b,w*.49,mid,.13*y,.11],[b[0],b[1]+w,b[2],w*.34,tip,.2*y,.48],
-      [b[0],b[1]+w*1.36,b[2],0,tip,.2*y,.6]],5);
-    if (tier) for (let i=0;i<3;i++) branch(x+dx*.78,y+h*(.45+i*.17),z+dz*.78,a+i*2.1+.5,h*(.57+r()*.18),tier-1);
-  }
-  for (let i=0;i<5;i++) branch(0,0,0,i*1.26,.36+r()*.43,i<2?2:1);
-  return m.mesh();
-}
-
-// Scalloped, fluted cups with a luminous growing lip; the large gold ones release air.
-function cups(type) {
-  const m=new Skin(), r=stream(178+type);
-  const [foot,body,rim] = [[0x06444b,0x10bfaa,0xbaffa0],[0x952c43,0xf87a23,0xfff193],
-    [0x251563,0x5750ed,0x65faff]][type];
-  for (let i=0;i<6;i++) {
-    const x=i?.38*cos(i*1.26):0,z=i?.38*sin(i*1.26):0,h=i?.42+.55*r():1.16,w=.1+.12*r();
-    let last;
-    for (const [t,d,c,l] of [[-.16,.45,foot,0],[.42,.96,body,.03],[.81,.78,body,.1],[.98,1.17,rim,.58],
-      [1,.88,rim,.76],[.84,.63,foot,.03],[.57,0,0x061023,0]]) {
-      const row=[];
-      for (let j=0;j<9;j++) {
-        const a=j*TAU/9;
-        row.push(m.vertex(x*(1+t*.32)+d*w*cos(a),h*t+.032*sin(3*a+i),z*(1+t*.32)+d*w*sin(a),c,t*.18,l));
-      }
-      if (last) m.join(last,row);
-      last=row;
-    }
-  }
-  return m.mesh();
-}
-
-function whorl() {
-  const m=new Skin();
-  for (let i=0;i<5;i++) {
-    const w=.88-i*.115, h=.13+i*.145;
-    let last;
-    for (const [d,y,c,l] of [[0,-.09,0x4f2442,0],[.83,.02,0xc64461,.02],[1,.09,0xffad7d,.31],
-      [.94,.12,0xffcc71,.28],[.7,.07,0xf8733d,.05],[0,.02,0xd3424d,0]]) {
-      const row=[];
-      for (let j=0;j<22;j++) {
-        const a=j*TAU/22,k=w*d*(1+.12*cos(5*a+i)+.07*sin(a*3+i));
-        row.push(m.vertex(.13*sin(i*4)+k*cos(a),h+y+k*(.1*sin(a*4)+.13*sin(a+i)),.17*cos(i)+k*sin(a),c,k*.14,l));
-      }
-      if(last)m.join(last,row);
-      last=row;
-    }
-  }
-  return m.mesh();
-}
-
-function fronds(long) {
-  const m=new Skin(), r=stream(132);
-  for (let i=0;i<(long?4:14);i++) {
-    const a=i*2.4,h=.46+r()*.57,dx=cos(a)*.33,dz=sin(a)*.33, twist=r()*5;
-    let last;
-    for (let j=0;j<=(long?15:5);j++) {
-      const t=j/(long?15:5), y=t*h, k=long?.11+.28*sin(t*6+twist)+.43*t:t*t;
-      const x=dx*k, z=dz*k, w=(long?.029:.057)*(.13+sin(Math.PI*t)**.54);
-      const b=a+t*twist, c=t<.18?0x09544b:t<.55?0x1b8756:t<.86?0x78ad42:0xbcca5a;
-      const row=[-1,0,1].map(q=>m.vertex(x+cos(b)*w*q,y+Math.abs(q)*.014*sin(j*2),z+sin(b)*w*q+(q?0:.011),c,y*y*(long?1:.34),t**5*.15,q?1:.55));
-      if (last) m.join(last,row,false);
-      if (long && j>1 && j<15) {
-        const s=j%2?1:-1, u=cos(b)*s,v=sin(b)*s, length=.11+.13*r();
-        let leaf;
-        for (let l=0;l<=5;l++) {
-          const f=l/5,q=.032*sin(Math.PI*f),curl=.025*sin(f*5);
-          const row=[-1,1].map(edge=>m.vertex(x+u*f*length+v*(curl+q*edge),y+.103*f+.016*sin(f*4)+q*edge*.28,
-            z+v*f*length-u*(curl+q*edge),c,y*y+.24*f,.034,.88+edge*.14));
-          if(leaf)m.join(leaf,row,false);
-          leaf=row;
-        }
-      }
-      last=row;
-    }
-  }
-  return m.mesh();
-}
-
-function crown() {
-  const m=new Skin(), r=stream(978);
-  m.bulb(0,.11,0,.52,.26,.52,0x503a98);
-  for (let j=0;j<27;j++) {
-    const a=2.4*j,k=.15+.22*r(),h=.38+r()*.34, x=k*cos(a),z=k*sin(a);
-    m.pipe([[x,.11,z,.07,0x353790],[x*1.42,h*.7,z*1.42,.039,0x418cce,.5,.14],
-      [x*1.68,h,z*1.68,.06,0x50efed,1,.8],[x*1.68,h+.07,z*1.68,0,0xd1fff3,1,1.55]],5);
-  }
-  return m.mesh();
-}
-
-// Broad broken shelves fade into a skirt beneath the sand.
-function ledge() {
-  const m=new Skin(), r=stream(41);
-  let last;
-  for(const radius of [0,.24,.42,.56,.71,.75,.85,.88,.96,1,1.06,1.09]) {
-    const row=[];
-    for (let j=0;j<24;j++){
-      const a=j*TAU/24,rad=radius*(1+.033*sin(a*5)+.019*cos(a*9));
-      const surface=ledgeY({y:0,height:1},radius);
-      const y=surface+radius*(.069*r()+.03*sin(4*a))-(radius>1?(radius-1)*23:0);
-      const c=radius===.75||radius===.88?0x234452:y>.7?0x547e62:y>.4?0x44606b:0x4c6472;
-      row.push(m.vertex(rad*cos(a),y,rad*sin(a),c,0,0,.65+r()*.53));
+    const surface=ledgeY(profile,radius);
+    const upper=Math.exp(-Math.pow((radius-.735)/.031,2));
+    const lower=Math.exp(-Math.pow((radius-.88)/.027,2));
+    for (let j=0;j<n;j++){
+      const a=j*TAU/n, cut=sin(a*5)+.62*cos(a*9+.79*radius)+.35*sin(a*13);
+      const bed=sin(3*a+1.8*radius)+.47*cos(7*a-radius);
+      const notch=upper*(.65+.32*cos(3*a))+lower*(.67+.31*sin(5*a));
+      const rad=radius*(1+.022*cut)-.048*notch;
+      const y=surface+radius*(.029*bed+.027*cut+.012*sin(8*a+19*radius))-(radius>1?(radius-1)*23:0);
+      const c=notch>.48?0x484139:y>.76?0x999253:y>.4?0x998870:0x69665a;
+      row.push(m.vertex(rad*cos(a),y,rad*sin(a),c,0,0,.84+.085*cut+.079*bed-.4*notch));
     }
     if(last)m.join(last,row);
+    else for(let j=0;j<row.length;j++)m.f.push(crown,row[(j+1)%row.length],row[j]);
     last=row;
   }
-  return m.mesh();
-}
-
-function meadow(){
-  const m=new Skin(),r=stream(497);
-  for(let i=0;i<112;i++){
-    const a=i*2.4,d=Math.sqrt(r()),x=d*cos(a),z=d*sin(a),h=.16+.31*r();
-    const w=.014+.024*r(), u=w*cos(i),v=w*sin(i);
-    const foot=0x095747,tip=i%4?0x60a957:0xb0d55c;
-    const start=[m.vertex(x-u,-.17,z-v,foot),m.vertex(x+u,-.17,z+v,foot)];
-    const mid=[m.vertex(x-u+.047,h*.47,z-v,foot,.32),m.vertex(x+u+.047,h*.47,z+v,tip,.32)];
-    const end=m.vertex(x+.19,h,z+.084*cos(i),tip,1);
-    m.join(start,mid,false);m.f.push(mid[0],mid[1],end);
+  // Low bosses grow into the slope with a broad root and a rolled outer edge.
+  for(let i=0;i<16;i++){
+    const a=i*2.4, radius=.57+.34*r(), w=.08+.095*r(), rise=.074+.083*r();
+    const x=radius*cos(a), z=radius*sin(a), y=ledgeY(profile,radius);
+    let lower;
+    for(const [h,d,c] of [[-.42,.8,0x343734],[-.12,1,0x726556],[.01,.94,0x887860],
+      [.63*rise,.76,0xa39377],[.91*rise,.41,0xa89779]]) {
+      if(lite && d===.94)continue;
+      const ring=[], sides=lite?7:12;
+      for(let j=0;j<sides;j++) {
+        const p=j*TAU/sides, swell=sin(3*p+a)+.59*cos(5*p-a);
+        const k=w*d*(1+.106*swell), X=x+k*cos(p), Z=z+k*sin(p);
+        const slope=ledgeY(profile,Math.hypot(X,Z))-y;
+        ring.push(m.vertex(X,y+h+.58*slope+.021*d*swell,Z,c,0,0,.75+.11*swell+.18*h));
+      }
+      if(lower)m.join(ring,lower);
+      lower=ring;
+    }
+    const cap=m.vertex(x,y+rise,z,0xa89779);
+    for(let j=0;j<lower.length;j++)m.f.push(cap,lower[(j+1)%lower.length],lower[j]);
   }
   return m.mesh();
 }
 
-// Fold the strata back along the inside of the tunnel. At either mouth the two
-// surfaces meet in a weathered, bevelled lip, not a flat cut end.
+// Eelgrass: successive leaves emerge from a common sheath. The three
+// cuts use the same seed per shoot and the same flexible centreline.
+// Never bake a prevailing lean into a randomly rotated patch.
+export function meadow(lite=false,close=false){
+  const m=new Skin(),r=stream(497),ribbon=[];
+  const sections=close?11:lite?4:7, rails=close?[-1,0,1]:[-1,1];
+  const shoots=40, tone=new THREE.Color();
+  const foot=new THREE.Color(0x06493e),green=new THREE.Color(0x22884f);
+  const tips=[0x80bb62,0x9abe57,0x6db879,0xc2ad4f].map(c=>new THREE.Color(c));
+  for(let i=0;i<shoots;i++){
+    const a=i*2.39996+.58*r(), radius=Math.sqrt((i+r())/shoots)*.94;
+    const x=radius*cos(a),z=radius*sin(a),axis=TAU*r();
+    const stem=.31+.27*r(),leaves=i%2?3:4;
+    for(let k=0;k<leaves;k++){
+      const age=k/(leaves-1),theta=axis+2.54*k+.37*r();
+      const dx=cos(theta),dz=sin(theta),seed=r();
+      const h=stem*(.92+.19*r()-.35*age), width=.013+.013*r()+.004*age;
+      const twist=2.06*(r()-.5),shade=.69+.36*r();
+      const tip=tips[age>.65 && seed<.49?3:i%3];
+      let prev;
+      for(let j=-1;j<=sections;j++){
+        const t=Math.max(0,j/sections),end=j===sections;
+        const flex=h*t**1.68,roll=theta+1.57+twist*t+.17*sin(seed*6+4*t);
+        const spread=.027+(.052+.149*age)*h*t**1.38;
+        const sideRoll=.033*h*t*sin(5*t+theta);
+        const cx=x+dx*spread-dz*sideRoll,cz=z+dz*spread+dx*sideRoll;
+        const y=j<0?-.19:h*(t-(.04+.091*age)*t**4);
+        const half=width*(.48+.62*sin(Math.PI*t)**.64)*(1-.53*t*t);
+        tone.copy(foot).lerp(green,Math.min(1,t*2.1))
+          .lerp(tip,THREE.MathUtils.smoothstep(t,.24+.38*seed,1));
+        const row=[];
+        for(const side of end?[0]:rails){
+          const ridge=half*(.23-.42*side*side),b=half*side;
+          const light=(.50+.56*Math.sqrt(t))*shade*(side===0?1.14:1+.09*side);
+          row.push(m.vertex(cx+b*cos(roll)-ridge*sin(roll),y+.14*b*sin(theta+6*t),
+            cz+b*sin(roll)+ridge*cos(roll),tone.getHex(),flex,.019*t,light));
+          ribbon.push(side,t,seed);
+        }
+        if(end){
+          for(let s=1;s<prev.length;s++)m.f.push(prev[s-1],prev[s],row[0]);
+        }else if(prev)m.join(prev,row,false);
+        prev=row;
+      }
+    }
+  }
+  const g=m.mesh();
+  g.setAttribute('aRibbon',new THREE.Float32BufferAttribute(ribbon,3));
+  return g;
+}
+
+// Face, soffit, mineral seam. These are pigments in the common outcrop
+// shader, not light sources: the lamp and the local geology still decide
+// what a diver sees. Columns cross the layers in more massive volcanic rock.
+const strata={
+  'Scallop hall':[0x988673,0x585c61,0xd7cca3],
+  'Pillar hall':[0x60717b,0x414663,0x9fb7bd],
+  'Arcade':[0x8a6e5b,0x523f48,0xd69b69],
+  'Crosscut':[0x786a79,0x433956,0xac94ae],
+  'Lava tube':[0x514548,0x39313d,0xbf7846],
+  'Rift':[0x4f596f,0x343849,0x92acb7]
+};
+
+// Triangulate the union once, rather than interpenetrating tubes. Clip
+// each triangle first at the lip, then at the cave wall. The clipped
+// contours share their vertical columns even where three surfaces meet.
+// The only free boundary is a skirt buried below the entire trench.
+function incisedSkin(s) {
+  const m=new Skin(), seam=new Map(), phase=s.phase*TAU;
+  const rock=strata[s.variant], columns=s.variant==='Rift'||s.variant==='Lava tube';
+  const cap=rock?6:5, toe=cap+(rock?8:7);
+  let serial=0;
+  function sample(u,v){
+    return {id:serial++,u,v,...rockColumn(s,u,v)};
+  }
+  function crossing(a,b,key){
+    const id=Math.min(a.id,b.id)*65536+Math.max(a.id,b.id)+(key==='cover'?0:2**32);
+    let p=seam.get(id);
+    if(p)return p;
+    const t=a[key]/(a[key]-b[key]);
+    p=sample(a.u+(b.u-a.u)*t,a.v+(b.v-a.v)*t);
+    p[key]=0;
+    if(!a.cover && !b.cover)p.cover=0;
+    seam.set(id,p);
+    return p;
+  }
+  function clip(poly,key,sign){
+    const out=[];
+    let a=poly[poly.length-1];
+    for(const b of poly){
+      if(a[key]*b[key]<0)out.push(crossing(a,b,key));
+      if(sign*b[key]>=0)out.push(b);
+      a=b;
+    }
+    return out;
+  }
+  // A few offset strata carry the broad relief. Finer pitting comes from
+  // the terrain's own world-space outcrop material and near-eye refinement.
+  function vertex(p,i){
+    const strip=p.strip ??= [];
+    if(strip[i]!=null)return strip[i];
+    const {u,v,top,ceiling}=p;
+    const f=i<=cap?i/cap:(i-cap)/(toe-cap);
+    // Keep the last row buried even below the deepest portal scour.
+    const y=i<=cap?top+(ceiling-top)*f:ceiling-(rock?28:23)*f;
+    const tilt=.24*u+.17*v+phase;
+    const band=sin(2.22*y+tilt+.47*cos(.7*v+.3*u));
+    const fold=cos(.86*u-.57*v+.61*y+.43*band);
+    let wash=.085*fold+.071*band;
+    let tone=i===0?0x827e73:i<cap?0x666364:i===cap?0x3c4050:0x4e4d55;
+    let light=.91+.13*fold+.09*band-.19*Math.max(0,-band)**4;
+    if(rock && i>0){
+      // Warp the exposed courses, but pin the contact contours at both
+      // ends. A joint darkens where it cuts under the harder ledge.
+      const course=columns?cos(1.47*u+.83*v+.09*y+phase):
+        sin(1.32*y+.61*tilt+.84*cos(.33*u+.26*v));
+      const joint=Math.max(0,-course)**4;
+      const vein=Math.max(0,course)**3;
+      wash=.54*wash+.079*course-.067*joint;
+      tone=vein>.71?rock[2]:i===cap?rock[1]:rock[0];
+      light*=.91+.21*vein-.39*joint;
+    }
+    const r=i===0||i===cap||i===toe?0:1;
+    const x=v+r*(.071*sin(.39*v+phase+y)+wash);
+    const z=u+r*(.096*cos(.62*u+.57*y)-.57*wash);
+    strip[i]=m.vertex(x,y-s.y,z,tone,0,0,light);
+    return strip[i];
+  }
+  function wall(a,b,start,stop){
+    for(let i=start;i<stop;i++){
+      const l=vertex(a,i),r=vertex(b,i),lo=vertex(a,i+1),ro=vertex(b,i+1);
+      m.f.push(l,lo,r,r,lo,ro);
+    }
+  }
+  function face(poly,open){
+    const a=poly[0];
+    for(let i=2;i<poly.length;i++){
+      const b=poly[i-1],c=poly[i];
+      m.f.push(vertex(a,0),vertex(b,0),vertex(c,0));
+      if(open)m.f.push(vertex(a,cap),vertex(c,cap),vertex(b,cap));
+    }
+    for(let i=0;i<poly.length;i++){
+      const p=poly[i],q=poly[(i+1)%poly.length];
+      if(!p.cover && !q.cover)wall(p,q,0,open?cap:toe);
+      else if(open && !p.bank && !q.bank)wall(q,p,cap,toe);
+    }
+  }
+  function triangle(a,b,c){
+    if(Math.max(a.cover,b.cover,c.cover)<=0)return;
+    const poly=clip([a,b,c],'cover',1);
+    face(clip(poly,'bank',1),true);
+    face(clip(poly,'bank',-1),false);
+  }
+  let prev;
+  for(let j=-25;j<=25;j++){
+    const row=[];
+    for(let k=-25;k<=25;k++){
+      const i=row.length;
+      row.push(sample(j*1.5,k*1.5));
+      if(prev && i){
+        triangle(prev[i-1],row[i-1],row[i]);
+        triangle(prev[i-1],row[i],prev[i]);
+      }
+    }
+    prev=row;
+  }
+  return m.mesh();
+}
+
+// Fold the strata back along the inside of the tunnel. Both the cross-section
+// and the rolled ends follow the collision vault, including the buried spine.
 export function cavernSkin(s) {
-  const m=new Skin(), r=stream(s.id);
-  function profile(u, t, bevel) {
+  if(s.levels)return incisedSkin(s);
+  const m=new Skin(), phase=stream(s.id)()*TAU;
+  // Buried caves have 24 survey intervals. Hit every knot of the fault
+  // spine exactly; spend the remaining vertices along the taller drops.
+  const steps=s.buried?24:s.mega?36:30, lip=8;
+  const span=s.buried?16:14, walls=s.buried?14:s.mega?9:8;
+  function profile(u,t,bevel) {
     const rib=vault(s,u), row=[];
-    for(let j=-18;j<=18;j++) {
-      const a=Math.min(1,Math.abs(j/11)), sign=Math.sign(j), side=Math.max(0,(Math.abs(j)-11)/7);
-      const out=sign*a*rib.edge, inside=sign*a*rib.width;
+    const q=u*(s.mega?.58:1.84)+phase, scale=s.mega?1.65:1;
+    for(let j=-span-walls;j<=span+walls;j++) {
+      // Quadratic fillet between the parabolic crown and the upright wall.
+      // Spend more samples on the shoulder without widening the passage.
+      const k=Math.abs(j)-span, turn=Math.max(0,Math.min(1,(k+2)/4));
+      const a=1+Math.min(0,k+2)/span-2*(1-turn)**2/span;
+      const side=(2*turn*turn+Math.max(0,k-2))/walls;
+      const sign=Math.sign(j), out=sign*a*rib.edge, inside=sign*a*rib.width;
       const top=roof(rib,out), arch=soffit(rib,inside);
-      const v=inside+(out-inside)*t, z=u-bevel*Math.sign(u)*(.22+.23*cos(.74*j)+r()*.29);
+      const v=inside+(out-inside)*t;
       const y=(arch+(top-arch)*t)*(1-side)+s.toe*side;
-      const bump=(r()-.5)*.22 + .09*sin(2*u+j*.54);
-      const strata=s.mega ? .26*cos(u*.58+j*.7)+.33*sin(u*.89+j*.13) : 0;
+      // The same relief travels around each return. Keep the crown close to
+      // the sampler; spend most of the displacement on the exposed walls.
+      const seam=.82*j+.74*sin(.8*q)+.43*cos(1.57*q-.42*j);
+      const flute=cos(1.48*q+.27*j+.74*sin(seam));
+      const groove=Math.max(0,sin(seam))**4;
+      const cut=.51*flute-.58*groove+.34*sin(q+.47*j);
+      const shoulder=Math.min(1,side*5);
+      const x=v+sign*shoulder*scale*(.19*cut+.077*cos(.7*q+j*.3));
+      const h=y-s.y+(.084+.065*shoulder)*cut;
+      const z=u-bevel*Math.sign(u)*(.29+.079*cos(.74*j+phase)+.052*cut);
       const c=t>.9?(side?0x44636c:0x597873):t>.58?0x426071:t>.24?0x374761:0x282946;
-      const k=(.76+.29*sin(.85*j+cos(u*.86))+r()*.29)*(.58+.42*t);
-      row.push(m.vertex(v+(bump+strata)*sign*(side?.9:.22),y-s.y+bump+strata,z,c,0,0,k));
+      const light=(.93+.15*flute-.24*groove+.11*cos(q+.6*j))*(.58+.42*t);
+      row.push(m.vertex(x,h,z,c,0,0,light));
     }
     return row;
   }
   let first,last;
   function add(row) {
     if (!first) first=row;
-    if (last) m.join(last,row,false);
+    if (last) m.join(row,last,false);
     last=row;
   }
-  for (let i=0;i<=24;i++) add(profile(s.length*(i/12-1),1,i===0||i===24?1:0));
-  for (let i=1;i<6;i++) add(profile(s.length,i/(-6)+1,.7-.6*sin(Math.PI*i/6)));
-  for (let i=24;i>=0;i--) add(profile(s.length*(i/12-1),0,i===0||i===24?.74:0));
-  for (let i=1;i<6;i++) add(profile(-s.length,i/6,.7-.6*sin(Math.PI*i/6)));
-  m.join(last,first,false);
+  for(const direction of [1,-1]) {
+    for(let i=0;i<=steps;i++) {
+      // Set the end ribs back for the bevel, even on the shortest tunnels.
+      const edge=i===0||i===steps;
+      const halfLength=edge||s.mega?s.length:s.length-.32;
+      add(profile(direction*halfLength*(2*i/steps-1),(1+direction)/2,edge?1:0));
+    }
+    for(let i=1;i<lip;i++) {
+      const angle=Math.PI*i/lip;
+      add(profile(direction*s.length,(1+direction*cos(angle))/2,1-sin(angle)));
+    }
+  }
+  m.join(first,last,false);
   return m.mesh();
 }
 
@@ -339,50 +454,12 @@ function squid() {
   return m.mesh();
 }
 
-// Mineral vents and organ crystals. The chimney throat goes back down inside
-// the rim so the opening remains visible from overhead.
-function spires(hot){
-  const m=new Skin(),r=stream(833);
-  for(let j=0;j<7;j++){
-    const a=j*2.4,b=j?.4+.41*r():0,x=b*cos(a),z=b*sin(a);
-    const h=j?.24+.55*r():1,w=j?.14+.24*r():.44;
-    if(hot) {
-      m.pipe([[x,-.32,z,w*1.3,0x201634],[x,.18*h,z,w,0x523240],
-        [x*1.15,.52*h,z*1.15,w*.64,0x22192e],[x*1.17,.58*h,z*1.17,w*.79,0x8b3620],
-        [x*1.18,.84*h,z*1.18,w*.57,0x373340],[x*1.2,.96*h,z*1.2,w*.48,0xef4a08,0,.8],
-        [x*1.2,h,z*1.2,w*.39,0xffc143,0,1.72],[x*1.2,.91*h,z*1.2,0,0xff3b06,0,3.1]],8);
-    } else {
-      m.pipe([[x,-.25,z,w,0x151a36],[x,.27*h,z,w,0x242352],
-        [x*1.5,h*.83,z*1.5,w*.54,0x6445d5,0,.32],[x*1.58,h,z*1.58,0,0x97fcff,0,1.12]],5);
-    }
-  }
-  return m.mesh();
+export function benthicShapes(lite) {
+  return {basalt:pillowBasalt(lite), meadow:meadow(lite), ...ventColonies(lite), ...twilightGarden(lite)};
 }
-function veil(){
-  const m=new Skin(),r=stream(321);
-  for(let i=0;i<9;i++){
-    let prior;
-    const a=i*2.4, h=.66+r()*.34, f=2+r()*6;
-    for(let j=0;j<=27;j++){
-      const t=j/27,y=h*t-.04,w=(.038+.197*Math.sin(Math.PI*t)**.57)*(1+.19*sin(44*t+i));
-      const b=a+3*t, x=cos(a)*(.41+.47*t)+.43*sin(a+t*f),z=sin(a)*(.4+.65*t)+.63*cos(i+4*t);
-      const row=[-1,0,1].map(k=>m.vertex(x+cos(b)*w*k,y+Math.abs(k)*.002*sin(48*t),z+sin(b)*w*k+(k?0:.046),
-        !k?0x70d396:t<.22?0x084741:t<.84?0x09a079:0xe6c05e,t*t,.02+t*t*(k?.09:.25),k?.81:1.1));
-      if(prior)m.join(prior,row,false);
-      prior=row;
-    }
-    for(let j=1;j<8;j++){
-      const t=j/8;
-      m.bulb(cos(a)*(.41+.47*t)+.43*sin(a+t*f),h*t-.04,sin(a)*(.4+.65*t)+.63*cos(i+4*t),
-        .045,.0035,.045,0xacf975,.68,t*t,4);
-    }
-  }
-  return m.mesh();
-}
-export function reefShapes() {
-  const models = {smoker:spires(true),spire:spires(false),veil:veil(),stone:stone(), ledge:ledge(), meadow:meadow(), coral:antlers(true), lace:antlers(false), shelf:whorl(),
-    pipe:cups(0), spring:cups(1), bell:cups(2), grass:fronds(false), kelp:fronds(true),
-    polyp:crown(), ray:ray(), jelly:jelly(), crab:crab(), squid:squid()};
+export function reefShapes(lite=false) {
+  const models = {...benthicShapes(lite), ...gardenCorals(), ledge:ledge(lite),
+    ray:ray(), jelly:jelly(), crab:crab(), squid:squid()};
   for(const name of ['blue','sun','dart','scout','hunter','streamer'])models[name]=fish(name);
   return models;
 }

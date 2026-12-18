@@ -1,4 +1,5 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+// My Virtual Office. Copyright (c) 2026 My Virtual Office. Upstream: GNU AGPL-3.0. This edition: PolyForm Noncommercial 1.0.0 by permission (see LICENSE).
 // The chat over one Hermes connection (docs/features/agent-providers.md §9), inside the provider helper.
 // - A chat's session is a Hermes stored session (its id is the session key here). Hermes runs a turn in a *live* session
 //   of its backend process: made with session.create (a new chat: tagged source 'myvirtualworld', for the agent's
@@ -10,10 +11,12 @@
 // - Hermes' requests to the client in a session with a run of ours (approvals, its clarify questions, masked prompts)
 //   become that run's approvals and questions; the person's answer is the response to that request (or, if the socket
 //   that brought it is gone, Hermes' approval.respond / request.answer).
-import fs from 'node:fs/promises';
+import { extendsPreview } from '../../chat/reply-text.js';
+import { displayPage } from '../../chat/scrollback.js';
+import { pageMessages } from '../../chat/history-pages.js';
+import { nativeBytes, fileEcho } from '../file-drop.js';
 import path from 'node:path';
 import { RunTranslator, approvalOf, questionsOf, answerFor, DECISION_TO_CHOICE, historyOf, modelsOf, sessionOf, commandsOf, parseModelRef, stepsOf } from './translate.js';
-import { displayPage } from '../../chat/scrollback.js';
 import { nativeCall, nativeResult, sideOf, controlOf } from './native.js';
 
 export const LAZY = '@new';
@@ -21,6 +24,9 @@ export const SOURCE = 'myvirtualworld';
 const DOWN_GRACE_MS = 120000;        // a run whose connection is down this long is ended as interrupted
 const FOREIGN_QUIET_MS = 600000;     // another client's turn with nothing new this long is let go
 const ASKS = new Set(['approval', 'clarify', 'secret', 'sudo']);
+// (My Virtual World) the steps of a turn going on that start following it midway, for the office floor (not its end or
+// its bookkeeping: a late usage or title after a turn's end is no new turn)
+const MIDWAY = new Set(['message.delta', 'message.interim', 'reasoning.delta', 'thinking.delta', 'tool.start', 'tool.generating']);
 const TURN_EVENTS = new Set(['message.start', 'message.delta', 'message.interim', 'message.complete', 'reasoning.delta', 'reasoning.available', 'thinking.delta',
   'tool.start', 'tool.generating', 'tool.complete', 'status.update', 'todo.updated', 'moa.reference', 'error',
   // (as its Desktop: the session named or renamed as it goes, and its usage — while a turn of ours is there)
@@ -165,12 +171,15 @@ export class LinkChat {
     const now = Date.now();
     if (o && now - o.at > FOREIGN_QUIET_MS) { o.tr.end('error', { error: 'Lost track of this turn' }); this.foreign.delete(key); o = null; }
     if (!o) {
-      if (evt.type !== 'message.start') return;   // (only a turn's beginning starts following it)
+      // (only a turn's beginning starts following it — or, for the office floor, which starts watching a session when it is
+      // already working (agent.activity), any step of the turn going on but its end)
+      if (evt.type !== 'message.start' && !(w.midway && MIDWAY.has(evt.type))) return;
       const runId = `h${Date.now().toString(36)}${(++this.seq).toString(36)}`;
       const base = { kind: this.kind, connectionId: this.link.connectionId, agentKey: String(w.agent || w.agentKey), sessionKey: key, runId };
       o = { at: now, runId, tr: new RunTranslator({ emit: e => { try { this.emit({ ...base, ...e }); } catch { /* the bus refused one */ } if (e.type === 'run.end') this.foreign.delete(key); } }) };
       this.foreign.set(key, o);
-      this.emit({ ...base, type: 'run.start' });
+      this.emit({ ...base, type: 'run.start', outside: true });
+      this.inputOf(base, w.profile);
     }
     o.at = now;
     o.tr.feed(evt);
@@ -261,8 +270,10 @@ export class LinkChat {
     //  or a skill's expanded instructions, which Hermes reads as they are)
     const words = String(p.input || ''), note = typeof p.note === 'string' && !/^\s*[/[]/.test(words) ? p.note.slice(0, 4000) : '';
     let text = note ? `${note}\n\n${words}` : words;
+    const counts={native:0,shared:0};
+    let echo;
     try {
-      text = await this.files(sid, profile, p.attachments || [], text);
+      text = await this.files(sid, profile, p.attachments || [], text,counts);
       // (Hermes Desktop's Enter while a turn runs: redirect it — the turn stops at a safe point and goes on with these
       // words, recorded as the person's message after what it wrote so far. Hermes queues it for the next turn while the
       // turn is still being built; one it can't redirect goes as an ordinary message, queued for the next turn.)
@@ -278,6 +289,12 @@ export class LinkChat {
       if (!sent) sent = await l.request('prompt.submit', { session_id: sid, profile, text, ...(busy && p.queue ? { queued: true } : {}), ...rewind })
         .catch(e => (e.rpcCode === 4028 && rewind.confirm_truncate ? l.request('prompt.submit', { session_id: sid, profile, text, ...rewind, confirm_empty_truncate: true }) : Promise.reject(e)));
       const st = sent && sent.status;
+      if (counts.native+counts.shared) {
+        if (st === 'rejected') throw fail('attachment_refused','Hermes rejected this message.');
+        if (!['queued','steered','redirected','streaming','started','ok','accepted'].includes(st) && !Number.isFinite(sent?.user_row_id))
+          throw fail('run_uncertain','Hermes did not confirm this message. Check the conversation before sending again.');
+        echo=fileEcho(text);
+      }
       if (sent && Number.isFinite(sent.user_row_id)) r.userRow = sent.user_row_id;
       if (st === 'steered' || st === 'redirected') {
         // (redirected: what the turn wrote so far is a section of its own — the person's words come after it, the rest
@@ -285,7 +302,7 @@ export class LinkChat {
         const cur = st === 'redirected' ? list.map(id => this.runs.get(id)).find(x => x && x !== r && x.started && !x.ended) : null;
         if (cur) { if (cur.tr.text) { cur.tr.segments.push(cur.tr.text); cur.tr.text = ''; } cur.tr.seg = null; }
         // (taken into the turn in progress, which answers it: this message's own run ends with nothing of its own)
-        this.emit({ ...base, type: 'run.start' });
+        this.emit({ ...base, type: 'run.start', ...(p.input ? { input: String(p.input) } : {}) });
         r.tr.ended = true;
         this.finish(r, { type: 'run.end', status: 'ok', text: '', steered: true });
         return { runId, sessionKey: key };
@@ -296,7 +313,7 @@ export class LinkChat {
       const pictures = (p.attachments || []).some(f => IMAGE.test(f.mime || ''));
       const waiting = st === 'queued' && !pictures && list.some(id => { const x = this.runs.get(id); return x && x !== r && !x.ended && !x.started && !x.pictures; });
       if (waiting) {
-        this.emit({ ...base, type: 'run.start' });
+        this.emit({ ...base, type: 'run.start', ...(p.input ? { input: String(p.input) } : {}) });
         r.tr.ended = true;
         this.finish(r, { type: 'run.end', status: 'ok', text: '', steered: true });
         return { runId, sessionKey: key };
@@ -304,8 +321,8 @@ export class LinkChat {
       r.pictures = pictures;
       if (st !== 'queued' && !busy) r.started = true;
     } catch (e) { this.drop(r); throw e; }
-    this.emit({ ...base, type: 'run.start' });
-    return { runId, sessionKey: key };
+    this.emit({ ...base, type: 'run.start', ...(p.input ? { input: String(p.input) } : {}) });
+    return { runId, sessionKey: key, ...(!r.started ? {queued:true} : counts.native+counts.shared ? {fileDelivery:counts,fileEcho:echo} : {}) };
   }
   fromRun(r, e) {
     if (e.type === 'run.end') { this.finish(r, e); return; }
@@ -338,19 +355,23 @@ export class LinkChat {
     this.prefs.set(key, { model: model || last.model || null, effort: effort || last.effort || null });
   }
   /** The person's files, as Hermes takes them from a remote client: pictures queued for the turn (image.attach_bytes),
-   *  any other file staged into the session's workspace (file.attach), its @file: reference added to the message. A file
-   *  is on disk (path) or comes with the message (data, base64: its eyes' picture — server/senses/eye.js). */
-  async files(sid, profile, list, text) {
+   *  any other file staged into the session's workspace (file.attach), its @file: reference added to the message. */
+  async files(sid, profile, list, text,counts={}) {
+    const frame=256*1048576, oversized=list.filter(f=>f.size>frame);
+    if (oversized.length) throw fail('too_large', 'These files exceed the direct attachment limit. Your originals remain in MVW. No message was sent.');
     const refs = [];
-    for (const f of list.slice(0, 10)) {
-      const buf = typeof f.data === 'string' ? Buffer.from(f.data, 'base64') : await fs.readFile(f.path);
+    counts.shared = 0;
+    counts.native = list.length;
+    for (const f of list) {
+      const buf = await nativeBytes(f,frame);
       if (IMAGE.test(f.mime || '')) {
         const r = await this.link.request('image.attach_bytes', { session_id: sid, profile, content_base64: buf.toString('base64'), filename: f.name, ext: path.extname(f.name || '').replace('.', '') || undefined }, { timeoutMs: 60000 });
-        if (r && r.attached === false) throw fail('attachment_refused', `Hermes did not take ${f.name}${r.message ? `: ${r.message}` : ''}`);
+        if (r?.attached !== true) throw fail('attachment_refused', 'Hermes did not accept the picture.');
       } else {
         const r = await this.link.request('file.attach', { session_id: sid, profile, name: f.name, data_url: `data:${f.mime || 'application/octet-stream'};base64,${buf.toString('base64')}` }, { timeoutMs: 120000 });
         if (!r || r.attached === false) throw fail('attachment_refused', `Hermes did not take ${f.name}`);
-        if (r.ref_text) refs.push(String(r.ref_text));
+        if (typeof r.ref_text!=='string' || !r.ref_text.trim()) throw fail('attachment_refused','Hermes did not return a file reference. No turn was sent.');
+        refs.push(r.ref_text);
       }
     }
     return refs.length ? `${text}${text ? '\n\n' : ''}${refs.join('\n')}` : text;
@@ -396,7 +417,7 @@ export class LinkChat {
   }
   /** The session's history as the chat window draws it (Hermes' stored messages: its record), with its context use, model
    *  and the agent's todo list. */
-  async history({ agentKey, sessionKey, page }) {
+  async history({ agentKey, sessionKey, historyPage, page }) {
     if (!sessionKey || sessionKey === LAZY) return { messages: [], authoritative: true };
     const profile = String(agentKey || '');
     let id = this.renamed.get(sessionKey) || sessionKey;
@@ -417,20 +438,36 @@ export class LinkChat {
     // has it; an answer there that the store doesn't have yet is taken, in its place by row)
     let visible = null, rows = h && Array.isArray(h.messages) ? h.messages : [];
     const shown = rows.filter(m => m && m.active !== 0 && m.display_kind !== 'hidden' && (m.role === 'user' || m.role === 'assistant'));
-    if (rows.some(m => m && m.role === 'assistant' && m.display_kind === 'hidden' && !String(m.content || '').trim()) || (shown.length && shown.at(-1).role === 'user' && !running)) {
+    const needsRows = rows.some(m => m && m.role === 'assistant' && m.display_kind === 'hidden' && !String(m.content || '').trim()) ||
+      (shown.length && shown.at(-1).role === 'user' && !running);
+    const capped = shown.some(m => m.role === 'assistant' && m.truncated === true && Number.isSafeInteger(m.id));
+    if (needsRows || capped) {
       try {
         const sid = await this.liveFor(sessionKey, profile);
         const g = await this.link.request('session.history', { session_id: sid, profile }, { timeoutMs: 20000 });
         const live = (g && Array.isArray(g.messages) ? g.messages : []).filter(x => x && x.role === 'assistant' && Number.isFinite(x.row_id) && x.text);
         visible = new Map(live.map(x => [x.row_id, x]));
-        const ids = new Set(rows.map(m => Number(m.id)));
-        const extra = live.filter(x => !ids.has(x.row_id)).map(x => ({ id: x.row_id, role: 'assistant', content: x.text, reasoning: x.reasoning || null, timestamp: x.timestamp, active: 1 }));
-        if (extra.length) rows = [...rows, ...extra].sort((a, b) => Number(a.id) - Number(b.id));
+        // A flagged stored preview can use the same session's live row. Never
+        // infer identity from order or import extra rows just to repair text.
+        if (capped && (!g.session_id || g.session_id === sid) && (this.renamed.get(sessionKey) || sessionKey) === id) {
+          rows = rows.map(m => {
+            if (m?.role !== 'assistant' || m.truncated !== true || m.active === 0 || m.display_kind === 'hidden') return m;
+            const v = visible.get(m.id);
+            if (v?.truncated || typeof v?.text !== 'string' || typeof m.content !== 'string' || !extendsPreview(m.content, v.text)) return m;
+            return { ...m, content: v.text, truncated: false };
+          });
+        }
+        if (needsRows) {
+          const ids = new Set(rows.map(m => Number(m.id)));
+          const extra = live.filter(x => !ids.has(x.row_id)).map(x => ({ id: x.row_id, role: 'assistant', content: x.text, reasoning: x.reasoning || null, timestamp: x.timestamp, active: 1 }));
+          if (extra.length) rows = [...rows, ...extra].sort((a, b) => Number(a.id) - Number(b.id));
+        }
       } catch { /* the stored messages still show */ }
     }
     const used = this.usage.get(sessionKey) || null;
     const todo = this.todos.get(sessionKey);
-    return { ...displayPage(historyOf(rows, { visible }), page), authoritative: true, ...(used ? { usage: used } : {}),
+    const messages = historyOf(rows, { visible });
+    return { ...(page && !historyPage ? displayPage(messages, page) : pageMessages(messages, historyPage)), authoritative: true, ...(used ? { usage: used } : {}),
       session: s ? { model: s.model ? String(s.model) : null, effort: null } : null, running,
       ...(todo && todo.steps.length ? { plan: { steps: todo.steps, markdown: '', ...(Number.isInteger(todo.revision) ? { revision: todo.revision } : {}) } } : {}),
       planCan: { refresh: false, dismiss: false } };
@@ -527,12 +564,23 @@ export class LinkChat {
   }
   /** A page has a session open: its live activity is followed for it (Hermes sends a resumed session's events to every
    *  client attached to it) — a lease, renewed while it stays open. */
-  async watch({ agentKey, agent, sessionKey, ms = 150000 }) {
+  async watch({ agentKey, agent, sessionKey, ms = 150000, midway = false }) {
     if (!sessionKey || sessionKey === LAZY) return { ok: false };
     const profile = String(agentKey || '');
-    this.watched.set(sessionKey, { agentKey: profile, agent: String(agent || profile), profile, until: Date.now() + Math.min(600000, ms) });
+    // (several watch it — pages, the office floor (midway): the longest lease holds)
+    const was = this.watched.get(sessionKey);
+    this.watched.set(sessionKey, { agentKey: profile, agent: String(agent || profile), profile, until: Math.max(was ? was.until : 0, Date.now() + Math.min(600000, ms)),
+      midway: !!(midway || (was && was.midway)) });
     try { await this.liveFor(sessionKey, profile); } catch (e) { this.watched.delete(sessionKey); throw e; }
     return { ok: true };
   }
   unwatch({ sessionKey }) { this.watched.delete(sessionKey); return { ok: true }; }
+  /** (My Virtual World) the person's message that started a turn of another client (the floor's chat bubbles show it):
+   *  the session's last message from the person, from its stored messages, once. */
+  inputOf(base, profile) {
+    this.link.rest('GET', `/api/sessions/${encodeURIComponent(this.renamed.get(base.sessionKey) || base.sessionKey)}/messages`, { query: { profile } }).then(raw => {
+      const said = historyOf(raw && Array.isArray(raw.messages) ? raw.messages.slice(-12) : []).reverse().find(m => m && m.role === 'user' && m.text);
+      if (said) this.emit({ ...base, type: 'run.input', text: said.text });
+    }).catch(() => {});
+  }
 }

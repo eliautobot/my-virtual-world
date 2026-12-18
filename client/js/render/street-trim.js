@@ -87,6 +87,11 @@ export function streetWheel({ pen, patch, steps, panel, cylinder, alongX }, radi
       ],
       satin
     );
+    if (s < 0) {
+      band([[0.78, r - 0.018], [-0.48, r - 0.018]], graphite);
+      band([[-0.48, r - 0.018], [-0.47, 0.022]], 0x414852);
+      continue;
+    }
     band(
       [
         [0.78, r - 0.018],

@@ -2,7 +2,8 @@
 // First-person left glove, in the palm's contact frame. +X is screen
 // left, +Z is away from the wearer. In this palm-up pose the index is
 // furthest from the camera, the little finger nearest and the thumb
-// opposes the index from ABOVE. Never mirror the other hand's rig.
+// opposes the index from above. For a stroke, -X points along the
+// fingers, +Y is the pad normal and +Z is the thumb edge.
 import * as THREE from 'three';
 
 // Centre lines in mm. A short pinky, longer middle finger and a slight
@@ -21,17 +22,27 @@ const fingers=[
                    [[46,0,8],[31,16,15],[11,25,20],[-9,30,22]]]
 ];
 
+// Open, slightly spread fingers for pushing water. The thumb leads,
+// with the other tips describing a shallow cup, not the reload grip.
+const web=[
+  [[9,-33,35],[-13,-32,41],[-36,-29,46],[-60,-22,51]],
+  [[7,-36,11],[-18,-35,13],[-44,-32,16],[-68,-25,17]],
+  [[7,-38,-11],[-17,-37,-13],[-40,-33,-15],[-62,-26,-17]],
+  [[10,-36,-33],[-8,-35,-38],[-27,-31,-42],[-43,-26,-47]],
+  [[48,-12,41],[39,-10,53],[27,-9,62],[14,-8,66]]
+];
 let digits;
-// One indexed draw and two shared poses, with a continuous skin over
+// One indexed draw and three shared poses, with a continuous skin over
 // the knuckles. A stable cross-section prevents a half-turn at a bend.
 export function leftDigits(){
   if(digits)return digits;
   const rings=16,N=10,colors=[],indices=[];
   const rubber=new THREE.Color(0x101e2b),pad=new THREE.Color(0x223945),seam=new THREE.Color(0x07121e);
-  function pose(closed){
+  function pose(closed,spread=false){
     const points=[];
-    for(const [width,base,relaxed,curled] of fingers){
-      const path=new THREE.CatmullRomCurve3([base,...(closed?curled:relaxed)].map(p=>new THREE.Vector3(...p)));
+    for(const [i,[width,base,relaxed,curled]] of fingers.entries()){
+      const root=spread && i===4 ? [62,-18,25] : base;
+      const path=new THREE.CatmullRomCurve3([root,...(spread?web[i]:closed?curled:relaxed)].map(p=>new THREE.Vector3(...p)));
       for(let i=0;i<=rings;i++){
         const t=i/rings,p=path.getPoint(t),d=path.getTangent(t);
         const n=new THREE.Vector3(d.y,-d.x,0).normalize();
@@ -58,10 +69,10 @@ export function leftDigits(){
     g.setIndex(indices);g.computeVertexNormals();
     return g;
   }
-  const g=pose(false),closed=pose(true);
+  const g=pose(false),closed=pose(true),spread=pose(true,true);
   g.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));
-  g.morphAttributes.position=[closed.attributes.position];
-  g.morphAttributes.normal=[closed.attributes.normal];
+  g.morphAttributes.position=[closed.attributes.position,spread.attributes.position];
+  g.morphAttributes.normal=[closed.attributes.normal,spread.attributes.normal];
   digits=g;
   return g;
 }

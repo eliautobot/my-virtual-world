@@ -848,6 +848,12 @@ function wheel({ pen, steps, patch, panel }) {
       ],
       alloy
     );
+    if (s < 0) {
+      // Inboard bead, uninterrupted barrel and back of the hub, no second face.
+      band([[0.119, 0.201], [0.098, 0.192], [-0.094, 0.184]], 0x30353d);
+      band([[-0.094, 0.184], [-0.074, 0.012]], 0x464b54);
+      continue;
+    }
     band(
       [
         [0.119, 0.201],

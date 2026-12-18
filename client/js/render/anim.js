@@ -121,6 +121,18 @@ const DEF = {
     P.arm(1, 0.7 * s, 0.12, -1.5 + 0.2 * s, -0.15);
     P.arm(-1, -0.7 * s, 0.12, -1.5 - 0.2 * s, -0.15);
   } },
+  sprint: { gait: 3.74, fn(u, P) {
+    const a = TAU * u, drive = sin(a);
+    P.off(0, -.085 + .045 * cos(2 * a), 0);
+    P.rot(PEL, 0, -.20 * drive, -.04 * cos(a));
+    P.rot(SPI, .29, .12 * drive, 0); P.rot(CHE, .14, .24 * drive, 0);
+    P.rot(HEA, -.31, -.14 * drive, 0);
+    for (const side of [1, -1]) {
+      const q = side > 0 ? a : a + PI;
+      P.leg(side, -.24 - 1.02 * sin(q), .28 + 1.9 * pos(cos(q + .42)), .44 * pos(-sin(q)), .035);
+      P.arm(side, .94 * sin(q), .15, -1.45 + .40 * sin(q), -.21);
+    }
+  } },
   jog: { gait: 2.15, fn(u, P) {
     const p = TAU * u, s = sin(p), c = cos(p);
     P.off(0, -0.04 + 0.035 * cos(2 * p), 0);
@@ -381,7 +393,8 @@ export const CLIP_NAMES = [...ANIMS, 'walk_hold', 'idle_hold', 'sit_read', 'stan
   'helm', 'fish_idle', 'fish_cast', 'fish_reel', 'fish_fight', 'fish_net', 'fish_show',
   'bar_idle',   // (a player's clip goes to the server in 7 bits: 128 at most; bar_idle: a bartender with no order, chosen by render/agents.js)
   'fish_hold_line', 'fish_hold_gill', 'fish_hold_two',   // (the catch held up by the line, by its gills, in both arms: 2026-11-13)
-  'car_ride', 'car_drive', 'swim_float', 'swim_sprint', 'swim_dive', 'swim_rise', 'swim_kick', 'swim_hover', 'swim_glide'];   // (in a car: a passenger, the driver at the wheel — render/car-occupants.js, 2026-11-16)
+  'car_ride', 'car_drive', 'swim_float', 'swim_sprint', 'swim_dive', 'swim_rise', 'swim_kick', 'swim_hover', 'swim_glide', 'sprint',
+  'leapL', 'leapR', 'pull_up'];   // Travelling jumps are local render tracks; both use jump on the wire.
 export const CLIP = Object.fromEntries(CLIP_NAMES.map((n, i) => [n, i]));
 export const NCLIP = CLIP_NAMES.length;
 export const CLIP_DUR = new Float32Array(NCLIP);
@@ -393,6 +406,9 @@ for (let c = 0; c < NCLIP; c++) {
 }
 // Character lab: clip timings come from the baked Tripo clips (charClips.js), not the procedural definitions above.
 applyTripoTiming(CLIP_NAMES, CLIP_DUR, CLIP_STRIDE);
+// All four outdoor cycles share foot order. During a pace change blend
+// matching moving poses, not a held frame against a different landing foot.
+export const onFoot = c => c === CLIP.walk || c === CLIP.jog || c === CLIP.run || c === CLIP.sprint;
 export const SEATED_CLIPS = new Set(['sit', 'sit_type', 'sit_talk', 'sit_eat', 'sit_relax', 'sit_high', 'sit_play', 'sit_phone', 'sit_read', 'sit_drink', 'piano', 'drive',
   'eat_hands', 'eat_hand', 'eat_knife', 'eat_spoon', 'eat_lap', 'car_ride', 'car_drive'].map(n => CLIP[n]));
 

@@ -275,3 +275,35 @@ test('the activity log: live lines and edits newest first; task text only for re
   assert.equal(a.ring.at(-1).kind, 'undo', 'undo and redo lines come from the journal');
   assert.equal(new Set(a.ring.map(x => x.id)).size, 3, 'live ids are unique');
 });
+
+test('label-only building edits keep the normal patch and undo without rebuilding spatial indexes; mixed edits still rebuild', () => {
+  const t = setup();
+  try {
+    const { world, sim, editor, journal, ada } = t;
+    const [B, C] = standing(world, b => !b.module && b.type === 'apartment');
+    const saved = [], updates = [];
+    const rebuild = sim.index.rebuild.bind(sim.index);
+    let rebuilds = 0;
+    sim.index.rebuild = () => { rebuilds++; return rebuild(); };
+    editor.app.save = m => saved.push(m);
+    editor.app.onPatches = (patches, who, options) => updates.push({ patches, labelsOnly: !!options?.labelsOnly });
+    const name = B.name;
+    world.version = 10;
+    ok(editor.apply([{ op: 'bld.set', b: B.idx, name: 'Amber' }, { op: 'bld.set', b: C.idx, sign: 'Sky' }], ada));
+    assert.equal(rebuilds, 0);
+    assert.equal(world.version, 11);
+    assert.equal(updates[0].labelsOnly, true);
+    assert.deepEqual(updates[0].patches.map(p => [p.k, p.b]), [['bld', B.idx], ['bld', C.idx]]);
+    assert.equal(updates[0].patches[0].building.name, 'Amber');
+    assert.equal(updates[0].patches[1].building.sign, 'Sky');
+    assert.deepEqual(saved[0].buildings, [B.idx, C.idx]);
+    ok(journal.undo(ada.P));
+    assert.equal(B.name, name);
+    ok(journal.redo(ada.P));
+    assert.equal(B.name, 'Amber');
+    const count = rebuilds;
+    ok(editor.apply([{ op: 'bld.set', b: B.idx, name: 'Green' }, { op: 'bld.set', b: C.idx, colors: { roof: '#445566' } }], ada));
+    assert.equal(updates.at(-1).labelsOnly, false);
+    assert.equal(rebuilds, count + 1);
+  } finally { t.cleanup(); }
+});

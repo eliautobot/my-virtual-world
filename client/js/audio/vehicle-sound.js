@@ -45,9 +45,12 @@ let app = null, mine = null, others = new Map(), boat = null, ferries = new Map(
 export function init(a) {
   app = a;
   bus.on('frame', update);
-  window.addEventListener('keydown', e => {
-    if (e.code !== 'KeyH' || e.repeat || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '') || document.activeElement?.isContentEditable) return;
-    horn();
+  // Activity hooks get first refusal (e.g. flight throttle and fishing reel).
+  a.hooks.key.push(e => {
+    if (e.code !== 'KeyH' || !(app.driving?.id || app.boating?.active)) return false;
+    if (S.mode !== 'play' || app.mapOpen || app.custOpen || document.querySelector('.modal-back:not(.hidden,.floating)')) return false;
+    if (!e.repeat) horn();
+    return true;
   });
   a.vehicleSound = {
     get mine() {

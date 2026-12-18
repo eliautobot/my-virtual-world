@@ -2,6 +2,7 @@
 // Scheduled drivers and live traffic share the same pre-step snapshot. A
 // clear road costs no extra messages. Only change the remainder of a ride
 // when its existing timetable would catch a queue or the queue pulls away.
+import { driveLevel } from '../../shared/flyovers.js';
 import { carAt, driveS, driveTimetable, timedDrive, DRIVE, roadRoute, routePath, pathAt } from '../../shared/car-route.js';
 import { jamKey } from './nav.js';
 import { QUEUE_LOOK, queueRoom, leadsMerge } from '../../shared/vehicle-traffic.js';
@@ -45,6 +46,7 @@ function nearest(c, { path }, traffic, others, cars, skip = null) {
   while (first < S.length && S[first] <= c.s) first++;
   let best = Infinity, speed = 0, who = null, ahead = false;
   function see(o, len) {
+    if ((c.onDeck || o.onDeck) && Math.abs(c.y - o.y) > 4) return;
     if (o === c || (skip && (o === skip || o.r === skip)) || Math.abs(o.x - c.x) > QUEUE_LOOK || Math.abs(o.z - c.z) > QUEUE_LOOK) return;
     if (Math.abs(o.x - c.x) <= 6 && Math.abs(o.z - c.z) <= 6 &&
         leadsMerge(c, c.fx, c.fz, o, o.fx ?? Math.cos(o.yaw), o.fz ?? -Math.sin(o.yaw))) return;
@@ -86,6 +88,7 @@ export function exitRoom(c, { path }, traffic, others, cars, exitS, limitS = Inf
   let first = 1;
   while (first < S.length && S[first] <= c.s) first++;
   function see(o, len) {
+    if ((c.onDeck || o.onDeck) && Math.abs(c.y - o.y) > 4) return;
     if (o === c || Math.abs(o.x - c.x) > BOX_REACH || Math.abs(o.z - c.z) > BOX_REACH) return;
     const ox = o.fx ?? (o.yaw !== undefined ? Math.cos(o.yaw) : undefined), oz = o.fz ?? (o.yaw !== undefined ? -Math.sin(o.yaw) : undefined);
     for (let j = first; j < S.length && S[j - 1] < end; j++) {
@@ -199,6 +202,11 @@ export class DriveTraffic {
       if (!st || now < r.t0) continue;
       const D = st.path ??= timedDrive(r), c = carAt(D, now);
       c.len = st.len; c.fx = c.dx; c.fz = c.dz;
+      if (traffic?.bridgeRoads) {
+        const R = traffic.bridgeRoads, level = driveLevel(R, c.x, c.z, c.fx, c.fz);
+        c.onDeck = level !== null;
+        c.y = level ?? R.top(c.x, c.z);
+      }
       c.v = Math.max(0, (c.s - driveS(D, now - .1)) * 10); c.r = r;
       // A newly requested pickup may already have a car across its
       // footprint. Wait on foot for a slot; never insert into a queue.

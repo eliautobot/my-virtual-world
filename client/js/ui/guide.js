@@ -11,6 +11,7 @@
 //   right panel and points at the control. 🎯 n/5 in the top bar until they are done (or hidden).
 // - ❓ Help: Getting started, How do I… (searchable short answers, with Show me) and the Controls. The loading screen's
 //   tips are in js/loading.js.
+import { movementLabel, label as playLabel } from '../player/bindings.js';
 import { bus } from '../core/state.js';
 import { h, esc } from '../core/util.js';
 import { auth } from '../core/auth.js';
@@ -111,7 +112,7 @@ const HOWTO = [
   { q: 'Change my agent\'s look, brain or job', a: () => 'Select your agent (Info → Team) and press <b>🎨 Customize</b>: its Studio has tabs for its look, its brain and voice, its work (your business, notes and files it should know) and its life.', show: 'team' },
   { q: 'Let other players talk with my agent', a: () => 'In its Studio, the <b>🛎️ Visitors</b> tab: choose whether visitors may talk with it. Agents anyone may talk with show in Info → Team → Public.', show: 'team' },
   { q: 'Set my home view', a: () => TASKS.home.how(), show: 'home', ok: () => !!auth.account },
-  { q: 'Walk around as myself', a: () => (touch() ? 'Tap 🎮 at the bottom right. The stick walks (all the way: run), a finger on the world looks around, E talks, sits or drives.' : 'Press 🎮 at the bottom right (or <kbd>4</kbd>). <kbd>W A S D</kbd> walk, <kbd>Shift</kbd> runs, <kbd>E</kbd> talks, sits, takes the elevator or drives; <kbd>Esc</kbd> leaves.'), show: 'play' },
+  { q: 'Walk around as myself', a: () => (touch() ? 'Tap 🎮 at the bottom right. The stick walks, jogs and runs; hold Sprint for extra speed, a finger on the world looks around, Use talks, sits or drives.' : 'Press 🎮 at the bottom right (or <kbd>4</kbd>). <kbd>'+movementLabel()+'</kbd> run, <kbd>'+playLabel('pace')+'</kbd> changes pace, hold <kbd>'+playLabel('sprint')+'</kbd> to sprint, <kbd>'+playLabel('use')+'</kbd> talks, sits, takes the elevator or drives; <kbd>Esc</kbd> leaves.'), show: 'play' },
   { q: 'Chat with other players', a: () => 'In 🎮 Play, walk up to them and press <kbd>E</kbd> (or <kbd>Enter</kbd>); what they say shows above them. Info → Online players lists who is here.', show: 'play' },
   { q: 'Find a person or place', a: () => 'The search at the top (or <kbd>/</kbd>): type a name; pick a result to fly there.', show: 'search' },
   { q: 'Sell my land', a: () => 'Open your lot\'s card (tap it on the data map) and list it for sale: a buyer pays you its price in Virtual Coin.', show: 'datamap', ok: () => auth.can('property.hold') && landMarket() },
@@ -305,6 +306,7 @@ export function init(a) {
     E.pill = hb.parentNode.insertBefore(h('<button type="button" class="btn guideb hidden" aria-label="Getting started"></button>'), hb);
     E.pill.onclick = () => { const help = document.getElementById('help'); if (help && !help.classList.contains('hidden') && E.panes?.start && !E.panes.start.classList.contains('hidden')) closeHelp(); else openHelp('start'); };
   }
+  bus.on('controls',renderHowto);
   bus.on('auth', () => { renderHowto(); refresh(); });
   addEventListener('keydown', e => {
     if (!tour) return;

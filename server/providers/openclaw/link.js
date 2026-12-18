@@ -1,4 +1,5 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+// My Virtual Office. Copyright (c) 2026 My Virtual Office. Upstream: GNU AGPL-3.0. This edition: PolyForm Noncommercial 1.0.0 by permission (see LICENSE).
 // One live connection to an OpenClaw gateway (docs/features/agent-providers.md §2), inside the provider helper process.
 // It is built on OpenClaw's published client (@openclaw/gateway-client): the challenge-signed handshake, protocol
 // negotiation, reconnects with backoff and pausing on what needs a person are the client's; this keeps the device
@@ -9,6 +10,8 @@
 // - Following OpenClaw's guide for clients (docs.openclaw.ai/gateway/clients): the scopes asked for are the ones used,
 //   only the client capabilities implemented are advertised, and the limits come from hello-ok, never assumed.
 import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
+import net from 'node:net';
 import { GatewayClient } from '@openclaw/gateway-client';
 import { GATEWAY_CLIENT_CAPS, GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from '@openclaw/gateway-protocol/client-info';
 import { classifyGatewayConnectFailure, readConnectErrorDetailCode, readPairingConnectErrorDetails } from '@openclaw/gateway-protocol/connect-error-details';
@@ -31,6 +34,56 @@ export const PAIRING_RETRY_MS = Object.freeze([3000, 5000, 10000, 20000, 30000])
 
 const sha = s => crypto.createHash('sha256').update(s).digest('hex');
 const fail = (code, message, extra = {}) => Object.assign(new Error(message), { code, ...extra });
+/** OpenClaw's client sends a credential over plaintext ws:// only to a loopback or private address (its rule: IPv4
+ *  loopback, private, link-local, carrier-grade NAT; IPv6 loopback, link-local, unique-local, site-local), a .local or a
+ *  .ts.net name. A NAME for such an address (Docker's host.docker.internal, the compose default; a LAN host name) is
+ *  refused as it is, so the client is given the address itself; anything else is left for the client to refuse. */
+const PLAIN_OK = new net.BlockList();
+for (const [a, n] of [['127.0.0.0', 8], ['10.0.0.0', 8], ['172.16.0.0', 12], ['192.168.0.0', 16], ['169.254.0.0', 16], ['100.64.0.0', 10]]) PLAIN_OK.addSubnet(a, n, 'ipv4');
+for (const [a, n] of [['::1', 128], ['fe80::', 10], ['fc00::', 7], ['fec0::', 10]]) PLAIN_OK.addSubnet(a, n, 'ipv6');
+export async function dialUrl(url, lookup = dns.lookup) {
+  let u; try { u = new URL(String(url)); } catch { return url; }
+  const h = u.hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.+$/, '');
+  if (u.protocol !== 'ws:' || !h || net.isIP(h) || h === 'localhost' || h.endsWith('.local') || h.endsWith('.ts.net')) return url;
+  let list; try { list = await lookup(h, { all: true }); } catch { return url; }
+  if (!Array.isArray(list) || !list.length || !list.every(x => net.isIP(x.address) && PLAIN_OK.check(x.address, net.isIP(x.address) === 6 ? 'ipv6' : 'ipv4'))) return url;
+  const a = list.find(x => net.isIP(x.address) === 4) || list[0];
+  u.hostname = net.isIP(a.address) === 6 ? `[${a.address}]` : a.address;
+  return u.href;
+}
+/** The top-level parameters an older gateway refused as unknown ("invalid <method> params: at root: unexpected property
+ *  'x'"), only those this request sent: it is asked again without them (OpenClaw 2026.7.x: includeApprovals, agentId). */
+export function unknownParams(err, params) {
+  const msg = String((err && err.message) || '');
+  if (!params || typeof params !== 'object' || !/invalid \S+ params/.test(msg)) return [];
+  return [...msg.matchAll(/at root: unexpected property '([^']+)'/g)].map(m => m[1]).filter(k => Object.hasOwn(params, k));
+}
+// Only optional read projections can be omitted. An old catalog or subscription
+// can use its session key alone. Never learn a broader query for the next call,
+// and never retry a write with a missing target, mode or precondition.
+const optionalReadHint = (method, params, name) => {
+  switch (method) {
+    case 'models.list': return name === 'agentId' && !!params.sessionKey;
+    case 'sessions.messages.subscribe':
+      return !!params.key && ['agentId', 'includeApprovals', 'includeLiveToolOutput'].includes(name);
+    case 'sessions.messages.unsubscribe': return name === 'agentId' && !!params.key;
+    case 'chat.history': return ['inputRunIds', 'maxBytes'].includes(name);
+    case 'sessions.list': return ['includeDerivedTitles', 'includeLastMessage'].includes(name);
+    default: return false;
+  }
+};
+const without = (params, keys) => Object.fromEntries(Object.entries(params).filter(([k]) => !keys.has(k)));
+// (a gateway restarting — OpenClaw 2026.9 restarts itself to take some config changes — suspending or still starting
+//  refuses a request before running it: UNAVAILABLE, retryable, with a retryAfterMs; asked again once it is back)
+const AGAIN_REASONS = new Set(['gateway-restarting', 'gateway-suspending', 'startup-sidecars']);
+export const AGAIN_MS = 20000;   // how long a refused request is asked again for
+// (its model catalog is rebuilt after a restart: a read of it meanwhile fails with "Model catalog is not ready. Retry after
+//  Gateway startup or refresh finishes.", not marked retryable; only a reading is asked again for that)
+const NOT_READY = /\bModel catalog is not ready\b/;
+const READING = /\.(list|get|status|authStatus)$/;
+export const askAgain = (e, method = '') => !!e && (e.retryable === true && (e.gatewayCode || e.code) === 'UNAVAILABLE' && AGAIN_REASONS.has(e.details && e.details.reason)
+  || READING.test(String(method)) && NOT_READY.test(String(e.message || '')));
+const nap = ms => new Promise(r => setTimeout(r, ms));
 /** The words for a state a person has to act on (OpenClaw's own classification of the failure, in our words). */
 function explain(err) {
   const details = err && err.details;
@@ -62,6 +115,7 @@ export class GatewayLink {
    */
   constructor({ connectionId, emit, persist, onEvent = null, onHello = null, onDown = null, clientVersion = '0.0.0', Client = GatewayClient, retryMs = PAIRING_RETRY_MS }) {
     Object.assign(this, { connectionId, emit, persist, onEvent, onHello, onDown, clientVersion, Client, retryMs });
+    this.dropped = new Map();   // optional read hints refused by this gateway
     this.retryTimer = null; this.retries = 0;
     this.client = null; this.key = null; this.hello = null; this.status = { state: 'offline' }; this.waiters = [];
     this.stored = null;   // the device token: { token, scopes, role, deviceId }
@@ -109,7 +163,7 @@ export class GatewayLink {
     const gen = this.gen = (this.gen || 0) + 1;
     const live = fn => (...a) => { if (gen === this.gen) return fn(...a); return undefined; };   // (a callback of a replaced client is ignored)
     this.client = new this.Client({
-      url: config.url, ...(shared ? (auth === 'token' ? { token: shared } : { password: shared }) : {}),
+      url: config.dialUrl || config.url, ...(shared ? (auth === 'token' ? { token: shared } : { password: shared }) : {}),
       clientName: GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT, mode: GATEWAY_CLIENT_MODES.UI, clientDisplayName: 'My Virtual World', clientVersion: this.clientVersion,
       platform: process.platform, role: 'operator', scopes, caps: [...CLIENT_CAPS], deviceIdentity: identity,
       hostDeps: {
@@ -126,6 +180,7 @@ export class GatewayLink {
         clearDeviceAuthToken: live(() => { this.stored = null; this.persist('deviceToken', null); }),
       },
       onHelloOk: live(hello => {
+        this.dropped = new Map();
         this.hello = hello; this.retries = 0;
         const v = hello && hello.server && hello.server.version;
         this.setStatus({ state: 'connected', version: v ? String(v) : undefined, detail: `Connected${v ? ` to OpenClaw ${v}` : ''}.` });
@@ -194,8 +249,28 @@ export class GatewayLink {
   async request(method, params = {}, opts = {}) {
     await this.whenConnected(opts.waitMs);
     if (!this.offers(method)) throw fail('unsupported', `This OpenClaw gateway does not offer ${method}`);
-    try { return await this.client.request(method, params, opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : undefined); }
-    catch (e) { throw fail(e.gatewayCode || e.code || 'provider_error', String(e.message || e).slice(0, 400), { details: e.details }); }
+    const known = this.dropped.get(method);
+    let p = known && params && typeof params === 'object'
+      ? without(params, new Set([...known].filter(k => optionalReadHint(method, params, k)))) : params;
+    const until = Date.now() + (opts.againMs ?? AGAIN_MS);
+    for (let tries = 0; ; tries++) {
+      try { return await this.client.request(method, p, opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : undefined); }
+      catch (e) {
+        if (askAgain(e, method) && Date.now() < until) {
+          await nap(Math.min(5000, Math.max(250, Number(e.retryAfterMs) || 1000)));
+          try { await this.whenConnected(Math.max(1000, until - Date.now())); } catch { /* asked again: its answer says why */ }
+          tries--;
+          continue;
+        }
+        // (an older gateway refuses a parameter it does not know yet: asked again without it, remembered for the method)
+        const extra = tries < 4 ? unknownParams(e, p) : [];
+        if (!extra.length || !extra.every(k => optionalReadHint(method, p, k))) throw fail(e.gatewayCode || e.code || 'provider_error', String(e.message || e).slice(0, 400), { details: e.details });
+        const set = this.dropped.get(method) || new Set();
+        for (const k of extra) set.add(k);
+        this.dropped.set(method, set);
+        p = without(p, new Set(extra));
+      }
+    }
   }
   /** What the pages may know of this connection: its state and what the gateway said about itself (never a credential). */
   snapshot() {

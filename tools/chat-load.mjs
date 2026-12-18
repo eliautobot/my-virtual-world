@@ -59,7 +59,8 @@ if (o['fake-brain']) {
       const text = typeof last === 'string' ? last : Array.isArray(last) ? last.filter(p => p.type === 'text').map(p => p.text).join('\n') : '';
       const job = Number(/job-(\d+)/.exec(text)?.[1] || 0);
       const usage = { prompt_tokens: Math.round(b.length / 4), completion_tokens: PIECES };
-      if (!j.stream || !/In this chat you talk with/.test(sys)) {   // anything else (a resident's short answer): JSON at once
+      // Match the request we submitted, not the wording of one chat mode's system prompt.
+      if (!j.stream || !job) {   // anything else (a resident's short answer): JSON at once
         res.setHeader('content-type', 'application/json');
         res.end(JSON.stringify({ model: j.model, choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ reply: 'Hi.' }) } }], usage }));
         return;
@@ -245,6 +246,7 @@ async function main() {
     if (o.json) fs.writeFileSync(o.json, JSON.stringify(report, null, 2));
     const checks = {
       'every answer ended (none lost, none refused, no errors)': lost.length === 0 && refused === 0 && other.length === 0,
+      'each completed reply used the streaming fixture': ok.length > 0 && ok.every(r => atBrain.has(r.job)),
       'every answer exact, the hidden part never shown': wrong.length === 0 && ok.length > 0,
       'every transcript holds every answer': transcriptWrong === 0,
       'Stop ends the answer within 1 s (p99), keeps what was written': stopped.length > 0 && stats(stopMs).p99 < 1000 && stopWrong.length === 0,

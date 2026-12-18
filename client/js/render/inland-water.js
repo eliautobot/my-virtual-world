@@ -117,6 +117,7 @@ float detailEnergy=clamp(.15+length(uWind.xz)*.09+shear*.13+fluidMeta.r*.5,.15,1
 #endif
 slope+=rippleAt(vWaterPos.xz,vBaseLevel).gb*smoothstep(.02,.35,dep)*vJoin*(1.-fluidWeight);
 float mkF,mkA;vec2 mkS;mkAt(vWaterPos.xz,mkF,mkA,mkS);slope+=mkS;
+float bodyFoam=mkBody(vWaterPos.xz,vBaseLevel,px,uTime,slope);
 vec3 waterNormal=normalize(vec3(-slope.x,1.,-slope.y));
 // No ubiquitous scrolling white stripes: concentration is born from energetic
 // compression, advected by the conservative flux, then stretched and decayed.
@@ -124,7 +125,7 @@ float wFoam=inlandFroth(vWaterPos.xz,localVelocity,uRiverFlowTime,px,fluidMeta.r
 #ifndef INLAND_RIVER
  wFoam=max(wFoam,smoothstep(.35,.85,caps)*.18);
 #endif
-wFoam=clamp(max(wFoam,mkFoam(vWaterPos.xz,mkF,px,uTime,mkA,vBaseLevel)),0.,1.);
+wFoam=clamp(max(wFoam,max(bodyFoam,mkFoam(vWaterPos.xz,mkF,px,uTime,mkA,vBaseLevel))),0.,1.);
 float sediment=mix(uRiverSediment*.2,fluidState.a,fluidWeight);
 float baseOpacity=waterOpacity(dep,normalize(cameraPosition-vWaterPos).y,1.);
 float wBody=max(baseOpacity,max(wFoam*.95,mkA*.6));

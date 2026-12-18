@@ -32,8 +32,20 @@ mat4 chFetch(int fr, int b) {
   vec4 r2 = texelFetch(uAnim, ivec2((i + 2) % W, (i + 2) / W), 0);
   return mat4(r0.x, r1.x, r2.x, 0.0, r0.y, r1.y, r2.y, 0.0, r0.z, r1.z, r2.z, 0.0, r0.w, r1.w, r2.w, 1.0);
 }
-// (a clip's length is stored negative when the arm calibration is left off for it: charClips.js TRIPO_EXACT)
-float chRigK(int c) { return chClip(c).y < 0.0 ? 0.0 : 1.0; }
+// Shared by bodies, clothing, shadows and props. xyz moves a free hand;
+// w is shoulder-only travel that must die away before a fixed grip.
+uniform vec4 uWidths[${Math.ceil(NCL / 4)}];
+uniform float uBaseX;
+vec4 chArmFit(int c, vec3 rig) {
+  float width = uWidths[c >> 2][c & 3];
+  if (chClip(c).y < 0.0) return vec4(0., 0., 0., width);
+  return vec4(width + (rig.x - uBaseX), rig.yz, 0.);
+}
+vec4 chFit(vec4 anim, float weight, vec3 rig) {
+  vec4 a = chArmFit(int(anim.x + 0.5), rig);
+  if (weight > 0.003) a = mix(a, chArmFit(int(anim.z + 0.5), rig), weight);
+  return a;
+}
 mat4 chBoneAt(int c, float phase, int b) {
   vec2 cl = chClip(c);
   float L = abs(cl.y);

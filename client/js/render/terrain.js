@@ -7,6 +7,7 @@ import { laysOwnGround } from '/shared/world-modules.js';
 import * as THREE from 'three';
 import { wearUniforms, wearGLSL } from './tyre-wear.js';
 import { GU, wettable } from './scene.js';
+import { focusBed } from './bed-tessellation.js';
 import { terrainChannel } from './terrain-channel.js';
 import { beginPool, selectRoot, finishPool } from './scatter-stream.js';
 import { Ocean, shoreFoam, underwater } from './water.js';
@@ -22,6 +23,7 @@ import { rf } from '../core/render-flags.js';
 import { bakeGround } from './ground-bake.js';
 import { countrysideMaterial, countrysideMesh, COUNTRYSIDE_R, SMALL_K } from './countryside.js';
 import { meadowPlant } from './meadow.js';
+import { meadowFlow } from './biome-light.js';
 import { woodline, woodlineAtlas, woodlineShader, WOODLINE_PROJECT } from './woodline.js';
 import { coconutPalm } from './palm.js';
 import { palmMap } from './palm-atlas.js';
@@ -323,12 +325,16 @@ export class Terrain {
     if (cc?.swimView) {
       const under = this.ground.under?.(p.x,p.z,p.y);
       h = (under?.h ?? this.ground.height(p.x,p.z)) + .21;
-      const water = under ? under.water : this.ground.water(p.x,p.z);
-      const level = water?.kind === 'sea' ? this.sea.coast?.surfaceAt(p.x,p.z,water.level) ?? water.level : water?.level;
-      if (!held && water && cc.aim.y < level - .2 && p.y > level - .18) {
-        p.y = level - .18;
-        if (!fp) camera.lookAt(cc.aim);
-        camera.updateMatrixWorld();
+      // A swimming chase arm has already eased through the waterline.
+      // Only other views (e.g. the locked line) need the hard lens cap.
+      if (cc.waterPitch == null && !held) {
+        const water = under ? under.water : this.ground.water(p.x,p.z);
+        const level = water?.kind === 'sea' ? this.sea.coast?.surfaceAt(p.x,p.z,water.level) ?? water.level : water?.level;
+        if (water && cc.aim.y < level - .2 && p.y > level - .18) {
+          p.y = level - .18;
+          if (!fp) camera.lookAt(cc.aim);
+          camera.updateMatrixWorld();
+        }
       }
     }
     if (p.y < h) {
@@ -421,7 +427,7 @@ export class Terrain {
         Object.assign(sh.uniforms, this.uNat, { uWind: GU.uWind, uTime: GU.uTime, uSway: GU.uSway });
         if (stalk || reach) sh.uniforms.uNatR = { value: reach || cropReach };
         if (grass) Object.assign(sh.uniforms, wearUniforms);
-        sh.vertexShader = (fringe ? 'attribute float aEnd;\n' : '') + (grass ? wearGLSL : '') + 'attribute float aTint;\nattribute float aBorn;\nuniform vec4 uWind, uSway;\nuniform float uTime, uNatR, uNatNow;\nuniform vec3 uNatCam;\nvarying float vNatFade;\n' + sh.vertexShader
+        sh.vertexShader = (sway === 'sea' ? meadowFlow : '') + (fringe ? 'attribute float aEnd;\n' : '') + (grass ? wearGLSL : '') + 'attribute float aTint;\nattribute float aBorn;\nuniform vec4 uWind, uSway;\nuniform float uTime, uNatR, uNatNow;\nuniform vec3 uNatCam;\nvarying float vNatFade;\n' + sh.vertexShader
           .replace('#include <color_vertex>', `vColor = vec4(1.0); vColor.rgb *= color;
             #ifdef USE_INSTANCING_COLOR
             vColor.rgb *= mix(vec3(1.0), instanceColor.rgb, aTint);
@@ -450,11 +456,30 @@ export class Terrain {
           vColor.rgb *= mix(vec3(1.0), vec3(0.83,0.71,0.50), bent);
           natP *= 1.0 - smoothstep(uNatR * 0.75, uNatR, natD);` : ''}
           vec4 mvPosition = instanceMatrix * vec4(natP, 1.0);
+          ${reef?`
+            vReefFoot=aReefFoot;
+            vReefRest=mat3(instanceMatrix)*natP;
+            if(aReefFoot>.5){
+              vec3 p=(modelMatrix*mvPosition).xyz;
+              float span=length(instanceMatrix[0].xyz);
+              mvPosition.xyz+=normalize(mat3(instanceMatrix)*normal)*(.56*wallOffset(p,cameraPosition,span));
+            }`:''}
           ${horizon ? WOODLINE_PROJECT : ''}
           #else
           vec4 mvPosition = vec4(natP, 1.0);
+          ${reef?'vReefFoot=0.;vReefRest=natP;':''}
           #endif
-          ${sway ? `// Wind travels across groves; broad bending respects anchored bases and has a storm limit.
+          ${sway === 'sea' ? `
+          // Match the surrounding reef even for randomly turned tufts.
+          #ifdef USE_INSTANCING
+          float bladeY=max(0.,natP.y);
+          vec2 rootXZ=(modelMatrix*vec4(mvPosition.xyz,1.)).xz;
+          vec2 drift=meadowFlow(rootXZ,uWind,uTime,bladeY,6.*aTint);
+          float extent=bladeY*length(instanceMatrix[1].xyz);
+          vec2 bow=drift*extent*(.25+.62*bladeY);
+          mvPosition.xz+=bow;
+          mvPosition.y-=.5*dot(bow,bow)/max(.01,extent);
+          #endif` : sway ? `// Wind travels across groves; broad bending respects anchored bases and has a storm limit.
           float hgt = max(natP.y - ${grass ? '0.0' : '0.35'}, 0.0);
           vec2 wdir = uWind.xz / max(uWind.w, 0.1);
           float ph = dot(mvPosition.xz, vec2(0.13, 0.09));
@@ -521,7 +546,7 @@ export class Terrain {
       reed: { near: M.reed.near, mat: grassy, grass: true, share: 0.25 },
       lily: { near: M.lily.near, mat: grassy, grass: true, share: 0.2 },
       // (under water: seen only close by)
-      seagrass: { near: M.seagrass.near, mat: grassy, grass: true, share: 0.3 },
+      seagrass: { near: M.seagrass.near, mat: natural({ sway:'sea', grass:true }), grass: true, share: 0.3 },
       // the reefs' colonies (render/terrain.worker.js reefAt), seen only close by through the water
       coralBranch: { near: M.coralBranch.near, far: M.coralBranch.far, mat: reef, share: 0.04, reach: 220, lodR: 65 }, coralBrain: { near: M.coralBrain.near, far: M.coralBrain.far, mat: reef, share: 0.04, reach: 220, lodR: 65 },
       coralTable: { near: M.coralTable.near, far: M.coralTable.far, mat: reef, share: 0.04, reach: 220, lodR: 65 }, coralFan: { near: M.coralFan.near, far: M.coralFan.far, mat: reef, share: 0.04, reach: 220, lodR: 65 }, coralTube: { near: M.coralTube.near, far: M.coralTube.far, mat: reef, share: 0.04, reach: 220, lodR: 65 },
@@ -796,7 +821,7 @@ export class Terrain {
     // Keep the existing terrain LOD/upload budgets; optical absorption, not missing geometry, hides deep ground.
     const hidden = false;
     mesh.visible = true;
-    const tile = { key: m.id, level: m.level, tx: m.tx, tz: m.tz, x0: m.x0, z0: m.z0, S, mesh, fade, hole, sc: m.scatter || null, hab: m.hab || null, allWater: m.allWater, tris: hidden ? 0 : m.n * m.n * 2 };
+    const tile = { key: m.id, n:m.n, level: m.level, tx: m.tx, tz: m.tz, x0: m.x0, z0: m.z0, S, mesh, fade, hole, sc: m.scatter || null, hab: m.hab || null, allWater: m.allWater, tris: hidden ? 0 : m.n * m.n * 2 };
     hole.rect.value.set(m.x0, m.z0, S, 0);
     tile.lastShown = performance.now() / 1000;
     tile.wi = m.wi;   // the worker that keeps its heights (for the second step)
@@ -822,9 +847,10 @@ export class Terrain {
     const floor = cam.y > 300 && this.ground ? this.ground.island.height(cam.x, cam.z) : 0;
     const heightGap = Math.max(0, cam.y - Math.max(300, floor + 75));
     const out = [], c = this.cfg, b = this.bounds(), split = c.split * splitK, was = own ? this._split : null, now = own ? new Set() : null;
-    const visit = (level, tx, tz) => {
+    const outside = (x,z,size) => x > b.x1 || x+size < b.x0 || z > b.z1 || z+size < b.z0;
+    const visit = (level, tx, tz, offshore = false) => {
       const S = CHUNK_M * 2 ** level, x0 = tx * S, z0 = tz * S;
-      if (x0 > b.x1 || x0 + S < b.x0 || z0 > b.z1 || z0 + S < b.z0) return;
+      if (outside(x0,z0,S) !== offshore) return;
       // Entirely under the city (its own ground covers it): nothing to draw.
       const H = this.hole; if (H && x0 >= H.x0 && x0 + S <= H.x1 && z0 >= H.z0 && z0 + S <= H.z1) return;
       const dx = Math.max(x0 - cam.x, 0, cam.x - (x0 + S)), dz = Math.max(z0 - cam.z, 0, cam.z - (z0 + S)), dy = heightGap;
@@ -835,6 +861,17 @@ export class Terrain {
     };
     const S = CHUNK_M * 2 ** ROOT_LEVEL;
     for (let tx = Math.floor(b.x0 / S); tx <= Math.floor(b.x1 / S); tx++) for (let tz = Math.floor(b.z0 / S); tz <= Math.floor(b.z1 / S); tz++) visit(ROOT_LEVEL, tx, tz);
+    // The island's pinned cover ends at the shelf, but the seabed continues.
+    // Request a moving apron of leaf tiles outside that rectangle. It can be
+    // evicted normally and never expands either the minimap or the pinned set.
+    // One tile radius covers the full underwater view plus a travel margin,
+    // well inside even Low's parent split distance, so no coarse overlap.
+    if (cam.y < this.params.seaLevel + 6) {
+      const size = CHUNK_M * 2 ** c.minLevel;
+      const x = Math.floor(cam.x / size), z = Math.floor(cam.z / size);
+      for (let i=x-1; i<=x+1; i++) for (let j=z-1; j<=z+1; j++)
+        visit(c.minLevel, i, j, true);
+    }
     if (own) this._split = now;
     return out;
   }
@@ -980,6 +1017,7 @@ export class Terrain {
       this.cacheChanged = false;
       this.evict(this.shown, plan);
     }
+    focusBed(this,cam);
     if (this.scatterChanged) this.syncScatter(cam);
     const moved = p => p && Math.hypot(cam.x-p.x, cam.z-p.z, cam.y-p.y);
     if (moved(this.fullPoolAt) > (this.cfg.silhouettes ? 9 : 11)) {
@@ -1218,6 +1256,7 @@ export class Terrain {
   }
   /** A tile's meshes, its own materials and its ground map. */
   disposeTile(t) {
+    if(t.bed){t.bed.dispose();this.bedTiles.delete(t);t.bed=null;}
     this.group.remove(t.mesh);
     this.fades.delete(t.key); this.dfades.delete(t.key);
     this.disposeGround(t.mesh); t.hole?.tex.value.dispose();

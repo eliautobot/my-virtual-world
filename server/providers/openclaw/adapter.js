@@ -1,4 +1,5 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+// My Virtual Office. Copyright (c) 2026 My Virtual Office. Upstream: GNU AGPL-3.0. This edition: PolyForm Noncommercial 1.0.0 by permission (see LICENSE).
 // The OpenClaw adapter (docs/features/agent-providers.md): runs in the provider helper process (../host-main.mjs) and
 // keeps one live connection per OpenClaw connection (./link.js). Every call carries the connection's settings and
 // credentials; the connection is (re)built from them when they change.
@@ -14,12 +15,21 @@ import net from 'node:net';
 import WebSocket from 'ws';
 import { BUILTIN_MANIFESTS } from '../manifest.js';
 import { privateAddress } from '../models.js';
-import { GatewayLink, KIND } from './link.js';
+import { GatewayLink, KIND, dialUrl } from './link.js';
 import { LinkChat } from './chat.js';
+import { canReview } from './reviews.js';
+import { nativeProjects, createProjectChat } from './projects.js';
+import { projectCall, PROJECT_CALLS } from './project-manager.js';
+import { profileCall } from './profiles.js';
+import { branchCall } from './branches.js';
+import { publicationCall } from './publication.js';
+import { workspaceCall, WORKSPACE_WRITES } from './workspace.js';
+import { maintenance } from './maintenance.js';
+import { inspectSession } from './inspect.js';
 import { LinkActivity } from './activity.js';
 import { LinkTasks } from './tasks.js';
 import { LinkBrowser } from './browser.js';
-import { menuCall } from './menu.js';
+import { menuCall, ADAPTER_WRITE } from './menu.js';
 import { filesCall } from './files.js';
 
 const manifest = BUILTIN_MANIFESTS.find(m => m.id === KIND);
@@ -62,9 +72,10 @@ async function linkFor({ connectionId, config = {}, secrets = {}, allowPrivate =
       await l.stop();
       throw fail('address_not_public', 'Your own provider connection must use a public address', { fix: 'A gateway on this machine or the local network is added by an administrator for the whole installation.' });
     }
+    l.dial = allowPrivate === true ? await dialUrl(cfg.url) : cfg.url;   // (a name for a private address: the address, as OpenClaw's client takes ws:// only there)
     l.checked = where;
   }
-  l.configure(cfg, secrets);
+  l.configure(l.dial && l.dial !== cfg.url ? { ...cfg, dialUrl: l.dial } : cfg, secrets);
   return l;
 }
 async function publicOrAllowed(url, allowPrivate) {
@@ -156,14 +167,19 @@ const adapter = {
   async agents(p) {
     const l = await linkFor(p);
     const r = await l.request('agents.list', {});
-    const list = (Array.isArray(r && r.agents) ? r.agents : []).filter(a => a && typeof a.id === 'string' && a.id && a.kind !== 'system').slice(0, 200);
+    if (!Array.isArray(r?.agents) || r.agents.some(a => typeof a?.id !== 'string' || !a.id.trim() || a.id.length > 120))
+      throw fail('incompatible', 'OpenClaw returned an invalid agent list. Existing desks were kept.');
+    const list = r.agents.filter(a => a.kind !== 'system');
+    if (list.length > 200) throw fail('too_large', 'OpenClaw returned more than 200 agents. Existing desks were kept.');
     const ids = l.offers('agent.identity.get') ? await pooled(list.map(a => () => l.request('agent.identity.get', { agentId: a.id }, { timeoutMs: 8000 })), 4) : [];
     return { defaultId: r && r.defaultId ? String(r.defaultId) : null,
       agents: list.map((a, i) => {
         const id = ids[i] || {}, cfg = a.identity || {};
         // (a name OpenClaw only made up — its generic default, "Assistant" — gives way to the one in its list, else its id:
-        // two agents with no name of their own stay told apart)
-        const name = (id.name && id.nameSource !== 'default' && id.name) || cfg.name || a.name || a.id;
+        // two agents with no name of their own stay told apart; an older gateway, 2026.7.x, sends no nameSource: there the
+        // default is known by that name)
+        const madeUp = id.nameSource ? id.nameSource === 'default' : id.name === 'Assistant';
+        const name = (id.name && !madeUp && id.name) || cfg.name || a.name || a.id;
         return { id: a.id.slice(0, 120), name: String(name).slice(0, 60), emoji: String(id.emoji || cfg.emoji || '').slice(0, 32) };
       }) };
   },
@@ -175,10 +191,27 @@ const adapter = {
   // ---------------------------------------------------------------- the chat (./chat.js)
   async run(p) { return (await linkFor(p)).chat.run(p); },
   async stop(p) { return (await linkFor(p)).chat.stop(p); },
-  async stopSession(p) { return (await linkFor(p)).chat.stopSession(p); },
   async approve(p) { return (await linkFor(p)).chat.approve(p); },
+  async stopSession(p) { return (await linkFor(p)).chat.stopSession(p); },
   async history(p) { return (await linkFor(p)).chat.history(p); },
   async models(p) { return (await linkFor(p)).chat.models(p); },
+  async branch(p) { return (await linkFor(p)).chat.branch(p); },
+  async archive(p) { return (await linkFor(p)).chat.archive(p); },
+  async stopObserved(p) { return (await linkFor(p)).chat.stopObserved(p); },
+  async steerNow(p) { return (await linkFor(p)).chat.steerNow(p); },
+  async dismissInput(p) { return (await linkFor(p)).chat.dismissInput(p); },
+  async nativeProjects(p) { return nativeProjects(await linkFor(p), p); },
+  async createProjectChat(p) { return createProjectChat(await linkFor(p), p); },
+  async features(p) {
+    const link = await linkFor(p);
+    if (!link.hello) return null;
+    const can = m => link.offers(m);
+    return { nativeProjects: p.config?.access !== 'chat' && link.grants('operator.admin') &&
+        ['projects.list','sessions.create','sessions.describe'].every(can),
+      branch: can('sessions.describe') && can('sessions.create'), archive: can('sessions.describe') && can('sessions.patch'), titles: can('sessions.describe') && can('sessions.patch'),
+      stop: can('chat.abort'), models: can('models.list') && can('sessions.patch'), effort: can('sessions.patch'),
+      commands: can('commands.list'), observe: can('sessions.messages.subscribe'), queue: can('chat.send') };
+  },
   async sessions(p) { return (await linkFor(p)).chat.sessions(p); },
   async patchSession(p) { return (await linkFor(p)).chat.patchSession(p); },
   async deleteSession(p) { return (await linkFor(p)).chat.deleteSession(p); },
@@ -230,7 +263,22 @@ const adapter = {
 
   // ---------------------------------------------------------------- the sub-menu (./menu.js)
   /** One of the sub-menu's calls: { method, params } — only the listed ones; no secret's value comes back. */
-  async menu(p) { return menuCall(await linkFor(p), String(p.method || ''), p.params || {}); },
+  async menu(p) {
+    if (p.config?.access === 'chat' && ADAPTER_WRITE.includes(p.method))
+      throw fail('chat_only', 'This connection has Chat only access.');
+    const link = await linkFor(p);
+    if (PROJECT_CALLS.includes(p.method)) return projectCall(link, p.method, p.params || {}, p.config?.access);
+    if (p.method === 'profile.list' || p.method === 'profile.rename') return profileCall(link, p.method, p.params || {}, p.config?.access);
+    if (p.method === 'session.listBranches' || p.method === 'session.switchBranch') return branchCall(link, p.method, p.params || {}, p.config?.access);
+    if (p.method === 'session.publishStatus') return publicationCall(link, p.method, p.params || {}, p.config?.access);
+    if (p.method === 'session.readFile' || WORKSPACE_WRITES.includes(p.method)) {
+      return workspaceCall(link, p.method, p.params || {}, p.config?.access);
+    }
+    if (p.method === 'system.maintenance') return maintenance(link, p.config?.access);
+    if (p.method === 'session.inspect') return inspectSession(link, p.params || {});
+    if (p.method === 'connection.info') return { ...link.snapshot().gateway, review: canReview(link), available: link.hello?.features?.methods || [] };
+    return menuCall(link, String(p.method || ''), p.params || {});
+  },
   /** Its agent's own computer in the owner's PC (./files.js): { op, agentId, … }; a change needs Full access. */
   async files(p) {
     const op = String(p.op || '');

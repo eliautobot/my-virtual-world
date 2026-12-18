@@ -82,6 +82,11 @@ const EXPECTED = {
   'POST /api/connections/share': ['member', false], 'POST /api/connections/unshare': ['member', false],
   'POST /api/connections/test': ['member', false], 'POST /api/connections/refresh': ['member', false], 'POST /api/connections/discover': ['member', false],
   // WP2.2 chat contract (C11, C14, C53, C119): chat.use decides who chats; the agent, session, run and attachment are checked per object.
+  'POST /api/chat-sessions/open': ['member', false], 'POST /api/providers/openclaw/input': ['member', false],
+  'GET /api/providers/openclaw/projects': ['member', false], 'POST /api/providers/openclaw/projects/chat': ['member', true],
+  'POST /api/chat/attachments/start': ['member', false], 'POST /api/chat/attachments/status': ['member', false],
+  'POST /api/chat/attachments/finish': ['member', false], 'POST /api/chat/attachments/cancel': ['member', false],
+  'POST /api/chat/attachments/chunk': ['member', false],
   'GET /api/chat-sessions': ['member', false], 'POST /api/chat-sessions/create': ['member', false], 'POST /api/chat-sessions/switch': ['member', false],
   'POST /api/chat-sessions/rename': ['member', false], 'POST /api/chat-sessions/delete': ['member', false],
   'POST /api/providers/runs': ['member', false], 'GET /api/providers/runs/events': ['member', false], 'POST /api/providers/interrupt': ['member', false],

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { clearSight, OceanAtlas, worldPoint, localPoint, escapeCourse, ledgeY, ledgeAt, vault, roof, soffit } from '../client/js/render/ocean-habitat.js';
 import { SPECIES, residents, schoolFrame, swimResident } from '../client/js/render/ocean-residents.js';
-import { reefShapes, cavernSkin } from '../client/js/render/ocean-shapes.js';
+import { meadow, reefShapes, cavernSkin } from '../client/js/render/ocean-shapes.js';
 import { wetDirection, seaVolume } from '../client/js/render/reef-light.js';
 import { resetSwim, startDive, swimHeight } from '../client/js/player/swim-motion.js';
 
@@ -127,6 +127,41 @@ test('all ten residents animate and stay between the bed and surface across a da
   }
   assert.deepEqual([...names].sort(),Object.keys(SPECIES).sort());assert.ok(actions.size>14);
 });
+test('eelgrass retains each pinned sheath and tip across all three detail levels',()=>{
+  const a=new THREE.Vector3(),b=a.clone(),c=a.clone();
+  let reference;
+  for(const [lite,close,budget] of [[true,false,1300],[false,false,2200],[false,true,6500]]){
+    const g=meadow(lite,close);
+    const {position:p,shape,normal,aRibbon:r}=g.attributes;
+    assert.ok(g.index.array instanceof Uint16Array && g.index.count<=budget*3);
+    assert.equal(r.count,p.count);
+    assert.ok(r.array.every(Number.isFinite));
+    const tips=[],roots=[];
+    for(let i=0;i<p.count;i++){
+      if(r.getY(i)===0){
+        assert.equal(shape.getX(i),0);
+        if(r.getX(i)===-1 && p.getY(i)<-.1)roots.push(p.getX(i),p.getZ(i));
+      }
+      if(r.getY(i)===1){
+        assert.ok(shape.getX(i)>0 && r.getX(i)===0);
+        tips.push(p.getX(i),p.getY(i),p.getZ(i),r.getZ(i));
+      }
+      assert.ok(a.fromBufferAttribute(normal,i).lengthSq()>.99);
+    }
+    assert.equal(roots.length,280);
+    assert.equal(tips.length,560);
+    if(!reference)reference={roots,tips};
+    else assert.deepEqual({roots,tips},reference);
+    for(let i=0;i<g.index.count;i+=3){
+      a.fromBufferAttribute(p,g.index.getX(i));
+      b.fromBufferAttribute(p,g.index.getX(i+1));
+      c.fromBufferAttribute(p,g.index.getX(i+2));
+      assert.ok(b.sub(a).cross(c.sub(a)).lengthSq()>1e-15);
+    }
+    g.dispose();
+  }
+});
+
 test('finite indexed original meshes and distinct silhouettes, no external assets',()=>{
   const shapes=reefShapes();
   const c=find(ocean(),s=>s.cave);

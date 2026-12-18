@@ -105,7 +105,9 @@ test('actual fishing species cover the reef, open blue and abyss; net fish flee 
 });
 
 test('Furnace crabs live only on hot deep slopes; the squid needs room above the roof',()=>{
-  const s={x:0,z:1680,depth:103,sea:0,base:-91,id:3};
+  const s={x:0,z:2525,depth:362,sea:0,base:-351,id:3};
+  assert.ok(!occupied({...s,depth:103,base:-91},'crab'));
+  assert.ok(!occupied({...s,depth:300,base:-288},'crab'));
   assert.ok(occupied(s,'crab'));
   assert.ok(occupied(s,'squid'));
   assert.ok(!occupied({...s,z:1570},'crab'));
@@ -134,6 +136,54 @@ test('loaner choice is locked underwater; catch log keeps the longest length, no
   assert.ok(!l.select('deep',{diving:true}));assert.ok(l.select('deep',{diving:false}));
   assert.equal(l.record('grunt',.456),46);l.record('grunt',.32);
   assert.deepEqual(l.book.grunt,{n:2,best:46});
+});
+
+test('dive light: override the current automatic level, toggle directly, then restore automatic',()=>{
+  const l=diveLocker('lamp');
+  assert.equal(l.lamp,'auto');
+  assert.equal(l.lampPower(1),0);
+  assert.ok(!l.setLamp('on'));
+  for(const id of ['scout','deep']){
+    l.select(id);
+    assert.equal(l.lampPower(.79),.79);
+    l.toggleLamp();
+    assert.equal(l.lamp,'off');
+    assert.equal(l.lampPower(1),0);
+    l.toggleLamp();
+    assert.equal(l.lampPower(0),1);
+    l.setLamp('auto');
+    assert.equal(l.lampPower(0),0);
+    l.toggleLamp();
+    assert.equal(l.lamp,'on');
+    assert.ok(!l.setLamp('invalid'));
+    assert.equal(l.lamp,'on');
+    l.select('free');
+    assert.equal(l.lampPower(1),0);
+    l.select(id);l.setLamp('auto');
+  }
+});
+
+test('per-world lamp preference preserves prior kit and log records; bad preferences fall back to auto',()=>{
+  const desc=Object.getOwnPropertyDescriptor(globalThis,'localStorage');
+  const data=new Map([['mvw.diveKit.A',JSON.stringify({kit:'scout',book:{grunt:{n:2,best:46}},landed:{ray:{n:1}}})]]);
+  try{
+    Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{
+      getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v)
+    }});
+    const l=diveLocker('A');
+    assert.equal(l.lamp,'auto');l.setLamp('off');
+    const restored=diveLocker('A');
+    assert.equal(restored.lamp,'off');
+    assert.equal(restored.gear,KITS.scout);
+    assert.deepEqual(restored.book.grunt,{n:2,best:46});
+    assert.equal(restored.landed.ray.n,1);
+    assert.equal(diveLocker('B').lamp,'auto');
+    data.set('mvw.diveKit.A','{"kit":"deep","lamp":"broken"}');
+    assert.equal(diveLocker('A').lamp,'auto');
+  }finally{
+    if(desc)Object.defineProperty(globalThis,'localStorage',desc);
+    else delete globalThis.localStorage;
+  }
 });
 
 test('all new growths and jellyfish have finite colours and normals',()=>{

@@ -4,6 +4,9 @@
 import * as THREE from 'three';
 import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { ReefCanopy } from './reef-canopy.js';
+import { contactGLSL } from './water-contact.js';
+import { boiling,refraction,ventUniforms } from './vent-volume.js';
 import { marine, seaVolume } from './reef-light.js';
 import { atmosphereState } from '/shared/atmosphere.js';
 
@@ -81,13 +84,24 @@ float fogDensity(vec3 p){
 }
 vec3 fogLight(){return mix(vec3(.035,.047,.073),horizonColor*.78+vec3(.16),lighting.x)*(1.0-lighting.y*.3)+lighting.z*vec3(.65,.75,.9);}
 `;
-function volumeShader(q){return PREC+RAYS+FIELD+seaVolume(q.fogSteps)+`
+function volumeShader(q){return PREC+RAYS+FIELD+contactGLSL(q.fogSteps>=18?14:q.fogSteps>=12?9:6)+seaVolume(q.fogSteps)+boiling+`
 in vec2 vUv;layout(location=0)out vec4 volumeOut;layout(location=1)out vec4 distanceOut;
 void main(){
   vec3 ro,rd;rayAt(vUv,ro,rd);float end=rayEnd(vUv,ro);
   if(oceanDepth>0.){
     volumeOut=underwaterVolume(ro,rd,end);
-    distanceOut=vec4(packedDistance(end),0.,0.,1.);
+    float occlusion=1., shade=0.;
+    if(end<min(32.,oceanDepth/max(.001,rd.y))){
+      vec3 hit=ro+rd*end, bounce;
+      occlusion=contact(vUv,end,bounce);
+      float depth=max(0.,oceanDepth-rd.y*end);
+      shade=canopyShade(hit,true)*uWetSun.w*(1.-smoothstep(23.,36.,depth));
+      volumeOut.rgb+=bounce*(1.-.5*shade)*occlusion;
+    }
+    // No kelp shadows at abyssal depth: reuse those two channels for
+    // heat strength and its position instead of a third render target.
+    vec2 extra=oceanDepth>247.?convection(ro,rd,end,vUv,volumeOut):vec2(shade,0.);
+    distanceOut=vec4(packedDistance(end),occlusion,extra);
     return;
   }
   vec4 fog=vec4(0),clouds=vec4(0);float fogMean=0.0,cloudMean=0.0;
@@ -131,19 +145,58 @@ void main(){
   distanceOut=vec4(packedDistance(end),0,0,1);
 }`;}
 const COMPOSITE=PREC+RAYS+`
+uniform float oceanDepth;
 uniform sampler2D tDiffuse,tVolume,tVolumeDepth;uniform vec2 volumeSize;uniform float volumeEnabled;
+${refraction}
 in vec2 vUv;out vec4 outColor;
 void main(){
   if(volumeEnabled<.5){outColor=texture(tDiffuse,vUv);return;}
-  vec3 ro,rd;rayAt(vUv,ro,rd);float d=packedDistance(rayEnd(vUv,ro));
+  vec3 ro,rd;rayAt(vUv,ro,rd);
+  float hit=rayEnd(vUv,ro),d=packedDistance(hit);
+  // Compare lengths of water, not kilometres of empty space behind it.
+  // A distant frond and the far plane see the same complete sun path.
+  // Keep the full hit distance for heat refraction in the vent fields.
+  float reach=min(36.,oceanDepth/max(.001,rd.y));
+  float cap=oceanDepth>0. && oceanDepth<=247. ? packedDistance(reach) : 1.;
   vec2 p=vUv*volumeSize-.5,base=floor(p),f=fract(p);vec4 sum=vec4(0);float weights=0.0;
+  vec4 nearby=vec4(0.);float nearDepth=0.;
+  vec2 shadow=vec2(0.); vec2 hotPath=vec2(0.);
   for(int j=0;j<2;j++)for(int i=0;i<2;i++){
     vec2 offset=vec2(float(i),float(j)),uv=(base+offset+.5)/volumeSize;
-    float delta=abs(texture(tVolumeDepth,uv).r-d);
-    float w=(i==0?1.0-f.x:f.x)*(j==0?1.0-f.y:f.y)*exp(-delta*170.0);
-    sum+=texture(tVolume,uv)*w;weights+=w;
+    vec4 bounds=texture(tVolumeDepth,uv);
+    float delta=abs(min(bounds.r,cap)-min(d,cap));
+    float area=(i==0?1.0-f.x:f.x)*(j==0?1.0-f.y:f.y);
+    float w=area*exp(-delta*170.0);
+    vec4 tap=texture(tVolume,uv);
+    nearby+=area*tap;
+    nearDepth+=area*min(bounds.r,cap);
+    sum+=tap*w;weights+=w;shadow+=bounds.gb*w;
+    hotPath+=vec2(bounds.b,bounds.b*bounds.a)*w;
   }
-  vec4 volume=weights>.002?sum/weights:vec4(0);vec4 scene=texture(tDiffuse,vUv);
+  vec4 volume=weights>.002?sum/weights:vec4(0);vec2 st=vUv;
+  // A subpixel blade or fish can miss all four coarse depth samples.
+  // Recover just the in-scattered light from those same taps, not their
+  // shadow or refractive offset. Attenuate it for nearer silhouettes so
+  // distant haze cannot wash over a hand or a line close to the eye.
+  if(oceanDepth>0. && weights<.035){
+    float path=min(hit,reach);
+    float ref=min(reach,exp2(nearDepth*16.)-1.);
+    float portion=(1.-exp(-.11*path))/max(.0001,1.-exp(-.11*ref));
+    volume=mix(nearby*min(1.,portion),volume,smoothstep(.002,.035,weights));
+  }
+  if(oceanDepth>247.){
+    shadow.y=0.;
+    if(weights>.002 && hotPath.x>.001)
+      st=bentSample(vUv,ro,rd,d,vec2(hotPath.x/weights,hotPath.y/hotPath.x));
+  }
+  vec4 scene=texture(tDiffuse,st);
+  if(oceanDepth>0. && weights>.002){
+    shadow/=weights;
+    // Occluded sun leaves cooler diffuse sky light. Preserve emission.
+    vec3 tint=vec3(1.)-vec3(.83,.67,.48)*shadow.y;
+    float hot=smoothstep(.41,1.6,max(max(scene.r,scene.g),scene.b));
+    scene.rgb*=mix(tint*shadow.x,vec3(1.),hot*.66);
+  }
   outColor=vec4(scene.rgb*(1.0-volume.a)+volume.rgb,scene.a);
 }`;
 function noiseTexture(){
@@ -159,7 +212,8 @@ export class AtmospherePass extends Pass{
     this.noise=noiseTexture();this.environment=new THREE.DataArrayTexture(new Uint16Array(128*128*2*4),128,128,2);
     Object.assign(this.environment,{format:THREE.RGBAFormat,type:THREE.HalfFloatType,minFilter:THREE.LinearFilter,magFilter:THREE.LinearFilter,unpackAlignment:1});this.environment.needsUpdate=true;
     this.mapEpoch=-1;this.mapPending=false;this.centres=[null,null];this.requested=[false,false];this.seed=0;
-    this.u={...marine,oceanDepth:{value:0},seaClock:{value:0},tDepth:{value:null},invProjection:{value:new THREE.Matrix4()},cameraMatrix:{value:new THREE.Matrix4()},ortho:{value:0},noiseVolume:{value:this.noise},environment:{value:this.environment},terrainRects:{value:[new THREE.Vector4(),new THREE.Vector4()]},terrainReady:{value:new THREE.Vector2()},drift:{value:new THREE.Vector3()},seedOffset:{value:new THREE.Vector3()},sunDirection:{value:new THREE.Vector3(0,1,0)},sunColor:{value:new THREE.Color()},horizonColor:{value:new THREE.Color()},cloud:{value:new THREE.Vector4()},mist:{value:new THREE.Vector4()},climate:{value:new THREE.Vector4()},lighting:{value:new THREE.Vector4()}};
+    this.canopy=new ReefCanopy(stage.q.name);
+    this.u={...marine,...ventUniforms,...this.canopy.uniforms,tLit:{value:null},oceanDepth:{value:0},seaClock:{value:0},tDepth:{value:null},invProjection:{value:new THREE.Matrix4()},cameraMatrix:{value:new THREE.Matrix4()},ortho:{value:0},noiseVolume:{value:this.noise},environment:{value:this.environment},terrainRects:{value:[new THREE.Vector4(),new THREE.Vector4()]},terrainReady:{value:new THREE.Vector2()},drift:{value:new THREE.Vector3()},seedOffset:{value:new THREE.Vector3()},sunDirection:{value:new THREE.Vector3(0,1,0)},sunColor:{value:new THREE.Color()},horizonColor:{value:new THREE.Color()},cloud:{value:new THREE.Vector4()},mist:{value:new THREE.Vector4()},climate:{value:new THREE.Vector4()},lighting:{value:new THREE.Vector4()}};
     const hdr=stage.hdr??(stage.renderer.extensions.has('EXT_color_buffer_float')||stage.renderer.extensions.has('EXT_color_buffer_half_float'));
     const type=hdr?THREE.HalfFloatType:THREE.UnsignedByteType;
     this.target=new THREE.WebGLRenderTarget(2,2,{type,format:THREE.RGBAFormat,count:2,depthBuffer:false,minFilter:THREE.LinearFilter,magFilter:THREE.LinearFilter});
@@ -214,11 +268,14 @@ export class AtmospherePass extends Pass{
   render(renderer,writeBuffer,readBuffer){
     const camera=this.stage.camera;camera.updateMatrixWorld();this.u.invProjection.value.copy(camera.projectionMatrixInverse);this.u.cameraMatrix.value.copy(camera.matrixWorld);this.u.ortho.value=camera.isOrthographicCamera?1:0;this.u.tDepth.value=readBuffer.depthTexture;
     if(!readBuffer.depthTexture)throw new Error('Atmosphere requires the scene depth texture');
+    this.u.tLit.value=readBuffer.texture;
+    this.u.canopyPixel.value=0;
+    if(this.u.oceanDepth.value>0)this.canopy.render(renderer);
     if(this.enabled){this.quad.material=this.volumeMaterial;renderer.setRenderTarget(this.target);this.quad.render(renderer);}
     this.compositeMaterial.uniforms.volumeEnabled.value=this.enabled?1:0;
     this.compositeMaterial.uniforms.tDiffuse.value=readBuffer.texture;this.quad.material=this.compositeMaterial;renderer.setRenderTarget(this.renderToScreen?null:writeBuffer);this.quad.render(renderer);
   }
-  dispose(){this.disposed=true;this.target.dispose();this.noise.dispose();this.environment.dispose();this.volumeMaterial.dispose();this.compositeMaterial.dispose();this.quad.dispose();}
+  dispose(){this.disposed=true;this.canopy.dispose();this.target.dispose();this.noise.dispose();this.environment.dispose();this.volumeMaterial.dispose();this.compositeMaterial.dispose();this.quad.dispose();}
 }
 
 /** AA belongs to scene geometry, not fullscreen tone/fog/bloom quads. One reusable scene target replaces two

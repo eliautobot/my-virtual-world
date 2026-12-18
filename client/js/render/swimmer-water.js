@@ -1,5 +1,6 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
-import { bodyWater, braceAtRock, drift, floatLevel, rockFloor, swimDraft, waterPlane } from './swimmer-contact.js';
+import { helm, finDrive, swimSlide } from '../player/swim-dynamics.js';
+import { bodyWater, braceAtRock, drift, floatLevel, rockFloor, swimDraft, swimScale, waterPlane } from './swimmer-contact.js';
 
 // A torso is smaller than a hydraulic cell. Couple it as a moving drag
 // source, not a cell-sized dam: displace momentum sideways and entrain
@@ -37,6 +38,8 @@ export class SwimmerWater {
     this.fx = fx;
     this.tracks = new Map();
     this.routes = new Map();
+    this.breaths = [];
+    this.surfaceBodies = [];
   }
 
   // Stable per-body keys let swimmers share the boats' asynchronous GPU
@@ -64,10 +67,40 @@ export class SwimmerWater {
     for (const map of [this.tracks, this.routes]) {
       for (const [key, q] of map) if (now - q.time > .4) map.delete(key);
     }
+    this.breaths.length = 0;
+    this.surfaceBodies.length = 0;
     const { player: p, boating, driving, flight } = this.app;
+    // A jump is physical on shore but a visual transfer from the deck.
+    // Use the descending feet, not the earlier change of the seat reservation.
+    if (this.app.stage?.bubbles && p?.active && p.ctx===-1 && !boating?.active) {
+      const vault=boating?.transfer && !boating.transfer.climb;
+      const top=p.wet?.surface??p.wet?.level;
+      if(p.air || vault && p.extra.y>top){
+        let hit=this.fall?.hit && now-this.fall.at<.45;
+        // The walking controller waits for shoulder depth to switch to
+        // swimming. Air and foam start earlier, at first contact.
+        if(!hit && p.air && p.vy<0 && p.y<=top && top-p.wet.bed>.24){
+          this.splash(p.wet,p.x,p.z,p.vx||0,p.vz||0,Math.min(1.32,.36+.098*Math.hypot(-p.vy,p.vx||0,p.vz||0)));
+          this.lastPlunge=now;hit=true;
+        }
+        const old=this.fall;
+        const speed=vault && old?.deck && now>old.at?1/(now-old.at):0;
+        this.fall={x:p.x,z:p.z,at:now,vx:speed?Math.max(-4,Math.min(4,(p.extra.x-old.deck.x)*speed))||0:p.vx||0,
+          vz:speed?Math.max(-4,Math.min(4,(p.extra.z-old.deck.z)*speed))||0:p.vz||0,hit,
+          deck:vault?{x:p.extra.x,z:p.extra.z}:null};
+        if(vault){this.tracks.delete('local');return;}
+      }else if(this.fall){
+        const f=this.fall;
+        if(!f.hit && p.swim && p.wet && now-f.at<.45 && Math.hypot(f.x-p.x,f.z-p.z)<2){
+          this.splash(p.wet,p.x,p.z,f.vx,f.vz,1);
+          this.lastPlunge=now;
+        }
+        if(p.swim || now-f.at>.45)this.fall=null;
+      }
+    }else this.fall=null;
     if (p?.active && p.ctx === -1 && p.wet && !p.air && p.state !== 'drive' && !p.tween &&
         !boating?.active && !flight?.active && !driving?.id && !driving?.observedDriver) {
-      this.touch('local', p.x, p.y, p.z, p.yaw, p.wet, p.swim, p.speed, p.diving, p.swimTilt, p.swimPhase, p.floating);
+      this.touch('local', p.x, p.y, p.z, p.yaw, p.wet, p.swim, p.speed, p.diving, p.swimTilt, p.swimPhase, p.floating, p.extra?.app, p.extra?.diveKit);
     } else this.tracks.delete('local');
   }
 
@@ -84,7 +117,7 @@ export class SwimmerWater {
     const t = this.app.terrain, top = rockFloor(t, p.x, p.z);
     p.y = Math.max(p.y, top);
     const w = this.water(key,p.x,p.y,p.z,bodyWater(t, p.x, p.y, p.z, top));
-    if (w) this.touch(key, p.x, p.y, p.z, p.yaw, w, swim, moving ? 1.25 : 0, diving, 0, p.ph);
+    if (w) this.touch(key, p.x, p.y, p.z, p.yaw, w, swim, moving ? 1.25 : 0, diving, 0, p.ph, false, p.app, p.diveKit);
   }
 
   // Agents follow timed plans. Integrate a local current offset, easing back
@@ -124,14 +157,55 @@ export class SwimmerWater {
     const bracing = swim && moving && braceAtRock(t, x + dx, z + dz, yaw, w.level);
     const target = moving && !bracing ? 1 : 0;
     const prone = recent ? old.prone + (target - old.prone) * Math.min(1, this.dt * 6) : target;
-    this.routes.set(i, { x, z, dx, dz, time: this.now, level: w.level, prone });
+    const route={x,z,dx,dz,time:this.now,level:w.level,prone,yaw:recent?old.yaw:yaw,
+      turnRate:recent?old.turnRate:0,fins:recent?old.fins:null};
+    helm(route,yaw,this.dt);
+    this.routes.set(i,route);
     x += dx; z += dz;
     y = swim ? Math.max(w.bed, floatLevel(t, x, z, w) - swimDraft(this.app.S?.people?.[i]?.a, prone)) : w.bed;
-    this.touch(i, x, y, z, yaw, w, swim, moving ? 1.25 : 0, false);
-    return { x, y, z, swim, bracing };
+    const pos={x,y:y+.98,z};
+    const marine=this.app.oceanLife?.contacts;
+    if(swim && w.kind==='sea' && (t.oceanAtlas?.solids?.count || marine?.count)){
+      const from=recent?old.pos:{...pos};
+      if(swimSlide(t.oceanAtlas?.solids,from,pos,route.yaw,0,{flat:prone>.45,auto:true,surface:true,marine})){
+        x=pos.x;z=pos.z;route.dx=x-route.x;route.dz=z-route.z;
+      }
+    }
+    route.pos=pos;
+    const dt=Math.max(.001,this.dt);
+    const fins=finDrive(route,this.dt,recent?(x-old.pos.x)/dt:0,0,recent?(z-old.pos.z)/dt:0);
+    this.touch(i, x, y, z, route.yaw, w, swim, target ? 1.25 : 0, false, 0, undefined, false, i);
+    return { x, y, z, swim, bracing, yaw:route.yaw, fins };
   }
 
-  touch(key, x, y, z, yaw, w, swim, speed, diving, tilt = 0, phase, floating = false) {
+  splash(w,x,z,vx,vz,power,key='local') {
+    this.app.diveSound?.splash(key,{x,y:w.level,z},power,this.now);
+    const air=this.app.stage?.bubbles;
+    if(!air)return;
+    const t=this.app.terrain, h=floatLevel(t,x,z,w);
+    const current=drift(t,x,z,w,this.now,true);
+    air.plunge({...w,surface:h,flow:current},x,z,vx,vz,power);
+    const {marks,spray}=this.fx();
+    marks.splash(x,w.level,z,{r:1.76*power,life:1.43,amp:.046*power,lam:.47,foam:.12*power,
+      pr:.69*power,pfoam:.81*power,aer:power,plife:1.86});
+    for(let i=0;i<7;i++){
+      const a=(i+Math.random()*.81)*.898;
+      const u=Math.cos(a),v=Math.sin(a),d=.16+Math.random()*.21;
+      const eddy={x:u,z:v,vx:u*.74+vx*.24,vz:v*.74+vz*.24,u:current.x,v:current.z};
+      marks.splash(x+u*d,w.level,z+v*d,{eddy,r:0,amp:0,lam:.3,foam:0,life:.5,
+        pr:(.24+Math.random()*.33)*power,pfoam:.86*power,aer:.8,plife:1+Math.random()*1.68});
+      spray.crown?.(x+d*u,h-.061,z+d*v,.122+.11*Math.random(),(.31+.36*Math.random())*power,.37,.67);
+    }
+    spray.mist?.(x,h+.09,z,vx*.3,.92*power,vz*.3,.35,.59,.54*power);
+    for(let i=0;i<Math.ceil(power*191*air.density);i++){
+      const a=Math.random()*6.283,u=Math.cos(a),v=Math.sin(a),k=Math.random(),s=.39+Math.random()*1.48;
+      const radius=.16+Math.random()*.24;
+      spray.drop(x+u*radius,h+.03,z+v*radius,u*s+vx*.21,(.88+3.62*k)*power,v*s+vz*.21,
+        .002+.021*(1-k)**2,.75,h,{alpha:.87,bead:true});
+    }
+  }
+
+  touch(key, x, y, z, yaw, w, swim, speed, diving, tilt = 0, phase, floating = false, rig, kit) {
     const depth = (w.surface ?? w.level) - y;
     if (depth < .06 || (!diving && depth > 3.2) || (w.surface ?? w.level) - w.bed < .06 || !(this.dt > 0)) return;
     const last = this.tracks.get(key), age = this.now - (last?.time ?? this.now);
@@ -144,10 +218,44 @@ export class SwimmerWater {
     const next = { x, z, level: w.level, time: this.now, side: valid ? last.side : 1, at: valid ? last.at : this.now };
     next.phase = phase;
     next.diving = diving;
+    // The physical bubble clock and stroke phase drive sound too.
+    next.y = y; next.yaw = yaw; next.tilt = tilt; next.swim = swim; next.kit = kit; next.rig = rig;
     this.tracks.set(key, next);
     const under = diving || depth > 1.7;
     const stroke = floating ? 0 : swim ? Math.min(1, speed / 2.15) : Math.min(.6, Math.hypot(vx, vz) * .35);
+    // Horizontal speed alone misses fin strokes on a vertical descent.
+    next.stroke = diving && key==='local' ? Math.max(stroke,this.app.player?.fins?.drive || 0) : stroke;
+    const air=this.app.stage?.bubbles,local=key==='local';
+    if(air && diving && valid && !last.diving && depth<2.55 &&
+       (!local || this.now-(this.lastPlunge??-9)>1.25)){
+      this.splash(w,x,z,vx,vz,.52,key);
+    }
     if (diving && depth > 1.35) {
+      if(air){
+        // A short, irregular exhalation followed by a quiet inhalation.
+        // Count by elapsed time, not by frames. Free divers only leak a
+        // few beads; the two breathing sets vent throughout the dive.
+        const gear=kit==='deep'||kit==='scout';
+        const breath=next.breath=(valid && last.breath) || {age:0,total:0,period:2.93+Math.random()*.78};
+        breath.age+=this.dt*(1+stroke*.31);
+        if(breath.age>=breath.period){
+          breath.age-=breath.period;breath.period=2.91+Math.random()*.97;breath.total=0;
+        }
+        const u=breath.age/(gear?1.16:.39);
+        if(u<1){
+          const pulse=Math.sin(Math.PI*u)**.68*(.78+.22*Math.cos(u*17));
+          breath.total+=this.dt*air.density*(gear?115:34)*pulse;
+          const count=Math.floor(breath.total);
+          if(count){
+            breath.total-=count;
+            const t=this.app.terrain, flow=drift(t,x,z,w,this.now,true,true);
+            const cave=w.kind==='sea' && t.oceanAtlas?.section(x,z,0);
+            const ceiling=cave && y+1<cave.ceiling?cave.ceiling:undefined;
+            this.breaths.push({w:{...w,flow,ceiling},x,y,z,yaw,tilt,rig,kit:gear,vx,vz,local,count});
+          }
+        }
+        return;
+      }
       // A breath trail rises from head height; never agitate a distant
       // surface or stamp a white wake above a submerged player.
       const t = this.app.terrain, emit = t.rivers?.interactions?.userData.stroke;
@@ -162,6 +270,31 @@ export class SwimmerWater {
         }
       }
       return;
+    }
+    // A wake stamp lives in world space; the thin moving contact lip has
+    // to be rebuilt from the current pose, even between two arm entries.
+    // Do not spend the spray budget on continuous surface contact.
+    if (!under && Number.isFinite(yaw)) {
+      const cam=this.app.stage?.camera?.position;
+      const dist2=local ? -1 : cam ? (x-cam.x)**2 + (z-cam.z)**2 : 0;
+      if(dist2<28*28){
+        const goal=swim && (floating || speed>.22) ? 1 : 0;
+        const prior=valid ? last.prone??goal : goal;
+        next.prone=local && this.app.player?.swimMove!=null ? this.app.player.swimMove :
+          prior+(goal-prior)*(1-Math.exp(-this.dt*6));
+        const look=local ? this.app.player?.look?.app :
+          typeof rig==='number' ? this.app.S?.people?.[rig]?.a : rig;
+        next.size=Math.max(.75,Math.min(1.24,swimScale(look)));
+        next.strength=swim ? 1 : Math.min(.8,depth*.92);
+        next.dist2=dist2;
+        const bodies=this.surfaceBodies;
+        let i=bodies.length;
+        while(i && dist2<bodies[i-1].dist2)i--;
+        if(i<4){
+          bodies.splice(i,0,next);
+          if(bodies.length>4)bodies.pop();
+        }
+      }
     }
     if (w.kind === 'sea' && !under) {
       this.app.terrain.sea?.coast?.addSwimmer(x,z,vx,vz,Math.min(1,depth),stroke);
@@ -201,11 +334,13 @@ export class SwimmerWater {
       const eddy = { x:sn, z:cs, vx:cs*push-sn*back, vz:-sn*push-cs*back, u:flow.x*.76, v:flow.z*.76 };
       marks.splash(sx,contact.level,sz,{
         eddy, r:0, life:.72, amp:.002+.004*power, lam:.35, foam:0,
-        pr:width, pfoam:power*(heel ? .67 : 1.04), aer:power*.76, plife:1.1+.65*power
+        pr:width, pfoam:power*(heel ? .46 : .77), aer:power*.67, plife:.92+.63*power
       });
       // Keep a little aeration at the hip trailing each arm, not just
       // the two distant bands drawn by a hand entry and the kick.
-      if (emit && (contact.kind !== 'sea' || t.sea?.coast)) {
+      if(air){
+        air.churn({...contact,flow},sx,h,sz,eddy.vx,eddy.vz,power);
+      }else if (emit && (contact.kind !== 'sea' || t.sea?.coast)) {
         emit(sx,sz,waterPlane(t,sx,sz,contact),vx, vz,power,
           contact.slope,contact.flow?.x,contact.flow?.z,contact.kind==='sea'?t.sea.coast:null);
       }
@@ -245,6 +380,17 @@ export class SwimmerWater {
   }
 
   finish() {
+    // Clear in the very frame a body dives, boards or disappears, even
+    // though its shed eddies are still dispersing in the marks map.
+    if(this.surfaceBodies.length || this.hadBodies){
+      this.fx()?.marks?.bathers?.(this.surfaceBodies);
+      this.hadBodies=!!this.surfaceBodies.length;
+    }
+    const air=this.app.stage?.bubbles;
+    if(air){
+      for(const q of this.breaths)air.exhale(this.app,q);
+      air.update(this.dt,this.app.terrain);
+    }
     if (this.changed) this.app.terrain.rivers.fluid.solver.core.sync();
     this.changed = false;
   }

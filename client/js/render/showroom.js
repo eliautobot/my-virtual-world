@@ -413,6 +413,7 @@ export function createSalon(m, B, root, ground) {
   const centre = { ...ROTUNDA, model: 'apex', yaw: 0.9 };
   const rows = [centre, ...exhibits.map((x) => ({ ...x, y: 0.087 }))];
   function release(d) {
+    if (d === inspected) inspect(null);
     d.car?.dispose();
     d.car = null;
     if (d.shade) {
@@ -465,6 +466,16 @@ export function createSalon(m, B, root, ground) {
   // physical cabin under the actual Seats & doors camera on either stand.
   const I = new T.Matrix4(), at = new T.Vector3();
   const cabin = new Z32Cabin(hall, { value: 0 });
+  const separateCabin = (row) => row.model === 'z32' || !!row.car.asset.cockpit?.gt;
+  // The normal player camera is restored before the lot update, and the
+  // preview camera is positioned afterwards. Distance to the player is not
+  // a reliable way to identify the car on screen (especially at the desk).
+  let inspected = null;
+  function inspect(row) {
+    inspected = row;
+    cabin.preview(row && separateCabin(row) ? row.car : null);
+    row?.car.precision?.update(0);
+  }
 
   return {
     root,
@@ -473,6 +484,15 @@ export function createSalon(m, B, root, ground) {
     centre,
     B,
     m,
+    inspect,
+    get interiorStatus() {
+      if (!inspected) return '';
+      const { car } = inspected;
+      const separate = separateCabin(inspected);
+      if (separate ? cabin.mesh?.visible : !car.precision || car.precision.active) return '';
+      const retryAt = separate ? cabin.retryAt : car.asset.precision.retryAt;
+      return retryAt > performance.now() ? 'retry' : 'loading';
+    },
     choose(model) {
       if (!carSpec(model)) return;
       if (centre.model !== model) {
@@ -500,7 +520,9 @@ export function createSalon(m, B, root, ground) {
         const car = row.car;
         car.group.visible = true;
         if (car.precision && app.stage?.camera)
-          car.precision.update(car.group.getWorldPosition(at).distanceToSquared(app.stage.camera.position));
+          car.precision.update(
+            row === inspected ? 0 : car.group.getWorldPosition(at).distanceToSquared(app.stage.camera.position)
+          );
         if (row === centre && !app.salon?.active) row.yaw += Math.min(0.08, dt) * 0.19;
         car.group.rotation.y = row.yaw;
         let moved = false;
@@ -510,7 +532,9 @@ export function createSalon(m, B, root, ground) {
           moved = true;
         }
         if (moved) car.pose(I, row.doors, 0, 0, null, 0);
-        if ((row.model === 'z32' || car.asset.cockpit?.gt) && app.stage?.camera) {
+        if (inspected) {
+          if (row === inspected && separateCabin(row)) closest = car;
+        } else if (separateCabin(row) && app.stage?.camera) {
           const d = car.group.getWorldPosition(at).distanceToSquared(app.stage.camera.position);
           if (d < distance) {
             distance = d;

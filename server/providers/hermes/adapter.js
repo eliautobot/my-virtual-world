@@ -95,7 +95,11 @@ const adapter = {
   async agents(p) {
     const l = await linkFor(p);
     const r = await l.request('profiles.list', {});
-    const list = (r && Array.isArray(r.profiles) ? r.profiles : []).filter(x => x && typeof x.name === 'string' && x.name && x.role !== 'setup').slice(0, 200);
+    if (!Array.isArray(r?.profiles) || r.profiles.some(x => x?.role !== 'setup' &&
+        (typeof x?.name !== 'string' || !x.name.trim() || x.name.length > 120)))
+      throw fail('incompatible', 'Hermes returned an invalid profile list. Existing desks were kept.');
+    const list = r.profiles.filter(x => x.role !== 'setup');
+    if (list.length > 200) throw fail('too_large', 'Hermes returned more than 200 profiles. Existing desks were kept.');
     const def = list.find(x => x.is_default);
     return { defaultId: def ? def.name : null,
       agents: list.map(x => ({ id: x.name.slice(0, 120), name: String(x.display_name || x.name).slice(0, 60), emoji: String((x.ui_meta && (x.ui_meta.emoji || x.ui_meta.avatar_emoji)) || '').slice(0, 32) })) };

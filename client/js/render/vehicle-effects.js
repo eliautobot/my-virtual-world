@@ -53,8 +53,13 @@ export function wheelSpinAngle(distance, radius) {
   const angle = (distance / radius) % (Math.PI * 2);
   return Math.abs(Math.abs(angle) - Math.PI * 2) < 1e-12 ? 0 : angle;
 }
+// Templates have a single +X face. A half-turn, not a negative instance
+// scale, keeps the face winding intact. Apply it before the local axle roll
+// so both sides transport the same tread direction to the ground.
+const oppositeHub = new THREE.Matrix4().makeRotationZ(Math.PI);
 export function composeVehicleWheelMatrix(carPose, centre, angle, out, steering = 0, height = null) {
   localWheel.makeRotationY(steering).multiply(wheelRoll.makeRotationX(angle));
+  if (centre[0] < 0) localWheel.multiply(oppositeHub);
   localWheel.setPosition(centre[0], height ?? centre[1], centre[2]);
   return out.multiplyMatrices(carPose, localWheel);
 }

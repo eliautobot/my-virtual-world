@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import zlib from 'node:zlib';
 
 export const TEXT_KEEP = 120000;          // characters of one file's text given to the model (≈ 30,000 tokens)
-const ZIP_MAX = 40 * 1048576;             // an archive larger than this is not opened
+export const ZIP_MAX = 40 * 1048576;             // an archive larger than this is not opened
 const PART_MAX = 30 * 1048576;            // one XML part inflates to at most this
 const PARTS_MAX = 400;                    // parts read from one archive (slides, sheets)
 const TEXT_EXT = new Set(['txt', 'md', 'csv', 'tsv', 'json', 'xml', 'yaml', 'yml', 'log', 'js', 'mjs', 'ts', 'tsx', 'jsx', 'py', 'rb', 'go', 'rs', 'java',

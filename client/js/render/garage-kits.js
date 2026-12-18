@@ -5,6 +5,8 @@ import * as T from 'three';
 import { inflateSync } from 'three/addons/libs/fflate.module.js';
 import { kitStreams, finishes, mounts } from './coach-packs.js';
 
+import { accents } from '../../../shared/garage.js';
+
 export const tools = mounts;
 export function hasOutlet(spec) {
   return !spec.ev && !!kitStreams[spec.model]?.exhaust1;
@@ -12,10 +14,10 @@ export function hasOutlet(spec) {
 
 const fields = ['nose', 'tail', 'sill', 'hood', 'wing', 'exhaust'];
 const palette = finishes.map(hex => new T.Color(hex));
-const trim = [0x343a42, 0, 0xb88a54, 0xdee6ed, 0xdb302c];
+const trim = [0x343a42, ...accents];
 const cache = new Map();
 
-function decode(encoded) {
+export function decode(encoded) {
   if (cache.has(encoded)) return cache.get(encoded);
   const bytes = inflateSync(Uint8Array.from(atob(encoded), c => c.charCodeAt(0)));
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -96,13 +98,16 @@ export function bodyKit(spec, build) {
 
 // Keep all fitted pieces in a single draw. A steel rim, a matte inner
 // barrel, a painted part and a composite undertray reflect differently.
-export function kitMaterial() {
+export function kitMaterial(sheen) {
   const material = new T.MeshPhongMaterial({ vertexColors: true, side: T.DoubleSide, specular: 0x414851, shininess: 66 });
-  material.customProgramCacheKey = () => 'fitted-aero-1';
+  material.customProgramCacheKey = () => 'fitted-aero-2';
   material.onBeforeCompile = shader => {
+    // Only the face gets the works finish. The tyre, studs and turned lip
+    // keep their own response; a user repaint returns to the regular paint.
+    shader.uniforms.uFaceShine = { value: sheen === 'matte' ? 0.18 : sheen === 'gloss' ? 1.62 : sheen === 'satin' ? 0.72 : 1 };
     shader.vertexShader = 'attribute float aCoachFinish; varying float vFinish;\n' + shader.vertexShader
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvFinish=aCoachFinish;');
-    shader.fragmentShader = 'varying float vFinish;\n' + shader.fragmentShader.replace('#include <opaque_fragment>', `
+    shader.fragmentShader = 'uniform float uFaceShine; varying float vFinish;\n' + shader.fragmentShader.replace('#include <opaque_fragment>', `
       vec3 dir = inverseTransformDirection(reflect(-normalize(vViewPosition),normal),viewMatrix);
       float shine = smoothstep(.015,.19,dir.y) * (1.-smoothstep(.27,.86,dir.y));
       float rim = 1.-smoothstep(.01,.082,abs(dir.y-.11));
@@ -115,7 +120,8 @@ export function kitMaterial() {
         outgoingLight *= .58 + .2*smoothstep(-.48,.52,dir.y);
         outgoingLight += env * (.035 + .22*shine + .26*rim) * (.54 + chrome);
       } else if (abs(vFinish-3.) < .25) {
-        outgoingLight += env * (.014+.067*shine+.046*rim);
+        outgoingLight += env * (.014+uFaceShine*(.067*shine+.046*rim));
+        outgoingLight += (uFaceShine - 1.) * reflectedLight.directSpecular;
       } else if (abs(vFinish-10.) < .25) {
         outgoingLight *= .19;
       } else {

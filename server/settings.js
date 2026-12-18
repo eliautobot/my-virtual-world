@@ -213,8 +213,8 @@ export const SETTINGS = Object.freeze([
     help: 'Where guests and new accounts start, and what "Go to home view" uses for them. Set it from the Home view panel in the information dock, which needs the password like the other installation-wide changes.',
   },
   {
-    path: 'chat.attachmentMaxMb', scope: 'install', tier: 2, type: 'enum', values: ['10', '25', '50', '100'], default: '25', cap: 'settings.world',
-    label: 'Largest chat attachment (MB)', help: 'Images, video, audio, PDF, office documents and text or code files may be this large (an agent provider may take less: the chat says so).',
+    path: 'chat.attachmentMaxMb', scope: 'install', tier: 2, type: 'enum', values: ['10', '25', '50', '100', '250', '500', '1024', 'quota'], default: 'quota', cap: 'settings.world',
+    label: 'Largest chat attachment (MB)', help: 'All file types. Choose quota to use the available account space. Providers may have lower limits.',
   },
   {
     path: 'chat.attachmentQuotaMb', scope: 'install', tier: 2, type: 'enum', values: ['500', '2048', '5120', '10240'], default: '2048', cap: 'settings.world',
@@ -682,6 +682,7 @@ export const SETTINGS = Object.freeze([
   { path: 'display.seenHelp', scope: 'account', tier: 0, type: 'boolean', default: false, label: 'The controls tip was shown' },
   // 2026-10-09: the in-world guide (server/guide.js, client/js/ui/guide.js): the welcome tour seen or skipped, the
   // Getting started checklist hidden — a small JSON value kept with the account, never taken from a device.
+  { path: 'play.controls', scope: 'account', tier: 0, type: 'string', default: '', maxLength: 1600, label: 'Personal on-foot controls' },
   { path: 'display.guide', scope: 'account', tier: 0, type: 'string', default: '', maxLength: 200, label: 'Getting started: the tour and the checklist' },
   // 2026-10-23: the lot an account calls its home base (server/towns.js): where its agents live and work. Kept only while
   // it holds that lot (POST /api/property/home-base checks it); unset: the first lot it came to hold.

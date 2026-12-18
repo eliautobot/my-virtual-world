@@ -13,6 +13,7 @@ const hooks=registerHooks({resolve(spec,ctx,next){
  return next(spec,ctx);
 }});
 const {inlandWater}=await import('../client/js/render/inland-water.js');
+const {Ocean}=await import('../client/js/render/water.js');
 hooks.deregister();
 const field={waves:{},uniforms:{}};
 function compile(material,maxTextures){
@@ -45,6 +46,25 @@ test('budget application is idempotent and high-capability/unknown contexts are 
  applyWaterShaderBudget(high,{capabilities:{maxTextures:16}});const low={...high};
  applyWaterShaderBudget(high,{capabilities:{maxTextures:16}});assert.deepEqual(high,low);
  material.dispose();
+});
+
+test('short wind waves use one slope field for the sea and transmitted light, without doubling the FFT',()=>{
+ for(const waves of [null,{n:128,dispose(){}}]){
+  const ocean=new Ocean(0,null,undefined,waves);
+  try{
+   const {field,normal}=ocean.light,shader=compile(ocean.material,16);
+   assert.ok(shader.fragmentShader.includes(normal));
+   assert.equal(normal.includes('windChop(vOcP,px)'),!waves);
+   assert.equal(field.includes('vec2 windChop('),!waves);
+   if(!waves){
+    const packet=field.split('vec2 windChop(')[1].split('return sum*')[0];
+    assert.match(packet,/uWind\.xz/);
+    assert.match(packet,/omega\*uTime/);
+    assert.match(packet,/smoothstep\(.*vec4\(px\)/);
+    assert.doesNotMatch(packet,/texture|sampler/);
+   }
+  }finally{ocean.dispose();}
+ }
 });
 
 test('non-FFT fallback remains usable without extra capture samplers',()=>{

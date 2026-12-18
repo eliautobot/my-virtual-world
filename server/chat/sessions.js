@@ -29,6 +29,8 @@ export class Sessions {
       recentOf: this.db.prepare('SELECT * FROM chat_sessions WHERE world_id = ? AND account_id = ? AND agent_id = ? AND deleted IS NULL AND kind IS NULL ORDER BY pinned DESC, updated DESC, id DESC LIMIT ?'),
       project: this.db.prepare('UPDATE chat_sessions SET project_id = ? WHERE world_id = ? AND id = ?'),
       byKey: this.db.prepare('SELECT * FROM chat_sessions WHERE world_id = ? AND account_id = ? AND agent_id = ? AND native_key = ? AND deleted IS NULL AND kind IS NULL ORDER BY id DESC LIMIT 1'),
+      mirror: this.db.prepare("SELECT * FROM chat_sessions WHERE world_id = ? AND account_id = ? AND agent_id = ? AND native_key = ? AND deleted IS NULL AND (kind IS NULL OR kind IN ('archived','hidden')) ORDER BY id DESC LIMIT 1"),
+      sync: this.db.prepare('UPDATE chat_sessions SET label = ?, updated = ?, pinned = ?, kind = ? WHERE world_id = ? AND account_id = ? AND id = ? AND deleted IS NULL'),
       adopt: this.db.prepare('INSERT INTO chat_sessions (world_id, agent_id, account_id, native_key, label, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?)'),
       inProject: this.db.prepare('SELECT * FROM chat_sessions WHERE world_id = ? AND account_id = ? AND project_id = ? AND deleted IS NULL AND kind IS NULL ORDER BY pinned DESC, updated DESC, id DESC LIMIT ?'),
     };
@@ -77,6 +79,22 @@ export class Sessions {
   adopt(accountId, agentId, key, label, updated) {
     const r = this.q.adopt.run(this.w, agentId, accountId, String(key), clean(label, 60) || 'Chat', updated, updated);
     return this.get(accountId, Number(r.lastInsertRowid));
+  }
+  /** Archive and Hide do not destroy the transcript, folder or local identity. A bounded list is never proof of deletion. */
+  mirror(accountId, agentId, key) { return this.view(this.q.mirror.get(this.w, accountId, agentId, key)); }
+  syncNative(accountId, agentId, x, { open = false } = {}) {
+    let s = this.mirror(accountId, agentId, x.key);
+    if (!s && x.archived) return null;
+    const label = clean(x.title, 60) || s?.label || 'Chat';
+    const updated = Number(x.updatedAt) || s?.updated || this.now();
+    if (!s) s = this.adopt(accountId, agentId, x.key, label, updated);
+    const kind = x.hidden || (s.kind === 'hidden' && !open) ? 'hidden' : x.archived ? 'archived' : null;
+    const pinned = x.archived ? false : x.pinned ?? s.pinned;
+    if (s.label !== label || s.updated !== updated || s.pinned !== pinned || s.kind !== kind) {
+      this.q.sync.run(label, updated, pinned ? 1 : 0, kind, this.w, accountId, s.id);
+      return this.get(accountId, s.id);
+    }
+    return s;
   }
   touch(id) { this.q.touch.run(this.now(), this.w, Number(id)); }
   rename(accountId, id, label) {

@@ -5,6 +5,7 @@
 // lives on each (its population), the bounties, the legend's sighting; what bites (rollBite, on the server, with its own
 // secret dice: the browser never decides what it caught), how often (biteEvery, the browser's pacing), and a trip's
 // score. Shared by the server and the browser: the same seed and the same land give the same grounds on both.
+import { adjustedValue, shoreRange } from './catch-prices.js';
 import { RNG } from './rng.js';
 import { SPECIES, RARITY, FINDS, speciesIn, legendsIn, fishOf, valueOf, sizeOf, speciesOf } from './fish-species.js';
 import { LURE_BY_ID } from './fishing-gear.js';
@@ -67,8 +68,7 @@ export function groundSites(env) {
     if (env.reach && dist > env.reach) continue;
     const d = env.depthAt(x, z); if (!(d > 0.4)) continue;
     const e = step * 0.35, gx = env.depthAt(x + e, z) - env.depthAt(x - e, z), gz = env.depthAt(x, z + e) - env.depthAt(x, z - e);
-    let shore = 999;
-    for (const r of [15, 35, 70, 120]) { if (shore < 999) break; for (let a = 0; a < 8; a++) { const t = a * Math.PI / 4; if (!(env.depthAt(x + Math.cos(t) * r, z + Math.sin(t) * r) > 0)) { shore = r; break; } } }
+    const shore = shoreRange(x, z, (u, v) => env.depthAt(u, v) > 0);
     out.push({ x: Math.round(x * 10) / 10, z: Math.round(z * 10) / 10, d: Math.round(d * 10) / 10, steep: Math.round(Math.hypot(gx, gz) / (2 * e) * 1000) / 1000, shore, dist: Math.round(dist) });
   }
   return out;
@@ -121,7 +121,7 @@ export function generateTrip(trip, seed, sites, { water = trip.water } = {}) {
     const s = rng.pick(ok); taken.push(s);
     const hidden = !!G.hidden || (G.hiddenP ? rng.chance(G.hiddenP) : false);
     const r = (water === LAKE ? G.r[1] : G.r[0]) * rng.float(0.85, 1.2);
-    grounds.push({ id: `g${grounds.length + 1}`, kind, x: s.x, z: s.z, r: Math.round(r), d: s.d, hidden, shows: G.shows || null, fish: rng.int(5, 9) + Math.round(trip.difficulty / 2), pop: population(G.hab, water, trip.difficulty, s.d) });
+    grounds.push({ id: `g${grounds.length + 1}`, kind, x: s.x, z: s.z, r: Math.round(r), d: s.d, shore: s.shore, hidden, shows: G.shows || null, fish: rng.int(5, 9) + Math.round(trip.difficulty / 2), pop: population(G.hab, water, trip.difficulty, s.d) });
   }
   // the legend: on a ground of its kind, for a few minutes some time into the trip
   let legend = null;
@@ -262,6 +262,13 @@ export function freshness(lateMin, boat = {}) {
   const late = Math.max(0, lateMin - (boat.lights || 0));
   return Math.max(0.3, 1 - 0.03 * late * (1 - (boat.livewell || 0) / 100));
 }
+// A site's premium affects the market, never leaderboard points or bounties.
+export function catchValue(c, fresh = 1, trader = 0) {
+  const base = c.find ? FINDS.find(f => f.id === c.find)?.val || 0
+    : valueOf(speciesOf(c.species), c.kg, c.u, fresh) * (1 + trader);
+  return adjustedValue(Math.round(base * 100), c.zone) / 100;
+}
+
 /**
  * The trip's sale and score: kept fish at their value now (freshness; the trader's skill on the sale only), finds at
  * theirs, plus the bounties met. caught: [{ species | find, u, kg, cm, size, ground, lure, kept }]. → { score (VC of the
@@ -272,13 +279,14 @@ export function tripValue(trip, plan, caught, { lateMin = 0, boat = {}, trader =
   let value = 0;
   for (const c of caught) {
     if (c.kept === false) continue;
-    if (c.find) { const f = FINDS.find(x => x.id === c.find); const vc = f ? f.val : 0; value += vc; items.push({ ...c, vc }); continue; }
-    const s = speciesOf(c.species); if (!s) continue;
-    const vc = valueOf(s, c.kg, c.u, fresh); value += vc; items.push({ ...c, vc });
+    const f = c.find && FINDS.find(x => x.id === c.find), s = speciesOf(c.species);
+    if (!f && !s) continue;
+    value += f ? f.score ?? f.val : valueOf(s, c.kg, c.u, fresh);
+    items.push({ ...c, vc: catchValue(c, fresh, trader) });
   }
   const met = bountiesMet(plan.bounties || [], caught), bonus = (plan.bounties || []).filter(b => met.includes(b.id)).reduce((a, b) => a + b.reward, 0);
   const r2 = v => Math.round(v * 100) / 100;
-  return { score: r2(value + bonus), sale: r2((value + bonus) * (1 + trader)), value: r2(value), bonus, fresh, bounties: met, items,
+  return { score: r2(value + bonus), sale: r2(items.reduce((sum, c) => sum + c.vc, 0) + r2(bonus * (1 + trader))), value: r2(value), bonus, fresh, bounties: met, items,
     fish: items.filter(i => i.species).length, finds: items.filter(i => i.find).length };
 }
 

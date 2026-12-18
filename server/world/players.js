@@ -1,4 +1,6 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+import { initLife, tickLife, resetPath, acceptStep } from './player-vitals.js';
+import { canSprint, SPRINT_SPEED } from '../../shared/vitals.js';
 import { deckRise, roofEntries, roofLevel } from '../../shared/roof-access.js';
 import { toLocal } from '../../shared/geom.js';
 // The multiplayer core (PLAN WP1.10, DECISIONS C62, C118): one player per signed-in account, shared by all of its
@@ -95,34 +97,37 @@ export class Players {
     const r = this.q.get.get(this.w, account.id);
     let pos = null, look = null, cam = null, needs = {};
     if (r) {
-      if (this.nav.ok(r.x, r.z, r.ctx, this.upOf(r.x, r.y, r.z, r.ctx))) pos = { x: r.x, z: r.z, ctx: r.ctx, yaw: r.yaw };
+      if (this.nav.ok(r.x, r.z, r.ctx, this.upOf(r.x, r.y, r.z, r.ctx), r.y)) pos = {
+        x: r.x, z: r.z, ctx: r.ctx, yaw: r.yaw,
+        deck: r.ctx === -1 && Number.isFinite(r.y) ? this.deckAt(r.x, r.z, r.y) : null
+      };
       try { look = r.look_json ? sanitizeAppearance(JSON.parse(r.look_json)) : null; } catch { look = null; }
       try { cam = r.cam_json ? JSON.parse(r.cam_json) : null; } catch { cam = null; }
       try { needs = r.needs_json ? JSON.parse(r.needs_json) || {} : {}; } catch { needs = {}; }
     }
     if (!pos) { const s = this.spawnPoint(); pos = { x: s.x, z: s.z, ctx: s.ctx, yaw: 0 }; }
     if (!look) look = sanitizeAppearance(randomAppearance(new RNG(`player:${this.w}:${account.id}`)));
-    return {
-      id: account.id, name: account.displayName, x: pos.x, y: this.groundY(pos.x, pos.z, pos.ctx), z: pos.z, ctx: pos.ctx, yaw: pos.yaw || 0,
+    return initLife({
+      id: account.id, name: account.displayName, x: pos.x, y: pos.deck ?? this.groundY(pos.x, pos.z, pos.ctx), z: pos.z, ctx: pos.ctx, yaw: pos.yaw || 0,
       clip: 0, flags: PF_OBSERVING, seq: 0, ver: 1, lookVer: 1, look, cam, needs,
       conns: new Set(), lastAt: this.now(), movesAt: [], lastCorr: 0, goneTimer: null, dirty: !r, fresh: !r, chatAt: [], joinedAt: this.now(),
-    };
+    }, this.now());
   }
   /** Where account id's player was last saved (a valid place: { x, z, ctx, yaw }), or null — none saved, or that place
    *  is no longer one to stand on. Its character is not loaded (after a restart, before it comes back). */
   savedAt(id) {
     try {
       const r = this.q.get.get(this.w, id);
-      if (!r || !this.nav.ok(r.x, r.z, r.ctx, this.upOf(r.x, r.y, r.z, r.ctx))) return null;
+      if (!r || !this.nav.ok(r.x, r.z, r.ctx, this.upOf(r.x, r.y, r.z, r.ctx), r.y)) return null;
       return { x: r.x, z: r.z, ctx: r.ctx, yaw: r.yaw || 0 };
     } catch { return null; }
   }
   /** It was moved across the map at once (why: 'travel', 'home', 'warp'): told to whoever goes with it. */
-  jumped(p, why) { try { this.onJump?.(p, why); } catch (e) { this.log?.warn?.('[players] after a jump:', e.message); } }
+  jumped(p, why) { resetPath(p); try { this.onJump?.(p, why); } catch (e) { this.log?.warn?.('[players] after a jump:', e.message); } }
   save(p) {
     if (this.closed) return;
     this.q.put.run({ w: this.w, id: p.id, x: p.x, y: p.y, z: p.z, ctx: p.ctx, yaw: p.yaw, look: JSON.stringify(p.look),
-      cam: p.cam ? JSON.stringify(p.cam) : null, needs: JSON.stringify(p.needs || {}), t: this.now() });
+      cam: p.cam ? JSON.stringify(p.cam) : null, needs: JSON.stringify({ ...p.needs, vitals:p.vitals }), t: this.now() });
     p.dirty = false;
   }
   saveAll() {
@@ -151,7 +156,7 @@ export class Players {
     p.conns.add(ws);
     ws.pid = a.id;
     ws.aoi ||= new Map();
-    this.send(ws, { t: 'you', pid: p.id, x: p.x, y: p.y, z: p.z, ctx: p.ctx, yaw: p.yaw, look: p.look, cam: p.cam, status: this.statusOf(p.id), fresh: p.fresh });
+    this.send(ws, { t: 'you', pid: p.id, x: p.x, y: p.y, z: p.z, ctx: p.ctx, yaw: p.yaw, look: p.look, cam: p.cam, status: this.statusOf(p.id), fresh: p.fresh, vitals:p.vitals });
     p.fresh = false;
     if (first) { this.onJoin?.(p, this.statusOf(p.id) === 'online'); this.onOnlineChange?.(); }
     return p;
@@ -231,7 +236,7 @@ export class Players {
     this.send(ws, { t: 'pcorr', x: p.x, y: p.y, z: p.z, ctx: p.ctx, yaw: p.yaw, seq: p.seq, why });
   }
   /** Why a move from p's accepted state to (x, z, ctx) is impossible, or null when it is fine. */
-  refuse(p, x, z, ctx, flags, dt, up = 0) {
+  refuse(p, x, z, ctx, flags, dt, up = 0, sprint = false, feet) {
     const nav = this.nav;
     if (!Number.isInteger(ctx) || ctx < -1 || ctx > 64 * 65536) return 'bad_place';
     const using = (flags & PF_USING) !== 0;
@@ -249,7 +254,7 @@ export class Players {
       }
     }
     const d = Math.hypot(x - p.x, z - p.z);
-    if (d > RUN_SPEED * 1.35 * dt + 0.6) return 'too_fast';
+    if (d > (sprint ? SPRINT_SPEED : RUN_SPEED) * 1.35 * dt + 0.6) return 'too_fast';
     if (ctx < 0 && this.vehicles?.blockedMove(p, x, z)) return 'vehicle';
     if (this.mayBe && !this.mayBe(p.id, x, z, ctx, using) && this.mayBe(p.id, p.x, p.z, p.ctx, using)) return 'roped';   // (a Debate Hall's chamber in session: in only to a seat — server/debate/hall.js playerMay)
     if (onRoof(ctx) && (using || (p.flags & PF_USING))) {
@@ -258,14 +263,15 @@ export class Players {
       if (B && roofEntries(B).some(s => Math.hypot(x - s.x, z - s.z) < 1.24) && (using || nav.ok(x, z, ctx))) return null;
     }
     if (using && !onRoof(ctx)) return null;   // seated: the body sits on the furniture, off the walkable grid
-    if (!nav.ok(x, z, ctx, up)) return 'blocked';   // up > 0: on top of furniture or decorations (jumping, standable.js)
+    if (!nav.ok(x, z, ctx, up, feet)) return 'blocked';   // up > 0: on top of furniture or decorations (jumping, standable.js)
     if (ctx >= 0 && ctx === p.ctx && nav.wallCrossed(ctx, p.x, p.z, x, z)) return 'wall';
     return null;
   }
   move(ws, m) {
     const p = ws.pid !== null && ws.pid !== undefined ? this.byId.get(ws.pid) : null;
     if (!p) return;
-    if (this.riding(p)) return;   // confirmed driver moves come only from the vehicle solver (a pilot's from the aircraft, a skipper's from the boat), never pmove flags/poses
+    if (!p.vitals) initLife(p, this.now());
+    if (p.vitals.downMs || this.riding(p)) return;   // confirmed driver moves come only from the vehicle solver (a pilot's from the aircraft, a skipper's from the boat), never pmove flags/poses
     const now = this.now();
     p.movesAt = p.movesAt.filter(t => now - t < 1000);
     if (p.movesAt.length >= MOVES_PER_S) return;
@@ -280,21 +286,33 @@ export class Players {
     if (under) g = under.h;
     const deck = ctx < 0 && Number.isFinite(y) ? this.deckAt(x, z, y) : null;   // on a dock's deck over the water
     if (deck !== null) g = deck;
-    const why = this.refuse(p, x, z, ctx, flags, dt, Number.isFinite(g) && Number.isFinite(y) ? Math.min(2.4, y - g) : 0);
-    if (why) return this.correct(p, ws, now, why);
-    p.x = x; p.z = z; p.ctx = ctx;
+    const sprint = m.sprint === true && !(flags & (PF_OBSERVING | PF_USING)) && canSprint(p.vitals);
     const wet = deck !== null ? null : under ? under.water : ctx < 0 && this.ground ? this.ground.water(x, z) : null;   // swimming: on the surface, or diving to the bottom
-    p.y = Number.isFinite(y) ? Math.min(Math.max(g, wet ? wet.level : g) + 2.4, Math.max(g - (wet ? 0.8 : 0.2), y)) : g;   // a jump from a counter top
+    const feet = Number.isFinite(y) ? Math.min(Math.max(g, wet ? wet.level : g) + 2.4, Math.max(g - (wet ? 0.8 : 0.2), y)) : g;   // a jump from a counter top
+    const why = this.refuse(p, x, z, ctx, flags, dt, Number.isFinite(g) && Number.isFinite(y) ? Math.min(2.4, y - g) : 0, sprint, feet);
+    if (why) return this.correct(p, ws, now, why);
+    const d = Math.hypot(x - p.x, z - p.z);
+    // Per-packet tolerance absorbs jitter, but cannot buy unlimited extra speed over many small moves.
+    if (ctx !== p.ctx || (flags | p.flags) & PF_USING || now - p.lastAt > 1000) resetPath(p);
+    else {
+      const credit = Math.min(1.6, p.runWindow ?? 1.6) + Math.max(0, now - p.lastAt) / 1000 * (sprint ? SPRINT_SPEED : RUN_SPEED) * 1.12;
+      if (d > credit) return this.correct(p, ws, now, 'too_fast');
+      p.runWindow = Math.min(1.6, credit - d);
+    }
+    p.x = x; p.z = z; p.ctx = ctx;
+    p.y = feet;
     if (Number.isFinite(yaw)) p.yaw = yaw;
     const took = (flags & PF_USING) && !(p.flags & PF_USING);
     p.clip = (m.clip | 0) & 127; p.flags = flags;   // (a clip of render/anim.js CLIP_NAMES: 128 at most)
     if (took) try { this.onUse?.(p); } catch { /* the sim's own business */ }   // (sat down, or started playing: the sim gives that place to nobody else)
     p.seq = (m.seq | 0) & 65535; p.lastAt = now; p.ver++; p.dirty = true;
+    acceptStep(this, p, {y, g, wet, now, sprint, shark:m.shark === true, injury:m.injury, moving:d > .015});
     this.stats.moves++;
   }
   /** The server puts a player somewhere (a Debate Hall's reception showing it to a seat, or back to its entrance hall):
    *  its accepted state there, the browser told with pmoved (text: a word for the player, null for none). */
   place(p, x, z, ctx, yaw = null, text = null, { tell = true } = {}) {
+    resetPath(p);
     p.x = x; p.z = z; p.ctx = ctx; p.y = this.groundY(x, z, ctx); if (Number.isFinite(yaw)) p.yaw = yaw;
     p.flags &= ~PF_USING; p.lastAt = this.now(); p.ver++; p.dirty = true;
     if (tell) this.toAccount(p.id, { t: 'pmoved', x: p.x, y: p.y, z: p.z, ctx: p.ctx, yaw: p.yaw, seq: p.seq, placed: true, ...(text ? { text, ok: true } : {}) });
@@ -438,7 +456,7 @@ export class Players {
       if (onRoof(p.ctx)) {
         if (patches && !patches.some(a => a.k === 'bld' && a.b === (p.ctx >> 6))) continue;
         p.flags &= ~PF_USING; p.clip = 0;
-      } else if (this.nav.ok(p.x, p.z, p.ctx, this.upOf(p.x, p.y, p.z, p.ctx))) continue;
+      } else if (this.nav.ok(p.x, p.z, p.ctx, this.upOf(p.x, p.y, p.z, p.ctx), p.y)) continue;
       const wasRoof = onRoof(p.ctx);
       const v = this.nav.nearestValid(p.x, p.z, p.ctx) || this.spawnPoint();
       p.x = v.x; p.z = v.z; p.ctx = v.ctx; p.y = this.groundY(v.x, v.z, v.ctx);
@@ -491,6 +509,7 @@ export class Players {
   /** Called 10 times a second: each browser gets the players in its area of interest that changed. */
   tick(clients) {
     const t0 = performance.now(), n = ++this.tickN, now = this.now();
+    for (const p of this.byId.values()) tickLife(this, p, now);
     this.meals(now);
     for (const ws of clients) {
       if (ws.readyState !== 1 || !ws.P || !this.perms.allowed(ws.P, 'world.view')) continue;

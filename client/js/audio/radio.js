@@ -39,10 +39,13 @@ export function init(a) {
   app = a;
   bus.on('frame', () => { const now = performance.now(); if (now - lastT > 250) { lastT = now; tick(); tellTuned(); talkers(); } });
   bus.on('sound', () => tick(true));
-  window.addEventListener('keydown', e => {
-    if (e.code !== 'KeyR' || e.repeat || !inside || e.ctrlKey || e.metaKey || e.altKey || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '') || document.activeElement?.isContentEditable) return;
-    if (room) return;   // (a studio plays its own station)
-    if (e.shiftKey) step(1); else setOn(!on);
+  bus.on('boat-fish', () => { if (inside) paint(); });
+  // Activity hooks get first refusal (e.g. flight throttle and fishing reel).
+  a.hooks.key.push(e => {
+    if (e.code !== 'KeyR' || room || !vehicleOn()) return false;
+    if (S.mode !== 'play' || app.mapOpen || app.custOpen || document.querySelector('.modal-back:not(.hidden,.floating)')) return false;
+    if (!e.repeat) { if (e.shiftKey) step(1); else setOn(!on); }
+    return true;
   });
   setTimeout(loadHosts, 4000);   // (the hosts: the Radio Station's ON AIR sign shows them, render/radio-station.js)
   bus.on('msg:radio', m => {
@@ -308,7 +311,10 @@ function paint() {
   bar.style.setProperty('--rh', st?.color || '#888');
   bar.classList.toggle('off', !st);
   bar.querySelector('.rh-s').textContent = st ? `${room ? '🎙️ In the studio · ' : ''}${st.freq} ${st.band} · ${st.name}` : 'Radio off';
-  bar.querySelector('.rh-n').textContent = !st ? 'R or ⏻ turns it on' : level('radio') === 0 ? 'Volume at 0 (Settings → Sound → Radio)'
+  const radioKey = !app.flight?.active && !app.boating?.fishing;
+  bar.querySelector('.rh-off').title = radioKey ? 'Radio on or off (R)' : 'Radio on or off';
+  bar.querySelector('[data-d="1"]').title = radioKey ? 'Next station (Shift+R)' : 'Next station';
+  bar.querySelector('.rh-n').textContent = !st ? (radioKey ? 'R or ⏻ turns it on' : '⏻ turns it on') : level('radio') === 0 ? 'Volume at 0 (Settings → Sound → Radio)'
     : brk ? `🎙 ${(brk.line?.host || brk.b.host)?.name || 'The host'}: ${brk.line?.text || '…'}` : cur?.kind === 'song' ? `${cur.track.title || 'Untitled'}${cur.track.artist ? ` · ${cur.track.artist}` : ''}` : cur?.kind === 'ident' ? (R.hosts.get(st.id) || st.dj ? `${st.line} · with ${[...(R.hosts.get(st.id) || []).map(h => h.name), ...(st.dj ? [`DJ ${st.dj.name}`] : [])].join(', ')}` : st.line) : 'Tuning…';
   bar.querySelector('.rh-off').classList.toggle('on', !!st);
   bar.classList.toggle('talk', !!brk && level('radio') > 0);   // (the host's words as a caption while they talk)

@@ -4,8 +4,23 @@
 import * as THREE from 'three';
 import { S, bus } from '../core/state.js';
 import { GU, uploadUsed } from './scene.js';
-import { CELL, REGIONS, stream, worldPoint, localPoint, vault, roof, soffit, ledgeAt, clearSight, habitat, DISTRICT } from './ocean-habitat.js';
-import { reefShapes, cavernSkin } from './ocean-shapes.js';
+import { CELL, REGIONS, stream, worldPoint, localPoint, vault, roof, soffit, ledgeAt, clearSight, habitat, DISTRICT, escapeCourse } from './ocean-habitat.js';
+import { reefShapes, benthicShapes, cavernSkin, ledge, meadow } from './ocean-shapes.js';
+import { emitters, lightField } from './ocean-radiance.js';
+import { VOLCANO,heatAt,volcanoDistance,recharge } from '../../../shared/ocean-basins.js';
+import { ventField } from './vent-volume.js';
+import { thermalLift } from './vent-flow.js';
+import { macroRock } from './vent-colonies.js';
+import { SLOPE } from './slope-fauna.js';
+import { SlopeEncounters } from './slope-encounters.js';
+import { caveGardens } from './cave-gardens.js';
+import { slopeColonies } from './slope-colonies.js';
+import { colonies } from './slope-habitat.js';
+import { gardenCorals } from './reef-models.js';
+import { twilightGarden } from './twilight-garden.js';
+import { ReefSolids } from './reef-solids.js';
+import { MarineContacts } from './marine-contacts.js';
+import { wallDetail } from './carved-wall.js';
 import { FishSchool } from './fish-school.js';
 import { Passage } from './ocean-pods.js';
 import { PODS } from './whale-routes.js';
@@ -24,11 +39,12 @@ for(const id of PELAGIC)names['fish:'+id]=speciesOf(id).name;
 for(const [id,animal] of Object.entries(GIANTS))names['giant:'+id]=animal.name;
 for(const [id,animal] of Object.entries(PODS))names['pod:'+id]=animal.name;
 for(const [id,animal] of Object.entries(DEEP_HUNTERS))names['den:'+id]=animal.name;
+for(const [id,label] of Object.entries(SLOPE))names['slope:'+id]=label;
 const total=Object.keys(names).length;
 const TAU=Math.PI*2;
-const styles={smoker:11,spire:0,veil:12,stone:0,ledge:0,polyp:2,ray:4,jelly:5,crab:6,squid:7,streamer:8,shade:9,bubble:10};
+const styles={meadow:17,harp:13,vase:13,lily:2,primnoa:13,mussel:13,tunicate:13,pen:2,basket:13,velvet:13,ore:0,tubeworm:2,coral:13,lace:13,pipe:13,shelf:13,brain:13,smoker:11,basalt:0,spire:14,veil:12,bell:15,spring:16,stone:0,ledge:0,polyp:2,ray:4,jelly:5,crab:6,squid:7,streamer:8,shade:9};
 const types=[
-  ['coral','shelf','pipe','coral','lace'], ['grass','pipe','shelf','coral','polyp'],
+  ['coral','shelf','pipe','coral','lace','brain','coral','shelf'], ['grass','pipe','shelf','coral','brain','lace','coral','polyp'],
   ['polyp','bell','lace','pipe','shelf'], ['bell','polyp','lace','bell','polyp']
 ];
 
@@ -48,6 +64,10 @@ function bedLife(s,g) {
   function shade(x,y,z,sx,sz) {
     add('shade',x,y+.085,z,sx,1,sz,0);
     followSlope(plants.at(-1));
+  }
+  if(s.levels){
+    colonies(s,g,add);
+    return plants;
   }
   if(s.buried){
     // Fallen scree, mineral seams and hanging colonies leave a clear
@@ -91,9 +111,12 @@ function bedLife(s,g) {
       if(i%3===0)add('spire',p.x,y+.52,p.z,size,-(2.7+r()*5),size);
       add('stone',p.x,bottom,p.z,size,2+4*r(),size);
       const ledge=worldPoint(s,u,v*.94);
-      add(hot?'smoker':'spire',ledge.x,bottom-.12,ledge.z,size,1.74+4*r(),size);
+      const foot=g.height(ledge.x,ledge.z)-.12, head=soffit(rib,v*.94);
+      const sy=Math.min(1.74+4*r(),Math.max(.55,head-foot-.75));
+      add(hot?'smoker':'spire',ledge.x,foot,ledge.z,size,sy,size);
+      if(hot)plants.at(-1).clearance=Math.max(0,head-foot-sy-.15);
       const row=worldPoint(s,u,v*.84);
-      add(hot?'shelf':'polyp',row.x,g.height(row.x,row.z)-.05,row.z,.8+r()*.97);
+      add(hot?'basalt':'polyp',row.x,g.height(row.x,row.z)-.05,row.z,.8+r()*.97);
       if(i%3===1){
         const q=worldPoint(s,u,v*.59);
         add('polyp',q.x,soffit(rib,v*.59)+.21,q.z,1.2,-2.13,1.2);
@@ -103,36 +126,7 @@ function bedLife(s,g) {
   }
   const biome=habitat(s.x,s.z,s.depth);
   if(biome && !s.cave){
-    const hot=biome==='Caldera fields';
-    for(const root of s.roots){
-      const {x,y,z}=root;
-      const k=.66+r()*1.66;
-      // Keep the swimmer's lane and the crab's patrol clear of chimneys.
-      // Otherwise the ordinary patch scatter can fill a whole vault mouth.
-      if(s.chamber){
-        const {u,v}=localPoint(s.chamber,x,z);
-        if(Math.abs(u)<s.chamber.length+11 && Math.abs(v)<s.chamber.width+1){
-          add(hot?'shelf':'bell',x,y-.04,z,k*.48,.38,k*.48);
-          continue;
-        }
-      }
-      add('stone',x,y-.18,z,k,1.7*r()+.63,k*.83);
-      if(biome==='Titan kelp' && !s.chamber){
-        const sy=Math.min(s.sea-y-1.65,12+r()*15);
-        add('veil',x,y,z,1.67,sy,1.67);
-      }else if(hot || biome==='Prism gorge'){
-        add(hot?'smoker':'spire',x,y,z,k,2+r()*6,k);
-      }else if(biome==='Midnight rift'){
-        add('bell',x,y+.1,z,k,2+r()*3,k);
-      }else add('lace',x,y+.18,z,k);
-      for(let i=0;i<6;i++){
-        const a=i*2.4, d=k*(.6+r()*.87), X=x+d*Math.cos(a),Z=z+d*Math.sin(a),Y=g.height(X,Z);
-        if(Math.abs(y-Y)>3.2)continue;
-        const kind=hot?['stone','shelf','smoker']:['polyp','bell',biome==='Titan kelp'?'grass':'spire'];
-        const size=.46+r()*.88;
-        add(kind[i%3],X,Y-.11,Z,size,size*1.31,size,r()*TAU,i>2);
-      }
-    }
+    colonies(s,g,add);
     if(s.vent)add('spring',s.vent.x,s.vent.y-.07,s.vent.z,1.07);
     return plants;
   }
@@ -147,7 +141,9 @@ function bedLife(s,g) {
       const Z=l.z+Math.sin(a)*d*l.rz*s.cos-Math.cos(a)*d*l.rx*s.sin;
       const Y=ledgeAt(l,X,Z), k=(i<6?.89:.31)+r()*.48;
       const kind=kinds[Math.floor(r()*kinds.length)];
-      add(kind,X,Y-.04,Z,k,Math.min(k,(s.sea-Y-.46)*.59),k,r()*TAU,i>17);
+      // Branches reach up; encrusting boulders and plates hug the wall.
+      const growth=kind==='brain'?.68:kind==='pipe'?.8:1;
+      add(kind,X,Y-.095,Z,k,Math.min(k*growth,(s.sea-Y-.46)*.59),k,r()*TAU,i>17);
     }
   }
   for (const root of s.roots) {
@@ -213,6 +209,22 @@ function bedLife(s,g) {
     add('spring',x,y-.07,z,1.07);
     for(let i=0;i<5;i++)add('polyp',x+.77*Math.sin(i*1.26),y-.02,z+.77*Math.cos(i*1.26),.54);
   }
+  // Broken limestone apron, at actual bed height. Asymmetric spur clusters
+  // connect each shallow pinnacle to its surroundings. Near detail only,
+  // after the main planting so seeded habitats keep their original layout.
+  if(l && s.region<2){
+    for(let i=0;i<15;i++){
+      const a=i*2.4+r()*.56,d=1+.37*r();
+      const u=Math.cos(a)*d*l.rx,v=Math.sin(a)*d*l.rz;
+      const X=l.x+u*l.cos+v*l.sin,Z=l.z+v*l.cos-u*l.sin,Y=g.height(X,Z);
+      if(Math.abs(Y-l.y)>1.4 || s.sea-Y<1.78)continue;
+      const k=.48+.62*r(), height=(1.4-d)*2.4+.41*r(), yaw=r()*TAU;
+      add('stone',X,Y-.04,Z,k,height*1.55,k*.83,yaw,true);
+      const size=k*(.53+.29*r());
+      const name=i%4===0?'shelf':i%3===0?'lace':'coral';
+      add(name,X,Y+.38*height-.06,Z,size,size*(.6+.32*r()),size,yaw+.77,true);
+    }
+  }
   return plants;
 }
 
@@ -222,6 +234,8 @@ class OceanLife {
   constructor(app) {
     this.app=app;
     this.atlas=app.terrain.oceanAtlas;
+    this.atlas.solids=new ReefSolids();
+    this.contacts=new MarineContacts();
     this.group=new THREE.Group();
     this.group.name='Living ocean'; this.group.visible=false;
     app.stage.scene.add(this.group);
@@ -243,6 +257,7 @@ class OceanLife {
       title,clue,count:keys.length,seen:keys.filter(k=>this.log.has(k)).map(k=>names[k])
     });
     return [section('Reef residents',Object.keys(SPECIES),'Look under ledges and around bubble springs.'),
+      section('Continental slope',Object.keys(SLOPE).map(id=>'slope:'+id),'Look for fins on the drop-offs and tracks on the silt plains.'),
       section('Travellers',PELAGIC.map(id=>'fish:'+id),'Watch the open water above the shelf.'),
       section('Giants',Object.keys(GIANTS).map(id=>'giant:'+id),'Search above the vaults, inside them and on the hot slopes.'),
       section('Whales & dolphins',Object.keys(PODS).map(id=>'pod:'+id),'Watch for spray, then follow the krill arrow. Blue whales and humpbacks feed below the surface.'),
@@ -254,19 +269,27 @@ class OceanLife {
   prepare() {
     this.batches={}; this.materials=[];
     this.school=new FishSchool();
+    this.slope=new SlopeEncounters(this);
     this.expedition=new Expedition(this);
     this.passage=new Passage(this);
-    const shapes=reefShapes();
+    const shapes={...reefShapes(this.low),...slopeColonies(this.low),...caveGardens(this.low)};
+    if(!this.low)for(const [key,g] of Object.entries({...slopeColonies(true),...caveGardens(true)}))shapes[key+'Lite']=g;
+    for(const [key,g] of Object.entries(gardenCorals(false,true)))shapes[key+'Lite']=g;
+    if(!this.low){
+      for(const [key,g] of Object.entries(benthicShapes(true)))shapes[key+'Lite']=g;
+      const macro={meadow:meadow(false,true),...macroRock(),...twilightGarden(false,true),...gardenCorals(true)};
+      for(const [key,g] of Object.entries(macro))shapes[key+'Macro']=g;
+    }
+    if(this.high)shapes.ledgeMacro=ledge(false,true);
     shapes.shade=new THREE.PlaneGeometry(2,2).rotateX(-Math.PI/2);
-    shapes.bubble=new THREE.SphereGeometry(1,7,5);
     for(const [name,g] of Object.entries(shapes)) {
       if(!g.attributes.color) {
         g.setAttribute('color',new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count*3).fill(1),3));
         g.setAttribute('shape',new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count*2),2));
       }
-      const style=styles[name]??(SPECIES[name]?3:1);
+      const style=styles[name.replace(/(Lite|Macro)$/,'')]??(SPECIES[name]?3:1);
       const mat=this.materials[style]??=reefMaterial(this.app.terrain.params.seaLevel,style,this.diver);
-      const cap= name==='stone'||name==='grass'||name==='bubble'?640:SPECIES[name]&&style!==3?100:320;
+      const cap=name.endsWith('Macro')?96:name==='stone'||name.startsWith('grass')?640:SPECIES[name]&&style!==3?100:320;
       const batch=this.batches[name]=new THREE.InstancedMesh(g,mat,cap);
       batch.name='Reef / '+name; batch.frustumCulled=false;
       batch.setColorAt(0,tint); batch.count=0;
@@ -283,15 +306,27 @@ class OceanLife {
     if(slope){pose.matrix.elements[1]=slope.dx; pose.matrix.elements[9]=slope.dz;}
     mesh.setMatrixAt(mesh.count,pose.matrix);
     mesh.geometry.attributes.response?.setXY(mesh.count,fish?.bend??0,fish?.bite??0);
+    // Reef shaders run off the scene clock. Hold the individual at its
+    // last stroke without changing the clock of an entire instanced shoal.
+    if(fish?.battle?.dead){
+      phase+=rate*fish.battle.deathAt;
+      rate=0;
+    }
     mesh.setColorAt(mesh.count++,tint.setRGB(phase,rate,k));
+    return true;
   }
   release(p) {
+    this.slope.release(p);
+    this.atlas.solids.remove(p);
+    p.wall?.dispose();
     if(p.shell){ this.group.remove(p.shell); p.shell.geometry.dispose(); }
   }
   stream(eye) {
     const atlas=this.atlas;
+    atlas.solids.terrain(this.app.terrain);
     if(this.ground!==atlas.terrain.ground) {
       for(const p of this.patches.values())this.release(p);
+      this.slope.absent.clear();
       this.patches.clear(); this.next=null; this.ground=atlas.terrain.ground;
       for(const mat of this.materials)if(mat)mat.uniforms.sea.value=atlas.terrain.params.seaLevel;
     }
@@ -323,13 +358,43 @@ class OceanLife {
       const {i,j,key,mega,buried}=this.next.pop(), site=buried?atlas.fault(i,j):mega?atlas.deep(i,j):atlas.site(i,j);
       if(!site)continue;
       const data={site,plants:bedLife(site,this.ground),pod:mega?null:residents(site)};
+      data.grove=data.plants.filter(q=>q.name==='veil');
+      data.mouths=data.plants.filter(q=>q.name==='smoker');
+      if(site.levels)for(const q of data.mouths){
+        const roof=atlas.section(q.x,q.z);
+        if(roof)q.clearance=Math.max(.25,roof.ceiling-q.y-q.sy-.46);
+      }
+      if(!mega && site.depth>300 && Math.floor(VOLCANO.x/CELL)===i && Math.floor(VOLCANO.z/CELL)===j){
+        const {x,z}=VOLCANO,y=this.ground.height(x,z);
+        if(heatAt(x,z,site.sea-y)>.5){
+          // Single carrier cell. The caldera itself is part of the ground.
+          data.mouths.push({name:'throat',volcano:true,x,z,y,scale:7,sy:.53,phase:1.54});
+        }
+      }
+      if(!mega && site.depth>292){
+        data.seeps=[];
+        for(let n=0;n<22;n++){
+          const x=20*(i+((n*.754877666+.27)%1)),z=20*(j+((n*.569840296+.36)%1));
+          const y=this.ground.height(x,z),heat=heatAt(x,z,site.sea-y);
+          if(heat>.32 && (volcanoDistance(x,z)<42 || recharge(x,z)<.48) && !atlas.section(x,z))data.seeps.push({x,y,z,heat,phase:n+3+Math.cos(x+z)});
+        }
+      }
+      data.lights=emitters(data.plants.concat(data.mouths.filter(q=>q.volcano)));
       if(site.cave){
         const shell=data.shell=new THREE.Mesh(cavernSkin(site),this.materials[0]);
-        shell.name=buried?'Fault chamber':mega?'Cathedral':'Tidal vault';shell.position.set(site.x,site.y,site.z);shell.rotation.y=site.angle;
+        shell.name=site.variant||(buried?'Fault chamber':mega?'Cathedral':'Tidal vault');shell.position.set(site.x,site.y,site.z);shell.rotation.y=site.angle;
         this.group.add(shell);
       }
+      atlas.solids.plant(data,this.batches);
       this.patches.set(key,data);
     }
+  }
+  updraft(x,y,z) {
+    let strength=0;
+    for(const patch of this.patches.values()){
+      for(const q of patch.mouths)strength=Math.max(strength,thermalLift(q,x,y,z,this.flowTime));
+    }
+    return strength;
   }
   guide(p,cam,dt,t,animal) {
     const hud=this.hud??=document.querySelector('#phud .ocean-log');
@@ -359,10 +424,12 @@ class OceanLife {
     }
     const entrance=s=>{
       const side=Math.sign((p.x-s.x)*s.sin+(p.z-s.z)*s.cos||1);
-      const goal=worldPoint(s,side*(s.length+2),0);
-      const dist=Math.ceil(Math.hypot(goal.x-p.x,goal.z-p.z));
-      const metres=Math.round(s.sea-(s.buried?this.ground.height(goal.x,goal.z):s.base)-4);
-      return (s.buried?'Sinkhole ':'Vault ')+(dist>3?bearing(goal)+' '+dist+' m · ':'')+metres+' m deep';
+      const distance=q=>(q.x-p.x)**2+(q.z-p.z)**2;
+      const goal=s.entries?.length ? s.entries.reduce((a,b)=>distance(a)<=distance(b)?a:b) :
+        worldPoint(s,side*(s.length+2),0);
+      const dist=Math.ceil(Math.sqrt(distance(goal)));
+      const metres=Math.round(goal.depth??(s.sea-(s.levels || s.buried?this.ground.height(goal.x,goal.z):s.base)-4));
+      return (goal.shaft?'Skylight ':s.buried?'Sinkhole ':s.incised?'Passage ':'Vault ')+(dist>3?bearing(goal)+' '+dist+' m · ':'')+metres+' m deep';
     };
     const bank=this.level!=='off' && this.passage.krill.nearest?.center;
     const krill=()=> 'Krill '+bearing(bank)+' '+Math.ceil(Math.hypot(bank.x-p.x,bank.z-p.z))+' m · '+
@@ -396,13 +463,17 @@ class OceanLife {
     else if (this.expedition.label)hint=this.expedition.label;
     else if (animal && id && this.focusTime>.22)hint=names[id]+' · '+animal.action;
     else if (inside && p.y<inside.ceiling) {
-      const exit=worldPoint(inside.site,Math.sign(inside.u||1)*(inside.site.length+1.3),0);
-      hint=(inside.site.buried?'Fault chamber':inside.site.mega?'Cathedral':'Tidal vault')+' · Exit '+bearing(exit);
+      const course=escapeCourse(inside,p.y);
+      const exit=course?{x:p.x+course.x,z:p.z+course.z}:
+        worldPoint(inside.site,Math.sign(inside.u||1)*(inside.site.length+1.3),0);
+      hint=(inside.site.variant||(inside.site.buried?'Fault chamber':inside.site.incised?'Galleries':inside.site.mega?'Cathedral':'Tidal vault'))+' · Exit '+bearing(exit);
     }
+    else if (p.depth>270 && volcanoDistance(p.x,p.z)<45 && heatAt(p.x,p.z,this.app.terrain.params.seaLevel-this.ground.height(p.x,p.z))>.3)
+      hint='Cinder Crown · Active crater';
     else if (bank && Math.abs(p.y-bank.y)<32)hint=krill();
-    else if (cave?.mega && near<87 && (p.depth>24 || p.kit?.boost>1))hint=entrance(cave);
+    else if (cave?.mega && near<64 && p.depth>24 && Math.abs(cave.depth-p.depth)<53)hint=entrance(cave);
     else if (cave && !cave.mega && near<50)hint='Cavern '+bearing(cave)+' '+Math.ceil(near)+' m';
-    else if(p.depth>16)hint=habitat(p.x,p.z,p.depth)||'Shelf edge';
+    else if(p.depth>16)hint=habitat(p.x,p.z,here && Math.abs(here.depth-p.depth)<12?here.depth:p.depth)||'Shelf edge';
     else if (here)hint=REGIONS[here.region]+' · '+this.log.size+'/'+total;
     if(hud.textContent!==hint) hud.textContent=hint;
   }
@@ -411,10 +482,17 @@ class OceanLife {
     const active=!!T.ground && (stage.under?.kind==='sea' || p?.active && p.swim && p.wet?.kind==='sea'
       || !stage.under && eye.y<T.params.seaLevel+8 && T.ground.water(eye.x,eye.z)?.kind==='sea');
     this.group.visible=!!active;
+    const canopy=stage.atmosphere?.canopy;
+    if(canopy && !active)canopy.active=false;
     if(this.passage)this.passage.pool.group.visible=false;
     shadeFrom(null);
     if(!active){
+      ventField([],this.low);
+      for(const p of this.patches.values())if(p.wall){p.wall.dispose();p.wall=p.wallEye=null;}
+      stage.kelpCover=0;
       marine.uLamp.value=0;
+      lightField(null,eye,0,0);
+      this.slope?.hide();
       if(this.expedition)this.expedition.target=null;
       if(this.hud?.textContent)this.hud.textContent='';
       return;
@@ -425,18 +503,38 @@ class OceanLife {
       upgradeReef(this).catch(e=>console.warn('Reef detail unavailable; retaining local meshes.',e));
     }
     this.stream(eye);
+    for(const id of [0,11])this.materials[id]?.uniforms.uCarveEye.value.copy(eye);
     const view=stage.under?.kind==='sea', range=view?this.range:24;
+    for(const patch of this.patches.values()){
+      if(!patch.shell)continue;
+      if(view)wallDetail(patch,eye,this.high);
+      else if(patch.wall){patch.wall.dispose();patch.wall=null;patch.wallEye=null;}
+    }
     const diver=p?.active && p.swim && p.wet?.kind==='sea'?{x:p.x,y:p.y+.98,z:p.z,speed:Math.hypot(p.speed||0,p.subSpeed||0)}:null;
     if (diver) this.diver.value.copy(diver); else this.diver.value.set(0,1e6,0);
     cam.getWorldDirection(dir);
+    canopy?.begin(eye,dir,marine.uWetSun.value,stage.under);
     frustum.setFromProjectionMatrix(matrix.multiplyMatrices(cam.projectionMatrix,cam.matrixWorldInverse));
     const t=now/1000,day=GU.uDay.value;
+    this.flowTime=t;
+    lightField(view?this.patches:null,eye,day,t);
+    // A canopy extends beyond its source cell, including across the
+    // border between a bank and a grove. Use actual frond positions.
+    let cover=0;
+    if(view)for(const patch of this.patches.values())for(const q of patch.grove){
+      const y=Math.max(0,Math.abs(q.y+.5*q.sy-eye.y)-q.sy*.5);
+      const d=(q.x-eye.x)**2+y*y+(q.z-eye.z)**2;
+      cover=Math.max(cover,1-THREE.MathUtils.smoothstep(d,16,292));
+    }
+    stage.kelpCover=cover;
     let score=Infinity, animal, nearest=46**2;
     if(this.level==='off')this.school.clear();
     else this.school.sense(t,this.atlas,this.low);
     this.expedition.update(eye,dir,diver,dt,t,view);
+    const torch=this.expedition.lamp.shadows;
     for(const mesh of Object.values(this.batches))mesh.count=0;
     if(this.level!=='off')animal=this.passage.update(eye,dir,diver,dt,t,view);
+    animal=this.slope.update(eye,dir,diver,t,dt,day,view,frustum)??animal;
     for(const data of this.patches.values()){
       const {site:s,plants,pod,shell}=data;
       const d2=(s.x-eye.x)**2+(s.z-eye.z)**2;
@@ -445,45 +543,72 @@ class OceanLife {
         shell.visible=local && (view || s.depth<14);
         if (shell.visible && d2<nearest){shadeFrom(s);nearest=d2;}
       }
-      if(!local)continue;
+      if(!local && !pod?.members.some(m=>m.battle?.pose))continue;
       sphere.center.set(s.x,s.y+6,s.z);sphere.radius=s.mega?64:s.depth>=17?29:18;
-      if(frustum.intersectsSphere(sphere)){
+      const inView=frustum.intersectsSphere(sphere);
+      const inLight=canopy?.active && canopy.frustum.intersectsSphere(sphere);
+      const inBeam=torch.active && torch.frustum.intersectsSphere(sphere);
+      if(inView || inLight || inBeam){
         for(const q of plants){
           const d=(q.x-eye.x)**2+(q.y-eye.y)**2+(q.z-eye.z)**2;
           if(d>range*range || q.detail && d>(this.high?25:this.low?12:18)**2)continue;
-          sphere.center.copy(q); sphere.radius=Math.max(1.7,q.sy,q.scale*1.8);
-          if(!frustum.intersectsSphere(sphere))continue;
+          sphere.center.copy(q); sphere.radius=Math.max(1.7,Math.abs(q.sy)*1.12,q.scale*1.8);
+          const seen=inView && frustum.intersectsSphere(sphere);
+          const casts=inLight && q.name!=='shade' && canopy.frustum.intersectsSphere(sphere);
+          const lit=inBeam && q.name!=='shade' && torch.frustum.intersectsSphere(sphere);
+          if(!seen && !casts && !lit)continue;
           const k=Math.min(1,(range-Math.sqrt(d))*.27);
-          this.put(q.name,q.x,q.y,q.z,q.scale*k,q.sy*k,q.sz*k,q.yaw,0,q.phase,q.rate,q.tint,q.dx!=null?q:null);
+          // Use distance to the stem, not its root: tall leaves can brush
+          // the camera when their holdfast is twenty metres below it.
+          const dy=Math.max(0,Math.abs(q.y+.5*q.sy-eye.y)-.5*Math.abs(q.sy));
+          const range2=(q.x-eye.x)**2+dy*dy+(q.z-eye.z)**2;
+          const span=Math.min(1.4,Math.max(.32,Math.abs(q.sy)*.37,q.scale));
+          const radius=q.name==='ledge'?10.5:(this.high?6.6:3.65)*span;
+          const near=this.batches[q.name+'Macro'];
+          q.close=!!near && range2<(radius*(q.close?1.16:1))**2;
+          const lite=this.batches[q.name+'Lite'];
+          const distant=range2>(this.high?19:this.low?8.5:13)**2 && lite;
+          const name=q.close && near.count<near.instanceMatrix.count?q.name+'Macro':distant?q.name+'Lite':q.name;
+          if(casts){
+            // Never draw macro detail twice. Preserve nearby silhouettes
+            // and the blade deformation, trim distant sub-texel sprigs.
+            const tall=q.name==='veil' || q.name==='kelp';
+            const large=tall || q.sy>1.13 || q.scale>1.15 || q.name==='ledge';
+            const nearLight=range2<(this.high?7:4)**2;
+            if(large || nearLight || (!this.low && q.scale>.48))
+              canopy.cast(nearLight||!lite?this.batches[q.name]:lite,q,k);
+          }
+          if(lit){
+            const caster=q.close && styles[q.name]===0 ? this.batches[name] :
+              range2<36 || !lite ? this.batches[q.name] : lite;
+            torch.cast(caster,q,k);
+          }
+          if(!seen)continue;
+          this.put(name,q.x,q.y,q.z,q.scale*k,q.sy*k,q.sz*k,q.yaw,0,q.phase,q.rate,q.tint,q.dx!=null?q:null);
+          if(view && d<14**2 && (q.name==='kelp'||q.name==='grass'||q.name==='veil'))
+            stage.bubbles?.seep(q,t,T.params.seaLevel,Math.sqrt(d),day);
         }
       }
-      if(s.vent && d2<28**2){
-        const v=s.vent;
-        for(let i=0;i<(this.low?15:35);i++){
-          const a=TAU*i*.382, f=(t*(.67+.21*Math.cos(a))/v.rise+i*.319)%1;
-          const x=v.x+Math.sin(a)*.44+.19*Math.sin(a+8*f), z=v.z+.39*Math.cos(a)+.19*Math.cos(t+a);
-          const r=(.028+.038*(.5+.5*Math.cos(5*a)))*Math.min(1,8*(1-f));
-          this.put('bubble',x,v.y+.85+f*(v.rise-.85),z,r,r*.83,r,0,0,a,1,1);
-        }
-      }
-      if(s.mega || this.level==='off' || d2>(range+6)**2)continue;
+      if(s.vent && d2<28**2)stage.bubbles?.spring(s.vent,t,T.params.seaLevel);
+      if(s.mega || this.level==='off')continue;
+      const distant=d2>(range+6)**2;
+      if(distant && !pod.members.some(m=>m.battle?.pose))continue;
       const f=schoolFrame(pod,t,day);
       for(const m of pod.members) {
-        if((this.level==='fewer'||this.low)&&m.i%2)continue;
+        if(!m.battle?.pose && (distant || (this.level==='fewer'||this.low)&&m.i%2))continue;
         if(!swimResident(m,pod,f,t,dt,diver,this.atlas,this.school))continue;
         delta.set(m.x-eye.x,m.y-eye.y,m.z-eye.z);
         const d=delta.length();
-        if(d>range || d<.19) continue;
+        if(d>range || !m.battle?.pose && d<.19) continue;
         sphere.center.copy(m);sphere.radius=m.scale*1.34;
-        if(!frustum.intersectsSphere(sphere))continue;
-        m.drawn=t;
-        const size=m.scale*Math.min(m.fade??1,(range-d)*.32,(d-.19)*2.54);
+        if(!m.battle?.pose && !frustum.intersectsSphere(sphere))continue;
+        const size=m.battle?.pose?m.scale:m.scale*Math.min(m.fade??1,(range-d)*.32,(d-.19)*2.54);
         // Distant members keep their paint and motion but shed small anatomy.
         const limit=(this.low?9:this.high?18:13)*Math.min(1.7,m.scale);
         m.close=d<limit*(m.close?1.12:1);
         const name=this.painted && !m.close ? m.name+'Far' : m.name;
-        this.put(name,m.x,m.y,m.z,size,size,size,m.yaw,m.pitch,m.phase+m.extra,m.beat,
-          this.painted?m.effort:1,null,m.bank,m);
+        if(this.put(name,m.x,m.y,m.z,size,size,size,m.yaw,m.pitch,m.phase+(m.extra??0),m.beat,
+          this.painted?m.effort:1,null,m.bank,m))m.drawn=t;
         if(view && diver && d<9 && (m.x-diver.x)**2+(m.y-diver.y)**2+(m.z-diver.z)**2<8**2) {
           const aim=delta.dot(dir)/d;
           const cost=1-aim+.005*d;
@@ -496,6 +621,7 @@ class OceanLife {
       if(mesh.geometry.attributes.response)uploadUsed(mesh.geometry.attributes.response,mesh.count);
       uploadUsed(mesh.instanceMatrix,mesh.count);uploadUsed(mesh.instanceColor,mesh.count);
     }
+    torch.finish(stage.renderer);
     this.guide(p,cam,dt,t,animal);
   }
 }
@@ -505,4 +631,6 @@ export function init(app){
   const life=app.oceanLife=new OceanLife(app);
   bus.on('display',k=>{if(k==='wildlife')life.settings();});
   bus.on('frame',(dt,now)=>life.update(dt,now));
+  // All three wildlife passes and their skeleton matrices are now current.
+  bus.on('postframe',(_,now)=>life.contacts.update(life,now/1000));
 }

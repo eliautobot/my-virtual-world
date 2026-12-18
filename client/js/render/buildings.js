@@ -495,8 +495,8 @@ if (fadeOut(vWP, vBi)) discard;`);
   shellAt(q, B, bi) {
     const fp = footprint(B), x0 = fp.x0, x1 = fp.x1, z0 = fp.z0, z1 = fp.z1;
     const y0 = GROUND_Y, y1 = buildingTop(B);
-    const C = B.colors || {}, WC = lin(C.wall || '#cccccc'), GC = lin(C.glass || '#334455'), TC = lin(C.trim || '#eeeeee'), RC = lin(C.roof || '#666666');
-    const sty = STY[B.style] ?? 3, ty = TYPE[B.type] ?? 0, seed = ({ terracotta: 1, deco: 2, cedar: 3 }[B.style] || 0) + hsh(B.seed | 0, 1) * .9;
+    const C = B.tackle ? { wall:'#3f807f', trim:'#f4dfb3', glass:'#284757', roof:'#24435a' } : B.colors || {}, WC = lin(C.wall || '#cccccc'), GC = lin(C.glass || '#334455'), TC = lin(C.trim || '#eeeeee'), RC = lin(C.roof || '#666666');
+    const sty = STY[B.style] ?? 3, ty = TYPE[B.type] ?? 0, seed = (B.tackle ? 3 : { terracotta: 1, deco: 2, cedar: 3 }[B.style] || 0) + hsh(B.seed | 0, 1) * .9;
     const frontK = ((Math.round((B.rot || 0) / 90) % 4) + 4) % 4, store = isStore(B) ? 1 : 0;
     const faces = [[[x0, z1], [x1, z1], [0, 0, 1], x1 - x0], [[x1, z1], [x1, z0], [1, 0, 0], z1 - z0], [[x1, z0], [x0, z0], [0, 0, -1], x1 - x0], [[x0, z0], [x0, z1], [-1, 0, 0], z1 - z0]];
     faces.forEach(([a, c, n, W], k) => {
@@ -518,7 +518,10 @@ if (fadeOut(vWP, vBi)) discard;`);
     q.box(x0, y1, z0 + t, x0 + t, y1 + ph, z1 - t, trim, 'bns'); q.box(x1 - t, y1, z0 + t, x1, y1 + ph, z1 - t, trim, 'bns');
     if (CORNICE[sty]) {
       const o = CORNICE[sty];
-      q.box(x0 - o, y1 - 0.5, z0 - o, x1 + o, y1 - 0.12, z1 + o, trim, '');
+      // A solid cornice would put an unlit second ceiling through the shop's rafters.
+      if (!B.tackle) q.box(x0 - o, y1 - 0.5, z0 - o, x1 + o, y1 - 0.12, z1 + o, trim, '');
+      else for (const [a,b,c,d] of [[x0-o,z0-o,x1+o,z0],[x0-o,z1,x1+o,z1+o],
+        [x0-o,z0,x0,z1],[x1,z0,x1+o,z1]]) q.box(a,y1-.5,b,c,y1-.12,d,trim,'');
     }
   }
   // ------------------------------------------------------------ details (building-local frame)
@@ -541,7 +544,7 @@ if (fadeOut(vWP, vBi)) discard;`);
     }
     if (isStore(B)) {
       const W = B.w - 1.1;
-      awning(f,B,hd,AWNING_TOP);
+      if (!B.tackle || !B.module) awning(f,B,hd,AWNING_TOP);
       const startFine = f.o.I.length;
       for(let x=-W/2+.5;x<W/2-.2;x+=3.3){
         if(Math.abs(x-dx)<dw/2+.28)continue;

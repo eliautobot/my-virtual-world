@@ -465,7 +465,7 @@ def lights(b, n, d):
 
 
 def wheels(b, n, d):
-    b.group("04 • Running gear  /  Twin-sided forged wheel", part=3)
+    b.group("04 • Running gear  /  Single-face forged wheel", part=3)
     col, spokes, style, q = config[n][4]
     r = d["radius"] * 1000
     w = d["half"] * 1000 * 0.965
@@ -518,12 +518,15 @@ def wheels(b, n, d):
                         (rim * 0.98, -3),
                         (rim * 0.936, -4),
                         (rim * 0.915, -11),
-                        (rim * 0.915, -w * 0.97),
+                        (rim * 0.915, -w),
                     ],
                     0x313742,
                     ALLOY,
                     k=56,
                 )
+                # The inboard bead joins the barrel, not another set of spokes.
+                if side < 0:
+                    continue
                 b.spin(
                     0, 0, -4, [(rim * 1.015, -3), (rim, 4), (rim * 0.962, 3), (rim * 0.935, -5)], col, ALLOY, k=52
                 )

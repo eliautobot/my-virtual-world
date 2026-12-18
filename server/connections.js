@@ -1,4 +1,5 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+// My Virtual Office. Copyright (c) 2026 My Virtual Office. Upstream: GNU AGPL-3.0. This edition: PolyForm Noncommercial 1.0.0 by permission (see LICENSE).
 // Connections to agent platforms and model providers (PLAN WP2.2; DECISIONS C60, A8, A9, A17; CHECKLIST I8.1, I8.7, I8.13, X11).
 // - scope 'account': one account's own connection. Members may add REMOTE kinds only (a connection that starts a program on
 //   the server host is infrastructure).
@@ -39,6 +40,8 @@ export function checkConfig(manifest, config, { partial = false } = {}) {
       let u; try { u = new URL(String(v)); } catch { throw new ConnectionError(400, 'bad_setting', `${f.label} is not a web address`); }
       if (!['http:', 'https:', 'ws:', 'wss:'].includes(u.protocol)) throw new ConnectionError(400, 'bad_setting', `${f.label} must start with http, https, ws or wss`);
       if (u.username || u.password) throw new ConnectionError(400, 'bad_setting', `${f.label} must not contain a name or password; use the credential field`);
+      if (f.originOnly && (!['https:', 'http:'].includes(u.protocol) || u.pathname !== '/' || u.search || u.hash))
+        throw new ConnectionError(400, 'bad_setting', f.rePairWith === 'secret' && manifest.id !== 'nanobot' ? 'Use the direct server address without a path, credentials or query.' : manifest.id === 'nanobot' ? 'Use only the WebUI address (http or https). Enter the secret separately.' : 'Use the server address only. Enter the pairing code in the separate protected field.');
       out[k] = u.toString();
     } else out[k] = clean(v, 500);
   }
@@ -53,7 +56,7 @@ const withDefaults = (m, cfg) => ({ ...Object.fromEntries(m.fields.filter(f => f
  *  optional (optionalIf: { provider: 'custom' } — a server of one's own may have no API key). */
 function needed(f, m, config, have = new Set()) {
   if (f.unlessSet && have.has(f.unlessSet)) return false;
-  if (f.optionalIf && Object.entries(f.optionalIf).every(([k, v]) => withDefaults(m, config || {})[k] === v)) return false;
+  if (f.optionalIf && Object.entries(f.optionalIf).every(([k, v]) => (Array.isArray(v) ? v.includes(withDefaults(m, config || {})[k]) : withDefaults(m, config || {})[k] === v))) return false;   // (the office: a list of values)
   if (f.required) return true;
   if (!f.requiredIf) return false;
   const cfg = withDefaults(m, config || {});
@@ -225,15 +228,23 @@ export class Connections {
   setSecrets(id, manifest, secrets, config = this.get(id)?.config || {}) {
     // (the server's own credentials — system: a device key and token — are set only by setSystemSecret)
     const fields = new Map(manifest.fields.filter(f => f.type === 'secret' && !f.system).map(f => [f.key, f]));
+    // Validate the whole replacement before writing anything: a malformed
+    // update must not install a new key while retaining the old destination.
+    const changes = new Map();
+    const have = new Set(this.q.secrets.all(this.w, id).map(s => s.field));
     for (const [k, v] of Object.entries(secrets || {})) {
       if (!fields.has(k)) throw new ConnectionError(400, 'bad_setting', `${k} is not a credential of ${manifest.label}`);
-      if (v === null) { this.q.delSecret.run(this.w, id, k); continue; }
+      if (v === null) { changes.set(k, null); have.delete(k); continue; }
       if (v === undefined || v === '') continue;
       if (typeof v !== 'string' || v.length > 4000) throw new ConnectionError(400, 'bad_setting', `${fields.get(k).label} is not valid`);
-      this.q.putSecret.run(this.w, id, k, this.box.seal(v, aadConnection(this.w, id, k)));
+      changes.set(k, this.box.seal(v, aadConnection(this.w, id, k)));
+      have.add(k);
     }
-    const have = new Set(this.q.secrets.all(this.w, id).map(s => s.field));
     for (const f of fields.values()) if (needed(f, manifest, config, have) && !have.has(f.key)) throw new ConnectionError(400, 'bad_setting', `${f.label} is required`);
+    for (const [k, sealed] of changes) {
+      if (sealed === null) this.q.delSecret.run(this.w, id, k);
+      else this.q.putSecret.run(this.w, id, k, sealed);
+    }
   }
   /** A credential the server keeps for the connection itself (manifest field system: true — a device key, the token a
    *  provider issued it): sealed like the rest; null forgets it. Never from a request. */
@@ -255,23 +266,37 @@ export class Connections {
   update(P, id, patch, actor = null) {
     const c = this.need(P, id, 'manage');
     const m = this.registry.manifest(c.kind);
+    if (m.verifyReconnect && this.isAnswering?.(c.id))
+      throw new ConnectionError(409,'busy','Wait for the active reply before editing or disabling this connection.');
     const cfg = patch.config !== undefined ? { ...c.config, ...checkConfig(m, patch.config, { partial: true }) } : c.config;
     if (patch.config !== undefined) for (const [k, v] of Object.entries(patch.config)) if (v === '' || v === null) delete cfg[k];
+    if (m.verifyReconnect) checkConfig(m, cfg);
     if (c.scope === 'account' && connectionKindFor(m, cfg) === 'host-process') throw new ConnectionError(403, 'host_process_is_infrastructure', 'A connection that runs a program on the server cannot be a personal one');
     if (c.scope === 'installation' && connectionKindFor(m, cfg) !== this.kindOf(c) && !this.can(P, 'connections.manage')) throw new ConnectionError(403, 'forbidden', 'Only an administrator may change how it connects');
     const label = patch.label !== undefined ? (clean(patch.label, 60) || c.label) : c.label;
     const enabled = patch.enabled !== undefined ? !!patch.enabled : c.enabled;
+    // A one-time code is itself confidential. Never reuse even a pending code at another server.
+    for (const f of m.fields) {
+      if (!f.rePairWith || cfg[f.key] === c.config[f.key]) continue;
+      const code = patch.secrets?.[f.rePairWith];
+      if (!cfg[f.key] || typeof code !== 'string' || !code.trim())
+        throw new ConnectionError(400, 'bad_setting', f.rePairWith === 'secret' && m.id !== 'nanobot' ? 'Re-enter the API key when changing the server address.' : m.id === 'nanobot' ? 'Re-enter the WebUI password when changing the nanobot address.' : 'Changing the server requires an address and a new pairing code.');
+    }
     // (credentials are checked against the new settings before anything is stored: a switch to password sign-in needs the password)
     if (patch.secrets || patch.config !== undefined) this.setSecrets(c.id, m, patch.secrets || {}, withDefaults(m, cfg));
     this.q.upd.run({ w: this.w, id: c.id, label, config: JSON.stringify(cfg), enabled: enabled ? 1 : 0, now: this.now() });
     // a token a provider issued this connection (a device's, a sign-in's: perAddress) is for that provider: another address forgets it
-    if (cfg.url !== c.config.url) for (const f of m.fields) if (f.system && f.perAddress) this.setSystemSecret(c.id, f.key, null);
+    // (addressKeys: the settings that say which machine it is, where a provider has more than an address — Codex's SSH host)
+    const at = x => JSON.stringify((m.addressKeys || ['url']).map(k => (x && x[k] !== undefined ? x[k] : null)));
+    if (at(cfg) !== at(c.config)) for (const f of m.fields) if (f.system && f.perAddress) this.setSystemSecret(c.id, f.key, null);
     this.audit?.log('connection.update', { actor, detail: { id: c.id, fields: Object.keys(patch).filter(k => k !== 'secrets'), secretsChanged: patch.secrets ? Object.keys(patch.secrets) : [] } });
     this.fire(c.id, 'update');
     return this.get(c.id);
   }
   remove(P, id, actor = null) {
     const c = this.need(P, id, 'manage');
+    if (this.registry.manifest(c.kind)?.verifyReconnect && this.isAnswering?.(c.id))
+      throw new ConnectionError(409,'busy','Wait for the active reply before removing this connection.');
     const now = this.now();
     this.q.del.run(now, now, this.w, c.id);
     this.q.delSecrets.run(this.w, c.id); this.q.delShares.run(this.w, c.id);
@@ -307,19 +332,34 @@ export class Connections {
     if (!['test', 'refresh', 'discover'].includes(action)) throw new ConnectionError(400, 'bad_action', 'Test, refresh or discover');
     const c = this.need(P, id, 'manage');
     const m = this.registry.manifest(c.kind);
+    if (m.verifyReconnect && !c.enabled)
+      throw new ConnectionError(409,'switched_off','Enable this connection before testing it.');
+    if (m.verifyReconnect && this.isAnswering?.(c.id))
+      throw new ConnectionError(409,'busy','Wait for the active reply before testing this connection.');
+    let changed = false;
+    const invalidated = (key,why) => {
+      if (Number(key)===c.id && ['update','remove'].includes(why)) changed=true;
+    };
+    if (m.verifyReconnect) this.listeners.add(invalidated);
     let res;
-    // (a kind the server serves itself — a browser service — is tested by the server: probes)
-    if (this.probes.has(c.kind)) {
-      try { res = await this.probes.get(c.kind)(c, this.secretsFor(c.id), action); } catch (e) { res = { ok: false, error: e.message, code: e.code }; }
-    } else if (!this.registry.implemented(c.kind)) res = { ok: false, error: `${m.label} isn't available on this server.`, fix: 'Nothing to do here: this kind of connection does not work on this server.' };
-    else if (!this.host) res = { ok: false, error: 'The provider helper is not running.', fix: 'Ask an administrator to check the server.' };
-    else {
-      // (allowPrivate: an administrator's connection may name a server on the local network — mayReachLocal)
-      // (a test gets the adapter's own deadlines: a server of one's own may load its model first — a voice's two halves a
-      // minute each, a brain's a minute and a half)
-      try { res = await this.host.call(c.kind, action, { connectionId: String(c.id), config: c.config, secrets: this.secretsFor(c.id), allowPrivate: this.mayReachLocal(c) }, action === 'test' ? { timeoutMs: 130000 } : {}); }
-      catch (e) { res = { ok: false, error: e.message, code: e.code }; }
-    }
+    try {
+      // (a kind the server serves itself — a browser service — is tested by the server: probes)
+      if (this.probes.has(c.kind)) {
+        try { res = await this.probes.get(c.kind)(c, this.secretsFor(c.id), action); } catch (e) { res = { ok: false, error: e.message, code: e.code }; }
+      } else if (!this.registry.implemented(c.kind)) res = { ok: false, error: `${m.label} isn't available on this server.`, fix: 'Nothing to do here: this kind of connection does not work on this server.' };
+      else if (!this.host) res = { ok: false, error: 'The provider helper is not running.', fix: 'Ask an administrator to check the server.' };
+      else {
+        // (allowPrivate: an administrator's connection may name a server on the local network — mayReachLocal)
+        // (a test gets the adapter's own deadlines: a server of one's own may load its model first — a voice's two halves a
+        // minute each, a brain's a minute and a half)
+        try { res = await this.host.call(c.kind, action, { connectionId: String(c.id), config: c.config, secrets: this.secretsFor(c.id), allowPrivate: this.mayReachLocal(c) }, action === 'test' ? { timeoutMs: 130000 } : {}); }
+        catch (e) { res = { ok: false, error: e.message, code: e.code }; }
+      }
+    } finally { this.listeners.delete(invalidated); }
+    if (changed) throw new ConnectionError(409,'changed','This connection changed while it was being tested. Test it again.');
+    if (m.verifyReconnect && res?.ok!==false && (res?.ok!==true ||
+        (action==='discover' ? !Array.isArray(res.agents) : res.state!=='connected')))
+      res = { ok:false, state:'error', code:'unconfirmed', error:'The provider did not confirm a successful connection.' };
     const out = this.scrub(res, c.id);
     if (action !== 'discover' || out.ok === false) this.saveStatus(c, action, out);
     // a test that worked: whatever paused this connection is over (a brain, a decision service: they may go again at once)

@@ -7,14 +7,17 @@
 // its own length and weight, kept apart and shown grouped), trade (may be given or traded; default yes), desc, sold (the
 // line of a venue's menu it is when bought there to take home: server/economy/policy.js menus) }.
 import { SPECIES, FINDS, RARITY } from './fish-species.js';
-import { LURES, RODS, REELS, LINES, LEADER, HOOKS, TIDEGLASS } from './fishing-gear.js';
+import { LURES, GEAR } from './fishing-gear.js';
 import { FOOD } from './food.js';
+import { diveRate, partRates, adjustedValue } from './catch-prices.js';
 import { DIVE_SPECIES } from './dive-catch.js';
+import { HARVEST_SPECIES, partsFor } from './dive-parts.js';
 
 /** The categories, in the order the inventory shows them. */
 export const ITEM_CATS = Object.freeze([
   { id: 'fish', label: 'Fish', icon: '🐟' },
   { id: 'dive', label: 'Dive catches', icon: '🤿' },
+  { id: 'parts', label: 'Dive parts', icon: '🐚' },
   { id: 'bait', label: 'Bait & lures', icon: '🪱' },
   { id: 'tackle', label: 'Tackle', icon: '🎣' },
   { id: 'food', label: 'Food & drink', icon: '🍔' },
@@ -51,7 +54,11 @@ export function takeHomeNamed(text) {
 }
 export const allItems = () => [...ITEMS.values()];
 /** What a piece is worth (hundredths): its own (attrs.vc) for a one-of-a-kind, else its kind's. */
-export const itemValue = (def, attrs) => (attrs && Number.isFinite(attrs.vc) ? Math.round(attrs.vc) : def?.value || 0);
+export function itemValue(def, attrs) {
+  if (def?.zoneStack) return adjustedValue(def.value, attrs?.zone);
+  return Number.isFinite(attrs?.vc) ? Math.round(attrs.vc) : def?.value || 0;
+}
+export const dockBuys = id => /^(fish|find|dive|part):/.test(id) && !!itemOf(id);
 /** A stack's (or a group's) name with what sets a piece apart: "Red Snapper — 52 cm, 2.1 kg". */
 export function pieceLabel(def, attrs) {
   if (!def) return 'Something';
@@ -96,14 +103,18 @@ registerItems([
   // the fishing game: every species (each fish one of a kind: its length, weight, size and worth), the finds, the lures
   // (sold by the pack), the tackle
   ...SPECIES.map(s => ({ id: `fish:${s.id}`, name: s.name, icon: fishIcon(s), cat: 'fish', value: vcOf(s.val), rarity: s.rarity, unique: true, stack: 1, desc: `${s.water === 'sea' ? 'A sea fish' : 'A lake fish'}${s.legend ? ' — a legend' : ''}.` })),
-  ...FINDS.map(f => ({ id: `find:${f.id}`, name: f.name, icon: f.icon, cat: f.kind === 'junk' ? 'junk' : 'treasure', value: vcOf(f.val), rarity: f.kind === 'junk' ? 'common' : f.kind === 'coins' ? 'rare' : 'uncommon', stack: f.kind === 'junk' ? 99 : 20, desc: f.kind === 'junk' ? 'Up from the bottom. The dock store takes it off your hands.' : 'Up from the bottom.' })),
+  ...FINDS.map(f => ({ id: `find:${f.id}`, name: f.name, icon: f.icon, cat: f.kind === 'junk' ? 'junk' : 'treasure', value: vcOf(f.val), zoneStack: true, rarity: f.kind === 'lure' ? 'epic' : f.kind === 'junk' ? 'common' : f.kind === 'coins' ? 'rare' : 'uncommon', stack: f.kind === 'junk' ? 99 : 20, desc: f.kind === 'junk' ? 'Up from the bottom. The dock store takes it off your hands.' : 'Up from the bottom.' })),
   ...LURES.map(l => ({ id: `lure:${l.id}`, name: l.name, icon: l.icon, cat: 'bait', value: Math.round(l.price * 100 / l.pack), stack: 999, desc: l.blurb })),
-  ...[...RODS, ...REELS, ...LINES, ...HOOKS, LEADER, TIDEGLASS].map(g => ({ id: `gear:${g.id}`, name: g.name, icon: g.id.startsWith('reel') ? '⚙️' : g.id.startsWith('hook') ? '🪝' : '🎣', cat: 'tackle', value: vcOf(g.price || 0), rarity: g.tier >= 5 ? 'legendary' : g.tier >= 4 ? 'epic' : g.tier >= 3 ? 'rare' : g.tier >= 2 ? 'uncommon' : 'common', stack: 9, desc: g.blurb })),
-  // One stack per species; no market value, trading, crafting or trip credit.
+  ...Object.values(GEAR).map(g => ({ id: `gear:${g.id}`, name: g.name, icon: g.icon || (g.id.startsWith('reel') ? '⚙️' : g.id.startsWith('hook') ? '🪝' : '🎣'), cat: 'tackle', value: vcOf(g.price || 0), rarity: g.tier >= 5 ? 'legendary' : g.tier >= 4 ? 'epic' : g.tier >= 3 ? 'rare' : g.tier >= 2 ? 'uncommon' : 'common', stack: 9, desc: g.blurb })),
+  // Stack by species and fishing zone. Dock sales do not grant peer trading or trip credit.
   ...DIVE_SPECIES.map(s => ({
     id: `dive:${s.id}`, name: s.name, icon: s.heavy ? '🤿' : s.water === 'sea' ? '🐠' : '🐟',
-    cat: 'dive', value: 0, trade: false, desc: 'Caught on a dive. A keepsake, not for sale or trade.',
+    cat: 'dive', ...diveRate(s.id), zoneStack: true, trade: false, desc: 'Dive catch. Deeper water and greater distance from shore earn a premium.',
   })),
+  ...HARVEST_SPECIES.flatMap(s => partRates(s.id, partsFor(s.id, s.max)).map(rate => ({
+    ...rate, icon: '🐚', cat: 'parts', zoneStack: true, trade: false,
+    desc: 'Harvested on a dive. Priced by rarity, risk and yield.',
+  }))),
   // food and drink: the cafés' and restaurants' menu items (to take away)
   ...FOOD.map(f => ({ id: `food:${f.id}`, name: f.name, icon: f.icon || '🍽️', cat: 'food', value: f.price || 0, stack: 99, desc: f.course === 'drink' ? 'A drink.' : 'Something to eat.' })),
   // the shops' goods (sold: the shops' menu lines, what someone takes home from the checkout)

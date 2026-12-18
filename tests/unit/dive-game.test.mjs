@@ -50,14 +50,24 @@ test('a single diver gets the fish after retrieval, never on hit; reload blocks 
   }
   assert.ok(twitch);assert.deepEqual(log,['cast','hit','reel','landed','cast']);
 });
-test('towed diver may cut; blocked or lost contact cannot award a giant; holding on succeeds',()=>{
+test('a blacktip can be landed only if the diver keeps contact through the fight',()=>{
   for(const end of ['cut','lost','landed']){
-    const {f,l,step,log}=fixture(fish(4.8,'bullshark'));
+    const {f,l,step,log}=fixture(fish(2.42,'blacktip'));
     for(let i=1;i<36;i++)step(i*.02);
     assert.ok(l.pull.z>1);assert.ok(gap(l.end,f)<.05);
     if(end==='cut')l.cut(.76);
     for(let i=36;i<690;i++)step(i*.02,()=>end!=='lost');
     assert.deepEqual(log,['cast','hit',end]);assert.equal(!!f.taken,end==='landed');assert.ok(!l.pull&&!f.tide);
+  }
+});
+test('oversized fish fight, damage the line and flee without a catch even in open water',()=>{
+  for(const [size,kind] of [[4.8,'bullshark'],[15,'octopus'],[2.2,'sunfish'],[8.55,'oarfish'],[24,'squid']]){
+    const {f,l,step,log}=fixture(fish(size,kind));
+    for(let i=1;i<45;i++)step(i*.02);
+    assert.ok(l.overload && l.pull.z>1 && l.fatigue>0 && l.fatigue<.5 && f.hitAt>0);
+    for(let i=45;i<415 && f.tide;i++)step(i*.02);
+    assert.deepEqual(log,['cast','hit','lost']);
+    assert.ok(!f.taken && !l.pull && !f.tide && f.flightUntil>5 && f.woundedUntil>f.flightUntil);
   }
 });
 test('a moving game line stays attached at both ends under changing tension',()=>{

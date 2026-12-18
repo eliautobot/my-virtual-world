@@ -128,7 +128,8 @@ test('models with their thinking levels; a choice goes into the gateway\'s sessi
   assert.deepEqual(h.session, { model: 'stub/stub-2', effort: 'high' });
   assert.equal(h.usage.size, 32000, 'the meter follows the model\'s window');
   // renaming the chat names the gateway's session too
-  await owner.post('/api/chat-sessions/rename', { agent, session: chat.id, label: 'Planning' });
+  const renamed = await owner.post('/api/chat-sessions/rename', { agent, session: chat.id, label: 'Planning' });
+  assert.equal(renamed.status, 200, renamed.text);
   assert.equal(gw.sessions.get(key).label, 'Planning');
 });
 
@@ -208,7 +209,7 @@ test('files go as the gateway takes them, and one beyond the limit it announced 
   const big = (await up('huge.png', Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(6.5 * 1048576)]))).json.attachment;
   if (big && /^image\//.test(big.mime)) {
     const r = await owner.post('/api/providers/runs', { agent, session: chat.id, input: 'and this', attachments: [big.id] });
-    assert.ok(r.status >= 400); assert.match(r.json.error, /larger than this OpenClaw gateway takes/);
+    assert.ok(r.status >= 400); assert.match(r.json.error, /exceed the OpenClaw connection’s direct attachment limits/);
   }
 });
 
@@ -230,9 +231,14 @@ test('a video goes to the agent as OpenClaw takes any file; its limits are said 
   assert.equal(whole.headers.get('accept-ranges'), 'bytes');
   const part = await owner.request('GET', `/api/chat/attachments/file?id=${v.json.attachment.id}`, undefined, { range: 'bytes=0-11' });
   assert.equal(part.status, 206); assert.equal(part.headers.get('content-range'), `bytes 0-11/${clip.length}`);
-  // a format that isn't a picture, document, text, video or recording is still refused
+  // Unknown/binary files are inert downloads only; they must never get inline playback.
   const exe = await up('setup.exe', Buffer.from('MZ'));
-  assert.equal(exe.status, 415); assert.match(exe.json.error, /video, audio/);
+  assert.equal(exe.status, 200);
+  assert.equal(exe.json.attachment.mime, 'application/octet-stream');
+  const bin = await owner.get(`/api/chat/attachments/file?id=${exe.json.attachment.id}`);
+  assert.equal(bin.status, 200);
+  assert.match(bin.headers.get('content-disposition'), /^attachment/);
+  assert.equal(bin.headers.get('x-content-type-options'), 'nosniff');
 });
 
 test('the agent asks: the question with its options; only the options it offers (or one\'s own words where it takes them) are an answer', async () => {
@@ -569,7 +575,7 @@ test('Stop for a chat the provider works in with no answer of ours: the session 
   assert.equal(gw.sessionAborts.length, n);
 });
 
-test('a typed /stop stops the session as OpenClaw\'s own page does and ends at once; Stop on a run the gateway does not know ends it and stops what runs there', async () => {
+test('a typed /stop stops the session as OpenClaw\'s own page does and ends at once; an unknown run never silently expands Stop to a whole session', async () => {
   const chat = await newChat();
   await run(owner, chat.id, 'hello');
   const key = (await owner.get(`/api/chat/recent?agent=${agent}`)).json.sessions.find(x => x.id === chat.id).key;
@@ -606,21 +612,25 @@ test('a typed /stop stops the session as OpenClaw\'s own page does and ends at o
   assert.equal(st2.events.at(-1).status, 'stopped');
   assert.equal(await working(), false);
   // a run of ours the gateway took and lost (no events; chat.abort does not know it), while the gateway works in the
-  // session on its own: Stop on it ends it here and stops what runs there
+  // session on its own: Stop on it ends our wait but only an explicit session Stop may affect other work
   const g = await owner.post('/api/providers/runs', { agent, session: chat.id, input: 'Hello [[ghost]]' });
   assert.equal(g.status, 200, g.text);
   assert.equal(await until(true), true, 'working while it waits');
   gw.hold(key);
   const s1 = gw.sessionAborts.length;
   const x = await owner.post('/api/providers/interrupt', { run: g.json.runId });
-  assert.equal(x.status, 200, x.text);
-  assert.deepEqual([x.json.scope, x.json.stopped], ['session', true], 'what the gateway ran there was stopped instead');
+  assert.equal(x.status, 409, x.text);
+  assert.equal(x.json.code, 'stale');
+  assert.equal(gw.sessionAborts.length, s1, 'no implicit session-wide stop');
   assert.ok(gw.aborts.some(a => a.runId === g.json.runId), 'asked by its id first');
-  assert.deepEqual(gw.sessionAborts.slice(s1), [{ key, agentId: 'tester', clearQueued: true }]);
   let done = null;
   for (let i = 0; i < 100 && !(done = (await owner.get(`/api/providers/runs/events?run=${g.json.runId}&since=0`)).json).done; i++) await sleep(50);
   assert.equal(done.done, true, 'the run ended');
-  assert.equal(done.events.at(-1).event.status, 'stopped');
+  assert.equal(done.events.at(-1).event.status, 'interrupted', 'a missing receipt is not success');
+  const explicit = await owner.post('/api/providers/interrupt', { agent, session: chat.id });
+  assert.equal(explicit.status, 200, explicit.text);
+  assert.deepEqual([explicit.json.scope, explicit.json.stopped], ['session', true]);
+  assert.deepEqual(gw.sessionAborts.slice(s1), [{ key, agentId: 'tester', clearQueued: true }]);
   assert.equal(await until(false), false, 'and the chat is not left working');
 });
 

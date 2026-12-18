@@ -9,12 +9,16 @@ import { onRoof } from '/shared/constants.js';
 import { S, bus } from '../core/state.js';
 import { decodePlayers, PF_OBSERVING, PF_USING, PF_DRIVING, PF_YOU, PF_OUT } from '/shared/playerproto.js';
 import { bubbleClip } from '../render/charClips.js';
-import { CLIP, CLIP_DUR, CLIP_STRIDE, CLIP_NAMES } from '../render/anim.js';
+import { CLIP, CLIP_DUR, CLIP_STRIDE, onFoot, CLIP_NAMES } from '../render/anim.js';
+import { finDrive } from './swim-dynamics.js';
 import { cycleRate } from './swim-motion.js';
+import { pullFrame } from './ledge-pull.js';
 import { planClimb, climbFrame, ramp } from './rail-climb.js';
 import { PLAYER_APP } from '../render/agents.js';
 import { angDiff } from '../core/util.js';
-import { remoteJump } from './jump-pose.js';
+import { remoteSprint } from './foot-input.js';
+import { blendMotion, stepPhase, leadFoot } from '../render/motion-blend.js';
+import { remoteJump, leapPhase, poseLift } from './jump-pose.js';
 import { onMeal, servedNow, meals } from './meals.js';
 import { isEating } from '../render/char-props.js';
 
@@ -45,7 +49,7 @@ export class Remote {
       if (e.flags & PF_OUT) { if (r && !r.gone) r.gone = performance.now() / 1000; return; }
       if (!r) {
         const inf = this.info.get(e.pid) || { name: 'Player', app: null, you: false };
-        r = { pid: e.pid, buf: [], slot: this.slot(), gone: 0, dist: 0, lx: e.x, lz: e.z, clip: CLIP.idle, pclip: CLIP.idle, ph: 0, pph: 0, fadeT: -9,
+        r = { pid: e.pid, buf: [], slot: this.slot(), gone: 0, dist: 0, lx: e.x, lz: e.z, clip: CLIP.idle, ph: 0, jumpStart: 0, leap: null,
           name: inf.name, you: inf.you, extra: { x: e.x, y: e.y, z: e.z, yaw: e.yaw, clip: CLIP.idle, ph: 0, pclip: CLIP.idle, pph: 0, w: 0, app: 0, prop: 0, flags: 0 } };
         r.extra.app = SLOT0 + r.slot;
         if (inf.app) this.agents.setAppearance(r.extra.app, inf.app);
@@ -92,14 +96,16 @@ export class Remote {
       const own = r.you && P && P.active;   // player.js draws it
       // interpolate between the two states around t (or hold the last one briefly)
       const b = r.buf;
-      let s = b[b.length - 1];
+      let next = b.length - 1, s = b[next];
+      let airborne = s.clip === CLIP.jump;
       if (b.length > 1 && t < s.t) {
-        let k = b.length - 1;
-        while (k > 0 && b[k - 1].t > t) k--;
-        const a = b[Math.max(0, k - 1)], c = b[k];
+        while (next > 0 && b[next - 1].t > t) next--;
+        const a = b[Math.max(0, next - 1)], c = b[next];
         const u = c.t > a.t ? Math.min(1, Math.max(0, (t - a.t) / (c.t - a.t))) : 1;
         const sameSpace = a.ctx === c.ctx;
         s = sameSpace ? { x: lerp(a.x, c.x, u), y: lerp(a.y, c.y, u), z: lerp(a.z, c.z, u), yaw: a.yaw + angDiff(a.yaw, c.yaw) * u, ctx: c.ctx, clip: c.clip, flags: c.flags } : (u < 0.5 ? a : c);
+        // The clip switches to landing before the interpolated feet reach the ground.
+        airborne = s.clip === CLIP.jump || (sameSpace && a.clip === CLIP.jump);
       } else if (t - s.t > HOLD) s = { ...s, clip: (s.flags & PF_USING) || CLIP_NAMES[s.clip]?.startsWith('swim') ? s.clip : CLIP.idle };
       const moved = Math.hypot(s.x - r.lx, s.z - r.lz);
       if (moved > 6) r.dist = 0; else r.dist += moved;
@@ -109,8 +115,13 @@ export class Remote {
       const sv = (s.flags & PF_USING) ? servedNow(r.pid) : null;
       if (s.flags & PF_OBSERVING) clip = CLIP.idle;
       else if (!sv && this.says.size) clip = bubbleClip(clip, this.says.get(r.pid), now);
+      // The wire keeps run + ordinary position samples. Classify their
+      // velocity, not the burst of motion when a delayed packet arrives.
+      if (clip === CLIP.run && next > 0 && !(s.flags & (PF_USING | PF_DRIVING)) &&
+          remoteSprint(b[next - 1], b[next], r.clip === CLIP.sprint)) clip = CLIP.sprint;
       const st = CLIP_STRIDE[clip];
       let ph = st > 0 ? r.dist / st : now / Math.max(0.3, CLIP_DUR[clip] || 1);
+      if (onFoot(clip)) ph = moved > 6 ? 0 : stepPhase(X, clip, moved);
       const name = CLIP_NAMES[clip];
       // A stationary tread, dive or hover has no horizontal distance clock.
       if (name?.startsWith('swim')) {
@@ -119,13 +130,30 @@ export class Remote {
         r.swimPhase = ph % 1;
       }
       ph -= Math.floor(ph);
-      if (clip !== r.clip) { r.pclip = r.clip; r.pph = r.ph; r.fadeT = now; r.clip = clip; }
-      let lift = 0;   // a jump: the clip follows the flight from when it began, its own lift taken out (jump-pose.js)
-      if (clip === CLIP.jump) ({ ph, lift } = remoteJump(now - r.fadeT));
-      r.ph = ph;
-      X.x = s.x; X.y = s.y - lift - (1 - fade) * 0.9; X.z = s.z;   // fading out: it sinks away
+      // Replay the grab from the interpolated stream. Keep the normal wire
+      // position as the fallback when a viewer arrives partway through it.
+      if (clip !== CLIP.pull_up || moved > 6) {
+        if (r.pull && moved <= 6 && X.swimTilt?.dock && X.swimTilt.u > .9) {
+          blendMotion(X,CLIP.idle,(now/CLIP_DUR[CLIP.idle])%1,now,0,true);
+        }
+        r.pull = null;
+      } else if (!own && !r.gone && r.clip !== clip && s.ctx === -1) {
+        const plan = P?.pullPlan?.(s,this.agents.chars.bodyScale(X.app));
+        if (plan) r.pull = {plan, start:t};
+      }
+      // Legacy jump packets have no lead-foot bit. Classify actual
+      // horizontal travel, not a stalled position or a teleport.
+      if (clip === CLIP.jump) {
+        if (r.clip !== clip || moved > 6) { r.jumpStart = now; r.leap = null; }
+        if (!r.leap && moved < 6 && (onFoot(r.clip) || moved > dt * .35)) r.leap = leadFoot(X);
+        const elapsed = now - r.jumpStart;
+        ph = r.leap ? leapPhase(elapsed) : remoteJump(elapsed).ph;
+      }
+      r.clip = clip; r.ph = ph;
+      blendMotion(X, clip === CLIP.jump && r.leap ? r.leap : clip, ph, now, moved, moved > 6);
+      X.x = s.x; X.y = s.y - poseLift(X) - (1 - fade) * 0.9; X.z = s.z;   // fading out: it sinks away
       X.yaw = Number.isFinite(X.yaw) ? X.yaw + angDiff(X.yaw, s.yaw) * Math.min(1, dt * 14) : s.yaw;
-      X.clip = clip; X.ph = ph; X.pclip = r.pclip; X.pph = r.pph; X.w = Math.max(0, 1 - (now - r.fadeT) / 0.22);
+      X.prop = 0;
       X.flags = s.ctx >= 0 && !onRoof(s.ctx) ? 4 : 0;
       // (their meal at their seat: the plate in front of them — its course now —, eaten as their own page shows it)
       X.food = sv ? sv.item : 0; X.food2 = sv ? sv.side : 0;
@@ -142,7 +170,21 @@ export class Remote {
       // (aboard a boat — at its helm, or one of its crew —: where they stand on its deck as this page draws the boat now, so
       //  they ride it rather than trail it: player/boating.js aboardAt)
       const deck = !own && !r.driving ? this.app.boating?.aboardAt?.(r.pid) : null;
+      X.shadowY = undefined;
+      if (vis && !deck && !r.gone) {
+        if (airborne) X.shadowY = P?.shadowSurface?.(s);
+        else if (X.pclip === CLIP.jump && X.w > 0) X.shadowY = s.y;
+      }
       X.swimTilt = undefined;
+      if(!deck && name?.startsWith('swim')){
+        const last=r.swimAt;
+        const k=last&&dt>.001&&Math.hypot(X.x-last.x,X.y-last.y,X.z-last.z)<2?1/dt:0;
+        const vx=k?(X.x-last.x)*k:0,vy=k?(X.y-last.y)*k:0,vz=k?(X.z-last.z)*k:0;
+        const pitch=Math.atan2(-vy,Math.max(.55,Math.hypot(vx,vz)));
+        r.swimPitch=(r.swimPitch??0)+(pitch-(r.swimPitch??0))*(1-Math.exp(-dt*6));
+        r.swimAt={x:X.x,y:X.y,z:X.z};r.yaw=X.yaw;
+        X.swimTilt=finDrive(r,dt,vx,vy,vz,r.swimPitch);
+      }else r.swimAt=r.fins=null;
       if (deck) {
         const boat = this.app.boating.poseOf?.(deck.boat);
         if (boat && r.swimmer && nowMs - r.swimmer.at < 850 && Math.hypot(deck.x-r.swimmer.x, deck.z-r.swimmer.z) < 8) {
@@ -165,6 +207,13 @@ export class Remote {
       if (vis && !deck && !r.gone && !r.observing && s.ctx === -1 && r.useClip < 0) {
         this.agents.swimmers?.remote(r, X, name?.startsWith('swim'), clip === CLIP.swim || clip === CLIP.swim_sprint,
           ['swim_under','swim_kick','swim_hover','swim_glide','swim_dive','swim_rise'].includes(name));
+      }
+      if (vis && !deck && !r.gone && r.pull) {
+        const {plan,start} = r.pull, q = pullFrame(plan,(t-start)*.001);
+        // Don't carry a stale packet through a teleport or other correction.
+        if (Math.hypot(s.x-q.x,s.z-q.z) > .85 || Math.abs(s.y-q.y) > .95) r.pull=null;
+        else Object.assign(X,{x:q.x,y:q.y,z:q.z,yaw:q.yaw,clip:CLIP.jump,ph:q.u,pclip:CLIP.idle,
+          pph:(now/CLIP_DUR[CLIP.idle])%1,w:q.idle,swimTilt:q.climb,shadowY:q.u<.77?null:plan.edge.ty,stamp:undefined});
       }
       const k = extra.indexOf(X);
       if (vis && k < 0) extra.push(X);

@@ -107,6 +107,7 @@ export class Harbour {
   board(ws, m) {
     const P = this.players, p = ws.pid != null ? P.byId.get(ws.pid) : null;
     const no = text => this.send(ws, { t: 'bstate', ok: false, text });
+    if (p?.vitals?.downMs) return no('Respawning');
     if (!p || !P.canPlay(ws)) return no('Enter Play mode to take a boat');
     if (p.vehicleId || p.aircraftId) return no('Leave the vehicle first');
     if (m.reboard === true) return this.reboard(ws, p, m.id);
@@ -297,6 +298,7 @@ export class Harbour {
   join(ws, m) {
     const P = this.players, p = ws.pid != null ? P.byId.get(ws.pid) : null;
     const no = text => this.send(ws, { t: 'bstate', ok: false, text });
+    if (p?.vitals?.downMs) return no('Respawning');
     if (!p || !P.canPlay(ws)) return no('Enter Play mode to go aboard');
     if (p.vehicleId || p.aircraftId) return no('Leave the vehicle first');
     if (p.boatId || this.boatOf(p.id)) return no('You have a place on a boat already');

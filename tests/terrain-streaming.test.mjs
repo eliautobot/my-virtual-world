@@ -49,6 +49,28 @@ function roots(t) {
 }
 const eye = { x: 0, y: 0, z: 0 };
 
+test('a deep dive keeps one continuous bed beyond the island cover without enlarging the pinned map',()=>{
+  const t=terrain();
+  t.params={center:{x:0,z:-2700},radius:4100,seaLevel:-2.4};
+  t.hole={x0:-200,z0:-200,x1:200,z1:200};
+  Object.assign(t.cfg,{minLevel:0,split:.75});
+  const box=t.bounds();
+  for(const [x,z] of [[-229,2974],[0,2835],[-6012,3480],[12,-8642],[5450,-3100],[15700,16050]]){
+    const hi=t.wanted({x,y:14,z},1,false);
+    const want=t.wanted({x,y:-371,z},1,false);
+    assert.ok(want.length-hi.length<=9);
+    assert.equal(new Set(want.map(w=>w.key)).size,want.length);
+    for(const u of [x-63,x,x+63])for(const v of [z-63,z,z+63]){
+      const cover=want.filter(w=>{
+        const s=CHUNK_M * 2 ** w.level;
+        return Math.floor(u/s)===w.tx && Math.floor(v/s)===w.tz;
+      });
+      assert.deepEqual(cover.map(w=>w.level),[0]);
+    }
+    assert.deepEqual(t.bounds(),box);
+  }
+});
+
 test('a negative-coordinate parent and child never double or drop trees on either side of a fade', () => {
   const t = terrain(), cam = { ...eye, x: -80, z: -80 };
   const a = plant(t,2,-1,-1,[[-10,-30],[-25,-80],[-170,-42],[-410,-215]]);

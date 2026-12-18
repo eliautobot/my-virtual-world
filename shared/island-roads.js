@@ -4,6 +4,7 @@
 // the terrain along it, smoothed and held within the road type's grade, starting level with the city's streets — that
 // the terrain is graded to (cuttings and embankments), so the ground, the road surface, the physics and the
 // simulation agree.
+import { buildFlyovers } from './flyovers.js';
 import { RoadNetwork, alignmentGeometry, pointAt, project, DEFAULT_ROAD_PROFILES } from './roads.js';
 import { mToUm, UM_PER_M } from './units.js';
 import { makeGrid, AVENUES, STREETS } from './city.js';
@@ -346,6 +347,7 @@ export class IslandRoads {
       }
       if (out.length) this.spans.set(r.id, out);
     }
+    this.flyoverIssues = buildFlyovers(this, profileAt);
     // Pads by cell, for grading the ground under them.
     this.padCells = new Map();
     for (const P of this.pads) {
@@ -374,7 +376,16 @@ export class IslandRoads {
       if (!pr || pr.dist > half + BLEND) continue;
       // over a bridge: the deck only (open water beside it — never a ramp out over the water, 2026-10-03); for
       // drawing and vehicle physics not even that (render/terrain.worker.js, shared/terrain-physics.js)
-      if (this.onBridge(id, pr.s) && (skipDecks || pr.dist > half)) continue;
+      if (this.onBridge(id, pr.s) && (skipDecks || pr.dist > half)) {
+        if (pr.dist <= half && this.net.get(id).flyover) {
+          // Ease the embankment into the open span, below its deck.
+          const [a, b] = this.spans.get(id).find(([a, b]) => pr.s >= a && pr.s <= b);
+          const f = Math.max(0, 1 - Math.min(pr.s - a, b - pr.s) / 11);
+          const top = profileAt(this.prof.get(id), pr.s) - this.formation;
+          if (!best || best.d > 0) best = { d: 0, y: Math.min(top, h + f * (top - h)), id, s: pr.s };
+        }
+        continue;
+      }
       const ry = profileAt(this.prof.get(id), pr.s), t = pr.dist <= half ? 0 : (pr.dist - half) / BLEND, w = t * t * (3 - 2 * t);
       const y = ry - this.formation + (h - ry + this.formation) * w;
       if (!best || pr.dist - half < best.d) best = { d: pr.dist - half, y, id, s: pr.s };
@@ -402,7 +413,7 @@ export class IslandRoads {
    *  (DRAW_LIFT over its profile), curbs and sidewalks CURB_RISE above that, junction pads and turning circles, bridge
    *  decks — or null off the roads. Exact (no height grid): feet, wheels' tilt and tyre marks meet what is drawn (the product owner
    *  2026-10-05: feet sank into the 2-lane roads; people and traffic sank into bridge decks near their edges). */
-  top(x, z) {
+  top(x, z, yHint = null) {
     if (!this.net.size) return null;
     // inside a junction what it draws decides: its paving at the road's level, its corners' curbs and sidewalks
     // CURB_RISE over that (2026-10-14: the roads' own sections, running on undrawn through a junction, put a mouth's
@@ -416,7 +427,8 @@ export class IslandRoads {
       let sec = this.sections.get(id);
       if (!sec) this.sections.set(id, sec = sectionOf(this.profiles[this.net.get(id).profile]));
       const y = profileAt(this.prof.get(id), pr.s) + DRAW_LIFT + (sec.raised && pr.dist >= sec.carriage ? CURB_RISE : 0);
-      if (!best || pr.dist / half < best.k) best = { k: pr.dist / half, y };
+      const k = yHint !== null ? Math.abs(yHint - y) : this.net.get(id).flyover && this.onBridge(id, pr.s) ? -1 : pr.dist / half;
+      if (!best || k < best.k) best = { k, y };
     }
     if (best) return best.y;
     const pads = this.padCells.get(`${Math.floor(x / PAD_CELL)},${Math.floor(z / PAD_CELL)}`);
@@ -461,7 +473,7 @@ export class IslandRoads {
 /**
  * Where the graded ground moved between two sets of island roads (shared/island-roads.js IslandRoads, either may be
  * null): boxes (m) round each stretch of a road whose profile changed by more than a centimetre, round every junction
- * pad that came, went or changed, and round every bridge span that changed. 
+ * pad that came, went or changed, and round every bridge span that changed.
  */
 export function roadShifts(before, after) {
   const out = [], box = (x0, z0, x1, z1) => out.push({ x0, z0, x1, z1 });
@@ -521,6 +533,8 @@ export function bridgePiers(roads, seabed, inCity = () => false, { lift = DRAW_L
     const G = roads.net.geometry(id), prof = roads.prof.get(id), half = roads.half.get(id);
     const at = s => {
       const p = pointAt(G, s, {});
+      if (roads.net.get(id).flyover && [...roads.net.candidates({ x0: p.x, z0: p.z, x1: p.x, z1: p.z }, half + 20)].some(other =>
+        other !== id && project(roads.net.geometry(other), p.x, p.z).dist < half + roads.half.get(other) + 3)) return null;
       if (inCity(p.x, p.z) || cuts?.get(id)?.some(([a,b]) => s > a && s < b)) return null;
       return { s, x: p.x, z: p.z, y: profileAt(prof, s) + lift, nx: -p.dz, nz: p.dx };
     };

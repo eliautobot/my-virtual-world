@@ -294,6 +294,78 @@
       "rule": "private-host",
       "match": "printer.local",
       "reason": "Example private, link-local (cloud metadata) and local-network addresses the test checks an agent's picture may not be fetched from (server/art/fetch.js urlWhy, server/providers/models.js privateAddress); generic ranges and names, not an address of any installation."
+    },
+    {
+      "files": [
+        "server/providers/manifest.js"
+      ],
+      "rule": "loopback-port",
+      "match": ":8765",
+      "reason": "nanobot default local URL offered in the connection form, not a deployment address. Editable by the installer."
+    },
+    {
+      "files": [
+        "server/providers/manifest.js"
+      ],
+      "rule": "loopback-port",
+      "match": ":8799",
+      "reason": "MausBot default local URL offered in the connection form, not a deployment address. Editable by the installer."
+    },
+    {
+      "files": [
+        "server/providers/openclaw/link.js"
+      ],
+      "rule": "ip-address",
+      "match": "10.0.0",
+      "reason": "IPv4 subnet base for checking whether an OpenClaw connection is local (private, link-local or carrier-grade NAT ranges); never a connection target."
+    },
+    {
+      "files": [
+        "server/providers/openclaw/link.js"
+      ],
+      "rule": "ip-address",
+      "match": "172.16.0",
+      "reason": "IPv4 subnet base for checking whether an OpenClaw connection is local (private, link-local or carrier-grade NAT ranges); never a connection target."
+    },
+    {
+      "files": [
+        "server/providers/openclaw/link.js"
+      ],
+      "rule": "ip-address",
+      "match": "192.168.0",
+      "reason": "IPv4 subnet base for checking whether an OpenClaw connection is local (private, link-local or carrier-grade NAT ranges); never a connection target."
+    },
+    {
+      "files": [
+        "server/providers/openclaw/link.js"
+      ],
+      "rule": "ip-address",
+      "match": "169.254.0",
+      "reason": "IPv4 subnet base for checking whether an OpenClaw connection is local (private, link-local or carrier-grade NAT ranges); never a connection target."
+    },
+    {
+      "files": [
+        "server/providers/openclaw/link.js"
+      ],
+      "rule": "ip-address",
+      "match": "100.64.0",
+      "reason": "IPv4 subnet base for checking whether an OpenClaw connection is local (private, link-local or carrier-grade NAT ranges); never a connection target."
+    },
+    {
+      "files": [
+        "tests/mvo-adapters-maus-link.test.mjs"
+      ],
+      "rule": "ip-address",
+      "match": "10.1.0",
+      "reason": "Synthetic private and carrier NAT samples refused by the MausBot address validator. No requests are made."
+    },
+    {
+      "files": [
+        "tests/mvo-adapters-maus-link.test.mjs"
+      ],
+      "rule": "ip-address",
+      "match": "100.80.0",
+      "reason": "Synthetic private and carrier NAT samples refused by the MausBot address validator. No requests are made."
     }
   ]
 }

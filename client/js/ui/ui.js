@@ -6,7 +6,9 @@ import { onRoof } from '/shared/constants.js';
 // mounts the agent list, the inspector and the city counts into the right dock (PLAN WP1.7, DECISIONS C112). The
 // revision after the owner's review (C113, C114): one pause and one cycling speed button, a pointer for select, the
 // counts in the info dock, and the floor control on the building itself, following the floor shown.
+import { routeShortcut } from './shortcuts.js';
 import { S, bus, setFocus, select, selectBuilding, bld, viewGrid } from '../core/state.js';
+import { label as playLabel, movementLabel } from '../player/bindings.js';
 import { moduleKind } from '../core/building-kind.js';
 import { levelMode } from '/shared/edit.js';
 import { initFlats, openFlat, flatRecord } from './flats.js';
@@ -884,14 +886,24 @@ function cycleWalls() {
 export function startFollow() {
   if (S.sel < 0 || S.mode === 'play') return;
   S.follow = true;
-  cam.follow = () => { const i = S.sel; if (i < 0 || !agents.seen[i]) return null; return { x: agents.rx[i], y: agents.ry[i], z: agents.rz[i] }; };
+  cam.follow = () => {
+    const i = S.sel, hunt = app.diveHunt, d = hunt?.buddies.get(i);
+    if (d?.diving && d.pose.tow?.lock && S.follow) {
+      cam.swimView=true;
+      const focus=hunt.track(cam,d);
+      if (focus) return { x:d.body.x, y:d.body.y+.45, z:d.body.z, focus };
+    }
+    cam.swimView=false;
+    if (i < 0 || !agents.seen[i]) return null;
+    return { x: agents.rx[i], y: agents.ry[i], z: agents.rz[i] };
+  };
   cam.goalDist = Math.min(cam.goalDist, 34);
   if (E.ag) updateAgentLocal();
 }
 export function stopFollow() {
   if (!S.follow) return;
   S.follow = false;
-  if (S.mode !== 'play') cam.follow = null;
+  if (S.mode !== 'play') { cam.follow = null; cam.swimView = false; }
   if (E.ag) updateAgentLocal();
 }
 function followTick() {
@@ -977,12 +989,15 @@ function buildHelp(root) {
     ['Activity log', 'Who changed what, residents arriving, agents at work; click a line to go there; admins revert any change'],
     ['Map · GPS', `${K('M')} the map: search, legend, double-click for a waypoint, the route on the radar and the ground`], ['Data map', `${K('O')} the city's data over the world: lots and owners, status, values, zoning`],
     ['Name tags · search', `${K('L')} · ${K('/')}`], ['Talk to the selected person · the headquarters', `${K('T')} · ${K('G')}`],
-    ['Modes', `${K('1')} Explore · ${K('2')} Furniture · ${K('3')} Buildings · ${K('4')} Play`],
+    ['Simulation shortcuts', `${K('1')} Explore · ${K('2')} Furniture · ${K('3')} Buildings · ${K('4')} or ${K('P')} enter Play · ${K('Esc')} back out of Play`],
     ['Editing', `Pick a tool in the edit dock, then click in the world · ${K('R')} rotate · drag to move · ${K('Del')} remove`],
-    ['Play', `The mouse looks around (${K('Esc')} frees the cursor, a click on the world takes it back) · ${K('W A S D')} walk · ${K('Shift')} run · ${K('E')} talk / sit / elevator / drive · ${K('Space')} jump · ${K('Z X C')} wave, dance, clap · keep scrolling in for first person (out again to step back) · ${K('Esc')} again leaves`],
-    ['Chat with players near you', `Walk up to them and press ${K('E')} (or ${K('Enter')}) · ${K('Enter')} sends · what they say shows above the stick on a phone; tap it to answer`],
-    ['Swimming', `${K('W A S D')} swim · ${K('Shift')} faster · ${K('C')} dive · ${K('Space')} rise · ${K('F')} float / surface. Underwater, aim with the mouse or drag and swim forward. On touch, hold Dive or Rise, slide between them, or tap Surface. Release to hover.`],
-    ['Play on a touch screen', 'The stick walks (pushed all the way it runs) · a finger anywhere on the world looks around · E interacts or talks · ⤒ jumps · tap the radar for the map'],
+    ['Play', '<span data-play-help></span>'],
+    ['Chat with players near you', '<span data-use-help></span>'],
+    ['Weapons', `In the water: ${K('1 2 3 4')} equip by slot. Scroll, tap your weapon or hold ${K('Q')} for the list. Click a row or use ↑/↓ and Enter. ${K('B')} changes view. Left click to attack. Hold right click to zoom with hands or a knife. With bare hands, ${K('E')} grabs a nearby small fish (up to 50 cm) or uses your suit’s net farther out. Hold right-click to aim Tideglass; ${K('X')} cuts the line.`],
+    ['Dive light', `With a Reef Explorer or Abyss suit on an ocean dive: ${K('L')} on / off · ${K('Shift')} + ${K('L')} automatic. Or tap the lamp beside the air gauge to cycle Off, Auto and On.`],
+    ['Swimming', `Swim forward with ${K('W')} or the stick. Look down to dive or up to surface. Level out to swim straight, or stop to hover. ${K('Shift')} faster · ${K('F')} or Float / Surface to rest. Optional vertical trim: ${K('C')} down · ${K('Space')} up.`],
+    ['Play on a touch screen', 'Push the stick to walk, jog or run · hold Sprint for extra speed · a finger anywhere on the world looks around · E interacts or talks · ⤒ jumps · tap the compass for the map'],
+    ['Play with a controller', 'Left stick moves · right stick looks · hold L3 to sprint · A jumps · X interacts · Y opens inventory'],
     ['Driving', `${K('W S')} throttle / brake / reverse · ${K('A D')} steer · ${K('Shift')} brake (with ${K('W')} from a stop: a burnout) · ${K('Space')} handbrake · mouse: look around · scroll or pinch past the closest view to get inside, zoom out to return · ${K('C')} cockpit / reset chase · ${K('B')} toggle view · ${K('E')} exit when stopped`],
     ['Driving on a touch screen', 'The stick drives and steers · hold Brake or Handbrake (on while your finger is on it) · a finger on the world looks around · pinch in or out between chase and cockpit, or tap View · Exit when stopped'],
     ['Touch', 'One finger pans · pinch to zoom · two fingers twist to turn and move up or down to tilt · tap to select · double-tap to follow or look inside'],
@@ -992,6 +1007,13 @@ function buildHelp(root) {
   E.help = root.appendChild(h(`<div id="help" class="panel hidden"><h3>Controls <button class="btn small icon" title="Close">✕</button></h3><table>${rows.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>
     <div class="hint">Everyone in the city has a home, a job and a daily routine. AI agents work at the headquarters; a green dot means an agent is working for real right now.</div></div>`));
   E.help.querySelector('button').onclick = toggleHelp;
+  // The guide mounts tabs in this panel. Update only the relevant shortcuts, not its DOM.
+  const refreshPlayHelp = () => {
+    E.help.querySelector('[data-play-help]').innerHTML = `The mouse looks around (${K('Esc')} frees the cursor, a click on the world takes it back) · ${K(movementLabel())} move · ${K(playLabel('pace'))} cycle pace · hold ${K(playLabel('sprint'))} sprint · ${K(playLabel('bag'))} inventory · ${K(playLabel('map'))} map · ${K(playLabel('use'))} talk / sit / elevator / drive · <kbd>${playLabel('jump')}</kbd> jump · ${K(['wave','dance','clap'].map(a=>playLabel(a)).join(' '))} wave, dance, clap · keep scrolling in for first person (out again to step back) · ${K('Esc')} again leaves`;
+    E.help.querySelector('[data-use-help]').innerHTML = `Walk up to them and press ${K(playLabel('use'))} (or ${K('Enter')}) · ${K('Enter')} sends · what they say shows above the stick on a phone; tap it to answer`;
+  };
+  refreshPlayHelp();
+  bus.on('controls',refreshPlayHelp);
 }
 function toggleHelp() { E.help.classList.toggle('hidden'); }
 
@@ -1201,36 +1223,31 @@ function escape() {
 function bindKeys() {
   let heldAt = -1e9;   // (tried to leave a game some other way: how to leave it, now and then)
   bus.on('held', () => { const now = performance.now(); if (S.hold?.how && now - heldAt > 2500) { heldAt = now; toast(S.hold.how, 'bad', 2600); } });
-  window.addEventListener('keydown', e => {
-    const t = e.target;
-    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
-    // (Enter or Space on a button, a link or a disclosure in a window over the world — a chat, the Agent Studio, a dialog —
-    // presses it, as anywhere on the web: the world's keys, and a window's "the world waits" below, never take it from it)
-    if ((e.key === 'Enter' || e.key === ' ') && t?.closest?.('.chatwin, .modal-back, [role="dialog"]') && t.closest('button, summary, a[href], [role="button"]')) return;
-    for (const fn of app.hooks.key) if (fn(e)) { e.preventDefault(); return; }
-    if (S.hold) return;   // (a game holds the view: its own keys only, the world's wait until it is left: core/state.js holdView)
-    switch (e.key) {
-      case 'Escape': escape(); break;
-      case 'f': case 'F': if (S.sel >= 0) (S.follow ? stopFollow() : startFollow()); break;
-      case 'l': case 'L': toggleLabels(); break;
-      case 'h': case 'H': case '?': toggleHelp(); break;
-      case '/': e.preventDefault(); E.search.focus(); break;
-      case 'PageUp': case ']': e.preventDefault(); changeFloor(1); break;
-      case 'PageDown': case '[': e.preventDefault(); changeFloor(-1); break;
-      case 'v': case 'V': if (S.focus.b >= 0) cycleWalls(); break;
-      case ' ': e.preventDefault(); togglePause(); break;
-      case 't': case 'T': talkSel(); break;
-      case 'Home': e.preventDefault(); goHome(); break;
-      case 'z': case 'Z': zoomFit(); break;
-      case 'g': case 'G': if (S.mode !== 'play' && app.hq) { stopFollow(); exitFocus(); cam.flyTo(app.hq.x, 0, app.hq.z + 8, 120); } break;
-      case '1': setMode('explore'); break;
-      case '2': setMode('furnish'); break;
-      case '3': setMode('build'); break;
-      case '4': case 'p': case 'P': setMode(S.mode === 'play' ? 'explore' : 'play'); break;
-      default: break;
-    }
-  });
+  window.addEventListener('keydown', e => routeShortcut(e, app, S, simulationKey));
+}
+function simulationKey(e) {
+  switch (e.key) {
+    case 'Escape': escape(); break;
+    case 'f': case 'F': if (S.sel >= 0) (S.follow ? stopFollow() : startFollow()); break;
+    case 'l': case 'L': toggleLabels(); break;
+    case 'h': case 'H': case '?': toggleHelp(); break;
+    case '/': e.preventDefault(); E.search.focus(); break;
+    case 'PageUp': case ']': e.preventDefault(); changeFloor(1); break;
+    case 'PageDown': case '[': e.preventDefault(); changeFloor(-1); break;
+    case 'v': case 'V': if (S.focus.b >= 0) cycleWalls(); break;
+    case ' ': e.preventDefault(); togglePause(); break;
+    case 't': case 'T': talkSel(); break;
+    case 'Home': e.preventDefault(); goHome(); break;
+    case 'z': case 'Z': zoomFit(); break;
+    case 'g': case 'G': if (!app.hq) break; stopFollow(); exitFocus(); cam.flyTo(app.hq.x, 0, app.hq.z + 8, 120); break;
+    case '1': setMode('explore'); break;
+    case '2': setMode('furnish'); break;
+    case '3': setMode('build'); break;
+    case '4': case 'p': case 'P':
+      // A remapped P in the newly entered mode must wait for a fresh press.
+      e.stopImmediatePropagation(); setMode('play'); break;
+    default: break;
+  }
 }
 
 // ------------------------------------------------------------------ periodic

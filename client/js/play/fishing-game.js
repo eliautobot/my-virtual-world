@@ -29,9 +29,9 @@ import { initStore } from './fish-store.js';
 import { initFishdex } from './fishdex.js';
 import { heights, waterUnder } from '../render/sea-probe.js';
 import { kitFor, hourAt } from '/shared/fishing.js';
-import { biteEvery, bountiesMet, TRIP_BY_ID } from '/shared/fishing-trip.js';
+import { catchValue, biteEvery, bountiesMet, TRIP_BY_ID } from '/shared/fishing-trip.js';
 import { LURE_BY_ID, luresFor, rankOf } from '/shared/fishing-gear.js';
-import { speciesOf, findOf, RARITY, sizeOf, valueOf, toLb } from '/shared/fish-species.js';
+import { speciesOf, findOf, RARITY, sizeOf, toLb } from '/shared/fish-species.js';
 import { ROD_TIP } from '/shared/held.js';
 import { fightSetup, fightStep, FIGHT_DT, botInput } from '/shared/fishing-fight.js';
 
@@ -189,7 +189,7 @@ async function setUp(r, courseId, { join = null, skipper = null, resumed = false
   if (!cat) await load().catch(() => {});
   const m = cat?.modules.find(x => x.id === 'fishing'), c = { ...TRIP_BY_ID[courseId], ...(m?.courses.find(x => x.id === courseId) || {}), minutes: r.data.plan.minutes };
   const water = r.data.plan.water, kit = r.data.kit || {}, S0 = resumed ? r.state || {} : {};
-  const caught = (S0.caught || []).map(k => ({ ...k, name: k.find ? findOf(k.find)?.name || k.find : speciesOf(k.species)?.name || k.species, vc: k.find ? 0 : valueOf(speciesOf(k.species), k.kg, k.u) }));
+  const caught = (S0.caught || []).map(k => ({ ...k, name: k.find ? findOf(k.find)?.name || k.find : speciesOf(k.species)?.name || k.species, vc: catchValue(k) }));
   // (root: the session's — the skipper's trip; t0: a trip joined, or taken up again, part-way through runs on its own clock)
   trip = { id: r.run, root: r.root || r.along || r.run, m, course: c, data: r.data, plan: r.data.plan, water, L: kitFor(kit, water), t0: performance.now() - (Number(r.elapsed) || 0), caught, lures: { ...(S0.lures || kit.lures || {}) }, lure: null, best: r.best, crew: [], people: [], skipper: join || (resumed && app.boating.guest) ? skipper || app.boating.guest?.name || null : null };
   trip.lure = luresFor(water).find(l => trip.lures[l.id] > 0)?.id || 'spinner';
@@ -664,7 +664,7 @@ async function netIt() {
   if (!A || A.st !== 'land') return;
   const c = r.caught, name = c.find ? findOf(c.find)?.name || c.find : sp?.name || c.species;
   if (r.reveal) nav?.reveal(r.reveal, 'note');
-  const vc = c.find ? 0 : valueOf(speciesOf(c.species), c.kg, c.u);
+  const vc = catchValue(c);
   const entry = { ...c, name, vc };
   trip.caught.push(entry);
   const style = holdStyle(entry);
@@ -686,7 +686,7 @@ function card(c, r) {
   const kgTxt = c.kg < 10 ? c.kg.toFixed(2) : c.kg.toFixed(1);
   E.card.innerHTML = `<div class="fk-top">${rar ? `<span class="fk-rar" style="background:${rar.color}">${esc(rar.label)}</span>` : '<span class="fk-rar">Found</span>'}${size ? `<span class="fk-size">${esc(size.label)} ${size.crown ? '👑' : '★'.repeat(size.stars)}</span>` : ''}</div>
     <h3>${esc(c.name)}</h3>
-    ${sp ? `<div class="fk-facts"><b>${c.cm} cm</b> <small>(${(c.cm / 2.54).toFixed(1)} in)</small> · <b>${kgTxt} kg</b> <small>(${toLb(c.kg).toFixed(1)} lb)</small> · worth ~${fmtVc(Math.round(c.vc * 100))}</div>` : `<div class="fk-facts">${esc(findOf(c.find)?.blurb || 'Up from the bottom.')}</div>`}
+    ${sp ? `<div class="fk-facts"><b>${c.cm} cm</b> <small>(${(c.cm / 2.54).toFixed(1)} in)</small> · <b>${kgTxt} kg</b> <small>(${toLb(c.kg).toFixed(1)} lb)</small> · worth ~${fmtVc(Math.round(c.vc * 100))}</div>` : `<div class="fk-facts">${esc(findOf(c.find)?.blurb || 'Up from the bottom.')} · worth ~${fmtVc(Math.round(c.vc * 100))}</div>`}
     ${sp && trip?.dex && !trip.dex.mine[c.species] ? '<p class="fk-note good">📖 New to your Fishdex!</p>' : ''}
     ${sp && trip?.dex && c.kg > (trip.dex.records[c.species]?.kg || 0) ? `<p class="fk-note good">🥇 ${trip.dex.records[c.species] ? `Bigger than the world record (${trip.dex.records[c.species].kg} kg)` : 'The first ever landed'} — a world record when you weigh in!</p>` : ''}
     ${r.reveal ? '<p class="fk-note">🍾 There was a note inside — a hidden fishing ground is marked on your chart.</p>' : ''}

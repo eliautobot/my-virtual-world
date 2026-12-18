@@ -250,6 +250,11 @@ export function rollingStock(m, o) {
     ]) {
       patch([r - d, r], arc, (u, t) => rim(s * x, u, t), c, s < 0);
     }
+    if (s < 0) {
+      patch([-w, 0.047], arc, (x, t) => rim(x, hub - 0.011, t), vent);
+      patch([hub - 0.011, 0.012], arc, (r, t) => rim(0.047, r, t), graphite);
+      continue;
+    }
     // A wheel is a single-sided template used on both ends of the axle.
     const spoke = (a, b, c, d, h) => (s > 0 ? panel(d, c, b, a, h) : panel(a, b, c, d, h));
     const disc = (a, b, c, d, h) => (s < 0 ? panel(d, c, b, a, h) : panel(a, b, c, d, h));

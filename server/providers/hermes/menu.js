@@ -1,8 +1,10 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+// My Virtual Office. Copyright (c) 2026 My Virtual Office. Upstream: GNU AGPL-3.0. This edition: PolyForm Noncommercial 1.0.0 by permission (see LICENSE).
 // Hermes' sub-menu in Agent Providers (docs/features/agent-providers.md §9): a fixed list of calls, each one of Hermes'
 // own — its gateway JSON-RPC or its dashboard's REST, as its dashboard and Desktop settings use them. The changing ones are
-// the manifest's menuWrite (a test keeps the two the same). No secret's value leaves Hermes for a page: its secrets
-// (/api/env) are never read, and a setting named like a key, token or password comes back as { secret, set }.
+// the manifest's menuWrite (a test keeps the two the same). No secret's value leaves Hermes for a page: its keys
+// (/api/env) come back by name with only whether each is set (the office's Keys tab), and a setting named like a key,
+// token or password comes back as { secret, set }.
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const SECRET_KEY = /(^|[._-])(api[_-]?key|key|token|secret|password|passwd|credential|auth[_-]?token|private[_-]?key|client[_-]?secret|cookie|bearer)s?$/i;
 const name = v => { const s = String(v || '').trim(); if (!/^[\w.@:+-]{1,128}$/.test(s)) throw fail('bad_request', 'That is not a name Hermes takes'); return s; };
@@ -36,6 +38,15 @@ export const MENU_READ = Object.freeze({
   'skills.list': (l, p) => rest(l, 'GET', '/api/skills', p),
   'cron.list': (l, p) => rest(l, 'GET', '/api/cron/jobs', p),
   'mcp.list': (l, p) => rest(l, 'GET', '/api/mcp/servers', p),
+  // (the office's Keys tab: each key of Hermes' keys file by name, with only whether it is set; no value is ever kept)
+  'env.list': async (l, p) => {
+    const r = await rest(l, 'GET', '/api/env', p) || {};
+    const rows = Array.isArray(r) ? r.filter(x => x && typeof x === 'object').map(x => [x.key || x.name, x]) : Object.entries(r);
+    const keys = rows.filter(([k, row]) => typeof k === 'string' && row && typeof row === 'object' && !row.channel_managed).map(([k, row]) => ({
+      key: k, set: !!row.is_set, secret: row.is_password !== false, description: String(row.description || '').slice(0, 400), url: row.url || null,
+      category: String(row.category || ''), advanced: !!row.advanced, provider: String(row.provider || ''), providerLabel: String(row.provider_label || '') }));
+    return { keys: keys.sort((x, y) => (x.category + x.key).localeCompare(y.category + y.key)).slice(0, 500) };
+  },
   'sessions.list': (l, p) => l.rest('GET', '/api/sessions', { query: { profile: profileOf(p), limit: Math.min(200, Number(p.limit) || 100), offset: Math.max(0, Number(p.offset) || 0) } }),
 });
 
@@ -55,6 +66,13 @@ export const MENU_WRITE = Object.freeze({
   'cron.run': (l, p) => rest(l, 'POST', `/api/cron/jobs/${seg(p.id)}/trigger`, p, { body: {} }),
   'cron.remove': (l, p) => rest(l, 'DELETE', `/api/cron/jobs/${seg(p.id)}`, p),
   'sessions.delete': (l, p) => rest(l, 'DELETE', `/api/sessions/${seg(p.id)}`, p),
+  // (the office's Keys tab: one key's new value into Hermes' keys file; the answer never carries it back)
+  'env.set': async (l, p) => {
+    if (typeof p.key !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(p.key)) throw fail('bad_request', 'That is not a key name.');
+    if (typeof p.value !== 'string' || !p.value || p.value.length > 8192) throw fail('bad_request', "Type the key's new value.");
+    await rest(l, 'PUT', '/api/env', p, { body: { key: p.key, value: p.value, profile: profileOf(p) } });
+    return { ok: true, key: p.key, set: true };
+  },
   /**
    * Settings changed: { profile, changes: { path: value }, base: { path: the value shown } }. Hermes has no revision to
    * send with a change, so it is read again first: a setting changed elsewhere since the page read it refuses the whole

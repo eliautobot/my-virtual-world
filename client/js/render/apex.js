@@ -726,6 +726,12 @@ function wheels({ pen, patch, steps, panel, cylinder, alongX }) {
       ],
       bronze
     );
+    if (s < 0) {
+      // Inboard bead, uninterrupted barrel and back of the hub, no second face.
+      turn([[0.127, 0.257], [0.106, 0.248], [-0.055, 0.242]], 0x30353d);
+      turn([[-0.055, 0.242], [-0.05, 0.012]], 0x464b54);
+      continue;
+    }
     turn(
       [
         [0.127, 0.258],

@@ -6,7 +6,8 @@
 // rules in the browser's ghost and on the server: that line may not run through the building itself (a door turned away
 // from the road), through another building (beyond the city; the city's own check covers its blocks), or across someone
 // else's lot (it would cut through their land, and block what they build there).
-import { makeGrid, blockAt, bandPoint, rotToSide } from './city.js';
+import { makeGrid } from './city.js';
+import { cityFrontages } from './city-frontage.js';
 import { doorPoints } from './building.js';
 import { toWorld, inFootprint, corners } from './geom.js';
 import { ROAD_REACH } from './island-build.js';
@@ -24,10 +25,10 @@ export function doorWalk(world, spec, net = null) {
   if (!spec || spec.type === 'park') return null;
   const g = makeGrid(world.grid), dp = doorPoints(spec), a = toWorld(spec, dp.outside.x, dp.outside.z);
   if (!beyond(g, spec.x, spec.z)) {
-    const blk = blockAt(g, spec.x, spec.z);
-    if (!blk) return null;
-    const p = bandPoint(g, blk.i, blk.j, rotToSide(spec.rot || 0), a.x, a.z);
-    return { a: { x: a.x, z: a.z }, b: { x: p.x, z: p.z }, road: false };
+    // A placement preview may still carry its former block.
+    const f = cityFrontages(g, { ...spec, block:null, base:undefined, gone:false })[0];
+    if (!f) return null;
+    return { a: { x:a.x,z:a.z }, b: { x:f.band.x,z:f.band.z }, road:false };
   }
   const near = net ? net.nearest(a.x, a.z, ROAD_REACH + 15) : null;
   if (!near) return null;

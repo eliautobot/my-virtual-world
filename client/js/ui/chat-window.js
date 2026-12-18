@@ -4,7 +4,7 @@
 // agents it may use: a list of the agent's chats (pinned first, by day, searchable) and the open chat — its answer
 // written as it comes (the socket's pieces; the events route as a fallback), Markdown with code
 // blocks to copy, the reasoning a model shows, the steps it took, what it took (model, tokens, cost, time); Stop; edit a
-// message, write an answer again; attachments (any file: pick, drop, paste; images shrunk before they go); the chat's
+// message, write an answer again; attachments (any file: pick, drop, paste; original bytes); the chat's
 // own model and thinking effort; voice — dictation, read aloud and voice mode (chat-voice.js); 📷 Share my view — a picture of
 // what the person sees of the world, and whose characters are in it (share-view.js); under an answer, 👁 what it knew of its
 // surroundings (chat-aware.js). Everything it shows comes
@@ -27,6 +27,7 @@ import { stateOf, isExt, manages } from '../core/agent-view.js';
 import { render } from './chat-md.js';
 import { Rail } from './chat-rail.js';
 import { icon } from '../core/icons.js';
+import { storeAttachment } from './chat-upload.js';
 import { attach as attachVoice } from './chat-voice.js';
 import { attach as attachDock } from './chat-dock.js';
 import { options as voiceOptions } from './voice.js';
@@ -50,7 +51,7 @@ const KIND_ICON = { read: '📄', edit: '✏️', delete: '🗑️', move: '📦
 const DECIDE = { 'allow-once': 'Allow once', 'allow-session': 'Allow in this chat', 'allow-always': 'Always allow', deny: 'Deny' };
 const EFFORT = [['', 'Default', 'The agent\'s own setting'], ['off', 'Off', 'Answers at once'], ['low', 'Low', 'Thinks briefly'], ['medium', 'Medium', 'Thinks it through'], ['high', 'High', 'Thinks hardest; slower and costs more']];
 const TOOL_WORDS = { menu: 'Looked at a menu', buy: 'Bought something', pay: 'Paid', flats: 'Looked at flats', rent_flat: 'Rented a flat', ask_owner: 'Asked you for money', plan: 'Added to its plans', remember: 'Remembered', note: 'Kept a work note' };
-const IMG_MAX_SIDE = 2048, IMG_SHRINK_BYTES = 3 * 1048576, MAX_FILES = 10;
+const MAX_FILES = 10;
 const touch = () => matchMedia('(pointer: coarse)').matches;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const money = micro => (!Number.isFinite(micro) || micro <= 0 ? '' : micro < 100 ? '<$0.0001' : `$${(micro / 1e6).toFixed(micro < 1e4 ? 4 : micro < 1e6 ? 3 : 2)}`);
@@ -115,9 +116,6 @@ const historyOf = (agentId, sessionId, before = null) => {
 };
 const visibleRows = j => (j.messages || []).filter(m => ['user', 'assistant', 'system'].includes(m.role));
 const rowKey = m => m.id > 0 ? 'local:' + m.id : m.historyId;
-const AV = /\.(mp4|m4v|mov|webm|mkv|avi|3gp|mp3|m4a|wav|ogg|oga|opus|flac|aac)$/i;
-const isAvFile = file => /^(video|audio)\//.test(file.type || '') || AV.test(file.name || '');
-const mb = n => `${Math.round(n / 1048576 * 10) / 10} MB`;
 // ------------------------------------------------------------------------------------------------ the Sidebar
 const VIEW_TITLES = { search: 'Search', projects: 'Projects', library: 'Library', notify: 'Notifications' };
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -130,21 +128,23 @@ function dayGroup(ms) {
   if (ms >= start - 29 * day) return 'Previous 30 days';
   return d.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
 }
-const sizeOf = b => (b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB` : b >= 1024 ? `${Math.round(b / 1024)} KB` : `${b} B`);
+const sizeOf = b => (b >= 1073741824 ? `${(b / 1073741824).toFixed(2)} GiB` : b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB` : b >= 1024 ? `${Math.round(b / 1024)} KB` : `${b} B`);
 /** The browser's time zone: an agent at work tells the time where its owner is, unless its job names one (CHAT.md §13). */
 function zoneArg() { try { const tz = Intl.DateTimeFormat().resolvedOptions().timeZone; return tz ? { tz } : {}; } catch { return {}; } }
 const cap1 = s => String(s || '').replace(/^\w/, c => c.toUpperCase());
 /** The context meter (Agent Providers): how much of the model's window the conversation fills now. */
 const pctOf = u => (u && u.size > 0 && Number.isFinite(u.used) ? Math.min(100, Math.round(100 * u.used / u.size)) : null);
+// A full-size image or video may be as big as the entire Library. Don't fetch one for every row.
+const thumbnailOf = f => /^image\/(png|jpeg|gif|webp)$/.test(f.mime) && (f.size ?? 0) <= 8 * 1048576;
 function filesHtml(list) {
   if (!list?.length) return '';
   const src = f => `/api/chat/attachments/file?id=${encodeURIComponent(f.id)}`;
-  return `<div class="cw-mfiles">${list.map(f => (/^video\//.test(f.mime) ? `<figure class="cw-mvid cw-mine"><video src="${src(f)}" controls preload="metadata" playsinline></video><figcaption>🎥 ${esc(f.name)}${Number.isFinite(f.size) ? ` · ${fileSize(f.size)}` : ''}</figcaption></figure>`
+  return `<div class="cw-mfiles">${list.map(f => (/^video\//.test(f.mime) ? `<figure class="cw-mvid cw-mine"><video src="${src(f)}" controls preload="none" playsinline></video><figcaption>🎥 ${esc(f.name)}${Number.isFinite(f.size) ? ` · ${fileSize(f.size)}` : ''}</figcaption></figure>`
     : /^audio\//.test(f.mime) ? `<figure class="cw-maud cw-mine"><audio src="${src(f)}" controls preload="none"></audio><figcaption>🎧 ${esc(f.name)}</figcaption></figure>`
-    : /^image\//.test(f.mime) ? `<a class="cw-thumb" href="/api/chat/attachments/file?id=${encodeURIComponent(f.id)}" target="_blank" rel="noopener"><img src="/api/chat/attachments/file?id=${encodeURIComponent(f.id)}" alt="${esc(f.name)}" loading="lazy"></a>`
+    : thumbnailOf(f) ? `<a class="cw-thumb" href="/api/chat/attachments/file?id=${encodeURIComponent(f.id)}" target="_blank" rel="noopener"><img src="/api/chat/attachments/file?id=${encodeURIComponent(f.id)}" alt="${esc(f.name)}" loading="lazy"></a>`
     : `<a class="cw-fchip" href="/api/chat/attachments/file?id=${encodeURIComponent(f.id)}" target="_blank" rel="noopener"><span aria-hidden="true">${fileIcon(f.name)}</span><span>${esc(f.name)}</span></a>`)).join('')}</div>`;
 }
-const fileSize = n => (n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`);
+const fileSize = sizeOf;
 /** Whether a picture can go to the clipboard here (a secure page: https, or this machine). */
 const canCopyImage = () => !!(window.isSecureContext && navigator.clipboard?.write && window.ClipboardItem);
 /** A picture to the clipboard, as PNG (what browsers take for images). */
@@ -159,7 +159,7 @@ async function copyImage(src) {
   await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
 }
 const ZOOM_MIN = 0.1, ZOOM_MAX = 8, ZOOM_STEP = 1.25;
-function fileIcon(n) { const e = (/\.(\w+)$/.exec(n || '') || [])[1]?.toLowerCase(); return /^(png|jpe?g|gif|webp)$/.test(e) ? '🖼' : /^(mp4|m4v|mov|webm|mkv|avi|3gp)$/.test(e) ? '🎥' : /^(mp3|m4a|wav|ogg|oga|opus|flac|aac)$/.test(e) ? '🎧' : '📄'; }
+function fileIcon(n) { const e = (/\.(\w+)$/.exec(n || '') || [])[1]?.toLowerCase(); return /^(zip|7z|rar|tar|gz)$/.test(e) ? '📦' : /^(glb|gltf|blend|fbx|stl|obj|usdz)$/.test(e) ? '🧊' : /^(png|jpe?g|gif|webp)$/.test(e) ? '🖼' : /^(mp4|m4v|mov|webm|mkv|avi|3gp)$/.test(e) ? '🎥' : /^(mp3|m4a|wav|ogg|oga|opus|flac|aac)$/.test(e) ? '🎧' : '📄'; }
 function metaLine(meta) {
   if (!meta) return '';
   // (the part of what went in its provider read from its cache, charged at its cache price: docs/features/awareness.md §4)
@@ -249,6 +249,9 @@ export function create(a, mgr, o = {}) {
   function paintKind() {
     const win = W && W.el.querySelector('.chatwin');
     if (!win) return;
+    // A Paperclip board supplies one shared agent conversation. Keep MVW's
+    // Library, notifications and world tools, not controls for another chat.
+    win.classList.toggle('cw-one-chat', W?.can?.caps?.sessions === false);
     for (const c of [...win.classList]) if (c.startsWith('pv-')) win.classList.remove(c);
     const v = view();
     if (v) win.classList.add(`pv-${v.kind}`);
@@ -291,8 +294,8 @@ export function create(a, mgr, o = {}) {
     try {
       const r = await getJSON(`/api/chat/recent?agent=${W.agentId}`);
       if (!W || tok !== W.token) return;
-      W.sessions = r.sessions || []; W.projects = r.projects || []; W.current = r.current ?? null;
-    } catch { if (W && tok === W.token) { W.sessions = []; W.projects = []; W.current = null; } }
+      W.sessions = r.sessions || []; W.projects = r.projects || []; W.ocAccess = r.ocAccess || null; W.current = r.current ?? null;
+    } catch { if (W && tok === W.token) { W.sessions = []; W.projects = []; W.ocAccess = null; W.current = null; } }
   }
 
   /** Shows agent `id`'s chat `sessionId` (null: a new chat, made when the first message is sent). While it opens, the
@@ -303,26 +306,29 @@ export function create(a, mgr, o = {}) {
     return p;
   }
   async function pickNow(id, sessionId, { latest = false, project = null, quiet = false } = {}) {
+    // Native keys and local row ids are different namespaces. Never replace a miss with the most recent chat.
+    const requested = sessionId;
+    const keyed = typeof sessionId?.nativeKey === 'string' ? sessionId.nativeKey : typeof sessionId === 'string' && sessionId !== '' && !/^\d+$/.test(sessionId) ? sessionId : null;
+    if (keyed) sessionId = null; else if (typeof sessionId === 'string') sessionId = sessionId ? Number(sessionId) : null;
     // (a chat another window shows: that window comes forward — one chat is never in two windows)
     const elsewhere = sessionId ? mgr.holder(id, sessionId, me) : null;
     if (elsewhere) { mgr.front(elsewhere, { reveal: true }); if (!W.agentId) close(); return; }
     const tok = ++W.token;
     const other = W.agentId !== id;
-    W.obs = null; stopWatching();
+    W.obs = null; W.oc = null; stopWatching();
     W.pages = null; W.stick = true; W.providerId = 0;
     W.agentId = id; W.session = null; W.messages = []; W.models = null; W.subs = new Map(); W.pending = { model: null, effort: null, mode: null }; W.newIn = project; W.usage = null; W.prov = null; W.plan = null;
     W.want = sessionId;   // (the chat it is opening: the other windows know it is taken before it has loaded)
-    if (other) W.limits = null;
     if (other) W.commands = null;
     W.editing = null;
     if (other) {
       // (files waiting to be sent were for the other agent, which may read them; this one may not)
-      W.files.forEach(f => { f.xhr?.abort(); if (f.preview) URL.revokeObjectURL(f.preview); }); W.files = [];
+      W.files.forEach(releaseFile); W.files = [];
       // (the Sidebar is the new agent's: its chats, its projects)
-      W.view = 'chats'; W.projectId = null; W.inProject = null; W.hits = null; W.search = ''; W.library = null; W.sessions = []; W.projects = []; W.notes = null;
+      W.view = 'chats'; W.projectId = null; W.inProject = null; W.projectPicker = null; W.hits = null; W.search = ''; W.library = null; W.sessions = []; W.projects = []; W.notes = null;
       const si = W.el.querySelector('.cw-search input'); if (si) si.value = '';
     }
-    W.can = null; abandonRun(); W.voice?.reset(); W.early = []; W.queued = []; W.done = new Set();
+    W.can = null; W.ocAccess = null; abandonRun(); W.voice?.reset(); W.early = []; W.queued = []; W.done = new Set();
     paintKind();
     head(); paintThread(); paintComposer(); W.dock?.sync();
     if (other) loadNotes();
@@ -338,6 +344,31 @@ export function create(a, mgr, o = {}) {
     paintKind();
     await listP;
     if (!W || tok !== W.token) return;
+    if (can.ok && (keyed || (sessionId && !sessionOf(sessionId)))) {
+      let s = keyed && can.kind !== 'openclaw' ? W.sessions.find(x => x.key === keyed) : null;
+      try {
+        if (!s) s = (await post('/api/chat-sessions/open', { agent: id, ...(keyed ? { key: keyed } : { session: sessionId }) })).session;
+        if (!W || tok !== W.token) return;
+        if (!s || s.agentId !== id || (keyed ? s.key !== keyed : s.id !== sessionId)) throw new Error('This exact chat could not be found.');
+        W.sessions = [s, ...W.sessions.filter(x => x.id !== s.id)];
+      } catch (e) {
+        if (!W || tok !== W.token) return;
+        W.want = null;
+        W.can = { ...can, ok: false, message: e.message || 'This chat is unavailable.' };
+        head(); paintSide(); blocked(W.can, agentRec(id));
+        const card = $w('.cw-blk-card');
+        for (const [label, target] of [['Retry', requested], ['New chat', null]]) {
+          const btn = document.createElement('button');
+          btn.type = 'button'; btn.className = 'btn'; btn.textContent = label; btn.onclick = () => pick(id, target);
+          card.append(btn);
+        }
+        return;
+      }
+      const there = mgr.holder(id, s.id, me);
+      if (there) { mgr.front(there, { reveal: true }); if (!W.session && !W.messages.length) close(); return; }
+      sessionId = s.id;
+      W.want = sessionId;
+    }
     // (the chat it is talked with now — the one last written in, the server's one rule (server/chat/sessions.js current),
     // which the companions' voice and E face to face follow too —; unless another window shows it: then a new one here)
     if (latest && !sessionId) { const s0 = W.current ? sessionOf(W.current) : null; sessionId = s0 && !mgr.holder(id, s0.id, me) ? s0.id : null; W.want = sessionId; }
@@ -362,7 +393,6 @@ export function create(a, mgr, o = {}) {
     toBottom();   // restored composer/dock may have changed the available height
     if (!touch() && mgr.isFront(me) && !W.min) W.el.querySelector('.cw-in').focus();   // (a window behind the others doesn't take the keys)
     loadModels(tok);
-    loadLimits(tok);
     mgr.changed(me);
   }
 
@@ -401,6 +431,7 @@ export function create(a, mgr, o = {}) {
         W.messages = latest;
       }
       if (view()?.withNotes) W.messages = view().withNotes(sid, W.messages, W.pages.start);
+      W.oc = j.openclaw ? { ...j.openclaw, sid } : null;
       W.usage = j.usage || null; W.prov = j.session || null;   // (a provider's: the context meter, the session's own model and thinking)
       W.plan = j.plan && ((j.plan.steps && j.plan.steps.length) || j.plan.markdown) ? j.plan : null;   // (… and its progress card)
       W.planCan = j.planCan || {};
@@ -426,14 +457,13 @@ export function create(a, mgr, o = {}) {
     if (!ids.length) return;
     try { for (const a of (await getJSON(`/api/economy/approvals?ids=${encodeURIComponent(ids.map(x => x.slice(5)).join(','))}`)).approvals || []) approvals.set(`econ:${a.id}`, a.status); } catch { /* shown as asked */ }
   }
-  /** The largest file the agent's provider takes (OpenClaw announces it), to say so before a file is uploaded. */
-  async function loadLimits(tok) {
-    if (!W.can?.caps?.attachments || W.limits) return;
-    try { const r = await getJSON(`/api/providers/limits?agent=${W.agentId}`); if (W && tok === W.token) W.limits = r || {}; } catch { /* the send says it */ }
-  }
   async function loadModels(tok) {
     if (!W.can?.caps?.models) return;
-    try { const m = await getJSON(`/api/providers/models?agent=${W.agentId}`); if (W && tok === W.token) { W.models = m; paintComposer(); } } catch { /* the picker stays on the default */ }
+    W.modelError = null;
+    const sid = ['openclaw','agent-zero'].includes(W.can.kind) ? W.session?.id : null;
+    try { const m = await getJSON(`/api/providers/models?agent=${W.agentId}${sid ? `&session=${sid}` : ''}`); if (W && tok === W.token && (!sid || sid === W.session?.id)) { W.models = m; paintComposer(); } } catch (e) {
+      if (W && tok === W.token && (!sid || sid === W.session?.id)) W.modelError = e.message || 'Could not load models.';
+    }
   }
 
   /** keep: closed with the page's account (signed out), not by the person — it comes back with the account. */
@@ -446,7 +476,7 @@ export function create(a, mgr, o = {}) {
     w.voice?.close();
     w.rail?.destroy(); w.ro?.disconnect(); w.dock?.close(); clearInterval(w.cardTick);
     for (const u of w.tabShots.values()) if (u) URL.revokeObjectURL(u);
-    for (const f of w.files) f.xhr?.abort();
+    w.files.forEach(releaseFile);
     w.el.remove();
     document.removeEventListener('pointerdown', w.away, true);
     try { w.onClose?.(); } catch { /* its opener is gone */ }
@@ -464,7 +494,7 @@ export function create(a, mgr, o = {}) {
         <button type="button" class="btn cw-new" title="New chat (Ctrl+Shift+O)">✎ New chat</button>
         <nav class="cw-navs" aria-label="Tools">
           <button type="button" class="cw-nav" data-view="search" title="Search this agent's chats (Ctrl+K)"><span class="cw-nav-ic" aria-hidden="true">🔍</span><span>Search</span></button>
-          <button type="button" class="cw-nav" data-view="projects" title="Folders of chats, with their own instructions"><span class="cw-nav-ic" aria-hidden="true">🗂</span><span>Projects</span></button>
+          <button type="button" class="cw-nav" data-view="projects" title="Workspace projects and world folders"><span class="cw-nav-ic" aria-hidden="true">🗂</span><span>Projects</span></button>
           <button type="button" class="cw-nav" data-view="library" title="The files and pictures you've sent"><span class="cw-nav-ic" aria-hidden="true">📚</span><span>Library</span></button>
           <button type="button" class="cw-nav" data-view="notify" title="What this agent asked, told you or answered"><span class="cw-nav-ic" aria-hidden="true">🔔</span><span>Notifications</span><span class="cw-nav-n hidden"></span></button>
           <button type="button" class="cw-nav hidden" data-pc="1" title="Its PC beside the chat: what it is doing on it, live"><span class="cw-nav-ic" aria-hidden="true">💻</span><span>PC</span></button>
@@ -494,13 +524,14 @@ export function create(a, mgr, o = {}) {
         <div class="cw-blocked hidden" role="status"></div>
         <footer class="cw-foot">
           <button type="button" class="cw-tchip hidden" title="The background tasks this chat started"></button>
+          <div class="cw-oc-inputs hidden" aria-live="polite"></div>
           <div class="cw-vq hidden" aria-live="polite"></div>
           <div class="cw-box">
             <div class="cw-card hidden" aria-live="polite"></div>
             <div class="cw-files"></div>
             <textarea class="cw-in" rows="1" placeholder="Message…" aria-label="Your message" enterkeyhint="send"></textarea>
             <div class="cw-tools">
-              <button type="button" class="cw-tool cw-attach" title="Attach files (images, PDFs, documents, code)" aria-label="Attach files">＋</button>
+              <button type="button" class="cw-tool cw-attach" title="Attach any file · originals saved to your MVW Library" aria-label="Attach files">＋</button>
               <input type="file" class="cw-file" multiple hidden>
               <button type="button" class="cw-tool cw-shot hidden" title="Share my view: a picture of what you see of the world right now, sent with your next message" aria-label="Share my view"><span aria-hidden="true">📷</span><span class="cw-tool-lb">Share my view</span></button>
               <button type="button" class="cw-tool cw-model" aria-haspopup="listbox" title="Model"><span class="cw-tool-lb">Model</span> ▾</button>
@@ -554,6 +585,7 @@ export function create(a, mgr, o = {}) {
     $('.cw-main').addEventListener('pointerdown', e => { if (e.target === e.currentTarget && W.el.querySelector('.chatwin.drawer')) { e.preventDefault(); toggleSide(false); } });
     $('.cw-model').onclick = e => modelMenu(e.currentTarget);
     $('.cw-effort').onclick = e => effortMenu(e.currentTarget);
+    $('.cw-oc-inputs').onclick = handleNativeInput;
     $('.cw-ctx').onclick = e => ctxInfo(e.currentTarget);
     // (a step card a person opens or closes stays so as the answer is written)
     el.addEventListener('toggle', e => {
@@ -581,7 +613,13 @@ export function create(a, mgr, o = {}) {
     };
     const input = $('.cw-in');
     input.addEventListener('input', () => { grow(); paintSend(); cmdMenu(); mgr.changed(me); });   // (what is typed is kept with the window)
+    // An external keyboard on a touch device emits both keydown and beforeinput.
+    // Keep Shift+Enter native so selection replacement, undo and IME behavior stay intact.
+    let lineBreak = false;
+    input.addEventListener('blur', () => { lineBreak = false; });
+    input.addEventListener('keyup', e => { if (e.key === 'Enter') lineBreak = false; });
     input.addEventListener('keydown', e => {
+      lineBreak = e.key === 'Enter' && e.shiftKey;
       // the / menu (a provider's slash commands): the arrows move, Enter or Tab picks, Esc closes
       if (W.pop?.classList.contains('cw-pop-cmds')) {
         const items = [...W.pop.querySelectorAll('[data-k]')];
@@ -608,7 +646,7 @@ export function create(a, mgr, o = {}) {
     });
     // (some phone keyboards send no Enter key, only the new line it would write: that is the send key too)
     input.addEventListener('beforeinput', e => {
-      if ((e.inputType === 'insertLineBreak' || e.inputType === 'insertParagraph') && touch() && !W.voice.dictating) { e.preventDefault(); setTimeout(() => submit({}), 0); }
+      if ((e.inputType === 'insertLineBreak' || e.inputType === 'insertParagraph') && !lineBreak && !e.isComposing && touch() && !W.voice.dictating) { e.preventDefault(); setTimeout(() => submit({}), 0); }
     });
     input.addEventListener('paste', e => { const f = [...(e.clipboardData?.files || [])]; if (f.length) { e.preventDefault(); addFiles(f.map(x => (x.name && x.name !== 'image.png' ? x : new File([x], `pasted-${Date.now()}.${(x.type.split('/')[1] || 'png').replace('jpeg', 'jpg')}`, { type: x.type })))); } });
     // files dropped anywhere on the chat
@@ -847,15 +885,25 @@ export function create(a, mgr, o = {}) {
     if (W.view === 'project') { W.inProject = null; loadProject(W.projectId); }
     paintSide();
     if (W.view === 'search') { const i = $w('.cw-search input'); i.value = W.search; if (!touch()) setTimeout(() => i.focus(), 0); if (W.search) searchNow(); }
+    if (W.view === 'projects') loadNativeProjects(); else W.projectPicker = null;
     if (W.view === 'library') loadLibrary();
     if (W.view === 'notify') loadNotes();
     $w('.cw-list').scrollTop = 0;
   }
   async function searchNow() {
     if (!W) return;
-    const q = W.search;
+    const q = W.search, tok = W.token;
     if (!q) { W.hits = null; return paintSide(); }
-    try { const r = await getJSON(`/api/chat/search?q=${encodeURIComponent(q)}&agent=${W.agentId}`); if (W && W.search === q && W.view === 'search') { W.hits = r.results || []; paintSide(); } } catch { /* stays */ }
+    const r = await getJSON(`/api/chat/search?q=${encodeURIComponent(q)}&agent=${W.agentId}`).catch(() => null);
+    if (!W || tok !== W.token || W.search !== q || W.view !== 'search') return;
+    W.hits = r?.results || [];
+    paintSide();
+    if (r?.source || !r) {
+      const line = document.createElement('div');
+      line.className = 'cw-group';
+      line.textContent = !r ? 'Search unavailable' : r.source === 'local' ? 'Local history only' : 'OpenClaw + local history' + (r.limited ? ' · partial results' : '');
+      if (!r) $w('.cw-list').replaceChildren(line); else $w('.cw-list').prepend(line);
+    }
   }
   /** One project's chats (all of them: the agent's list holds only its most recent 200). */
   async function loadProject(id) {
@@ -903,8 +951,10 @@ export function create(a, mgr, o = {}) {
     $w('.cw-view-title').textContent = proj ? proj.name : VIEW_TITLES[v] || '';
     const act = $w('.cw-view-act');
     act.classList.toggle('hidden', v !== 'projects' && v !== 'project' && !(v === 'notify' && W.notes?.unread));
-    act.textContent = v === 'projects' ? '＋ New project' : v === 'notify' ? 'Mark all read' : '⋯';
-    act.title = v === 'projects' ? 'New project' : v === 'notify' ? `Mark all of ${name}'s notifications read` : 'Rename or delete this project'; act.setAttribute('aria-label', act.title);
+    const folders = W.can?.kind === 'openclaw';
+    const notesOnly = !W.can?.caps?.projectInstructions && !['models', 'agentapi'].includes(W.can?.kind);
+    act.textContent = v === 'projects' ? (folders ? '＋ New folder' : '＋ New project') : v === 'notify' ? 'Mark all read' : '⋯';
+    act.title = v === 'projects' ? (folders ? 'New world folder' : 'New project') : v === 'notify' ? `Mark all of ${name}'s notifications read` : 'Rename or delete this project'; act.setAttribute('aria-label', act.title);
     act.setAttribute('aria-haspopup', v === 'project' ? 'menu' : 'false');
     $w('.cw-search').classList.toggle('hidden', v !== 'search');
     $w('.cw-search input').placeholder = `Search your chats with ${name}`;
@@ -914,26 +964,39 @@ export function create(a, mgr, o = {}) {
         : W.hits.length ? `<div class="cw-group">${plural(W.hits.length, 'result')}</div>${W.hits.map(r => `<button type="button" class="cw-item hit" data-open="${r.session}" data-msg="${r.id}" role="listitem">
         <span class="cw-item-t" data-noicon>${esc(r.label)}</span><span class="cw-snip" data-noicon>${esc(r.snippet).replace(/\u0002/g, '<mark>').replace(/\u0003/g, '</mark>')}</span></button>`).join('')}` : '<div class="cw-empty">No chat mentions that.</div>';
     } else if (v === 'projects') {
-      L.innerHTML = W.projects.length ? W.projects.map(p => `<button type="button" class="cw-item cw-proj-item" data-proj="${p.id}" role="listitem"><span class="cw-proj-ic" aria-hidden="true">📂</span>
+      L.innerHTML = nativeProjectsHtml() + (W.projects.length ? W.projects.map(p => `<button type="button" class="cw-item cw-proj-item" data-proj="${p.id}" role="listitem"><span class="cw-proj-ic" aria-hidden="true">📂</span>
         <span class="cw-item-t" data-noicon>${esc(p.name)}</span><span class="cw-item-n">${p.chats ? plural(p.chats, 'chat') : 'empty'}</span></button>`).join('')
-        : `<div class="cw-empty">A project keeps the chats about one thing together, with instructions ${esc(name)} follows in each of them — “we're planning the bakery; answer in Spanish”.<br><button type="button" class="btn small primary" data-a="proj-new">＋ New project</button></div>`;
+        : `<div class="cw-empty">${folders ? 'World folders organize chats. Folder notes stay here and are not sent to OpenClaw.' : notesOnly ? 'A project groups your chats. Notes stay in this world and are not sent to the provider.' : `A project keeps the chats about one thing together, with instructions ${esc(name)} follows in each of them — “we're planning the bakery; answer in Spanish”.`}<br><button type="button" class="btn small primary" data-a="proj-new">＋ New ${folders ? 'folder' : 'project'}</button></div>`);
+      const select = L.querySelector('.cw-native-projects select');
+      if (select) select.onchange = () => {
+        W.projectPicker.selected = select.value;
+        L.querySelector('[data-a="oc-proj-chat"]').disabled = !select.value || W.projectPicker.busy;
+      };
     } else if (v === 'project') {
-      const ta = L.querySelector('.cw-proj-in'), kept = ta && Number(ta.dataset.p) === proj.id && ta.value !== proj.instructions ? ta.value : null;
-      L.innerHTML = `<div class="cw-proj"><label class="cw-proj-l" for="cw-proj-in-${me.id}">Instructions for every chat in this project</label>
-        <textarea id="cw-proj-in-${me.id}" class="cw-proj-in input" data-p="${proj.id}" maxlength="4000" rows="4" placeholder="What should ${esc(name)} know or do in every chat of this project?" data-noicon>${esc(proj.instructions || '')}</textarea>
+      // Refresh the list without detaching the editor while someone is typing or saving.
+      const editor = L.querySelector('.cw-proj-in');
+      if (!editor || Number(editor.dataset.p) !== proj.id) {
+        L.innerHTML = `<div class="cw-proj"><label class="cw-proj-l" for="cw-proj-in-${me.id}">${folders ? 'Folder notes · not sent to OpenClaw' : notesOnly ? 'Project notes · not sent to the provider' : W.can?.caps?.projectInstructions ? 'Project instructions · sent with each message and saved in the provider’s chat history' : 'Instructions for every chat in this project'}</label>
+        <textarea id="cw-proj-in-${me.id}" class="cw-proj-in input" data-p="${proj.id}" maxlength="4000" rows="4" placeholder="${notesOnly ? 'Notes for your own reference in this world' : `What should ${esc(name)} know or do in every chat of this project?`}" data-noicon>${esc(proj.instructions || '')}</textarea>
         <div class="cw-proj-row"><span class="cw-proj-st dim"></span><span class="cw-grow"></span><button type="button" class="btn small primary" data-a="proj-save" disabled>Save</button></div>
-        <button type="button" class="btn cw-proj-new" data-a="proj-chat">✎ New chat in this project</button></div>
-        ${W.inProject === null ? '<div class="cw-empty">Loading its chats…</div>' : chatsHtml(W.inProject, { chip: false, empty: 'No chats in this project yet. Start one above, or move a chat here from its ⋯ menu.' })}`;
+        <button type="button" class="btn cw-proj-new" data-a="proj-chat">✎ New chat in this ${folders ? 'folder' : 'project'}</button></div><div class="cw-proj-chats"></div>`;
+      }
+      L.querySelector('.cw-proj-chats').innerHTML = W.inProject === null ? '<div class="cw-empty">Loading its chats…</div>' : chatsHtml(W.inProject, { chip: false, empty: 'No chats in this project yet. Start one above, or move a chat here from its ⋯ menu.' });
       const t = L.querySelector('.cw-proj-in'), save = L.querySelector('[data-a="proj-save"]');
-      if (kept !== null) { t.value = kept; save.disabled = false; }
-      t.oninput = () => { save.disabled = t.value.trim() === (projOf(W.projectId)?.instructions || '').trim(); L.querySelector('.cw-proj-st').textContent = ''; };
+      if (!t.dataset.dirty && t.value !== proj.instructions) t.value = proj.instructions || '';
+      t.oninput = () => {
+        const dirty = t.value.trim() !== (projOf(W.projectId)?.instructions || '').trim();
+        t.dataset.dirty = dirty ? 'yes' : '';
+        save.disabled = !dirty || !!t.dataset.saving;
+        L.querySelector('.cw-proj-st').textContent = '';
+      };
       t.onkeydown = e => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); if (!save.disabled) saveProject(); } };
     } else if (v === 'library') {
       const lib = W.library;
       L.innerHTML = !lib ? '<div class="cw-empty">Loading your files…</div>' : lib.error ? `<div class="cw-empty">${esc(lib.error)}</div>`
-        : !lib.list.length ? '<div class="cw-empty">The files and pictures you send in your chats are kept here, to open again or to send once more.</div>'
+        : !lib.list.length ? '<div class="cw-empty">Upload any file in chat to keep it here. Sending a message shares the file with the provider.</div>'
         : `<div class="cw-group">${plural(lib.list.length, 'file')}${lib.used ? ` · ${sizeOf(lib.used)}${lib.max ? ` of ${sizeOf(lib.max)}` : ''}` : ''}</div><div class="cw-lib">${lib.list.map(f => {
-          const url = `/api/chat/attachments/file?id=${encodeURIComponent(f.id)}`, img = /^image\/(png|jpeg|gif|webp)$/.test(f.mime);
+          const url = `/api/chat/attachments/file?id=${encodeURIComponent(f.id)}`, img = thumbnailOf(f);
           return `<div class="cw-lib-item" role="listitem"><a class="cw-lib-open" href="${url}" target="_blank" rel="noopener" title="Open ${esc(f.name)}">${img ? `<img src="${url}" alt="" loading="lazy">` : `<span class="cw-lib-ic" aria-hidden="true">${fileIcon(f.name)}</span>`}</a>
             <span class="cw-lib-t"><span class="cw-lib-n" data-noicon>${esc(f.name)}</span><span class="cw-lib-s">${sizeOf(f.size)} · ${new Date(f.created).toLocaleDateString()}</span></span>
             <span class="cw-lib-b"><button type="button" class="btn small" data-attach="${esc(f.id)}" title="Attach it to your next message">Attach</button>
@@ -977,6 +1040,8 @@ export function create(a, mgr, o = {}) {
     const m = e.target.closest('[data-more]');
     if (m) { const s = sessionOf(Number(m.dataset.more)); if (s) chatMenu(m, s); return; }
     const a = e.target.closest('[data-a]')?.dataset.a;
+    if (a === 'oc-proj-reload') return loadNativeProjects();
+    if (a === 'oc-proj-chat') return startNativeProject();
     if (a === 'proj-new') return openNewProject();
     if (a === 'proj-save') return saveProject();
     if (a === 'proj-chat') return newChat({ project: W.projectId });
@@ -1021,9 +1086,14 @@ export function create(a, mgr, o = {}) {
   /** A new chat with this agent (in `project`, when started from it). */
   function newChat({ project = null } = {}) {
     if (!W || !W.agentId) return;
-    W.pages = null; W.stick = true; W.providerId = 0;
+    if (!W.can?.ok || W.can.caps?.sessions === false) return;
+    W.token++;
+    W.oc = null; W.pages = null; W.stick = true; W.providerId = 0;
     W.session = null; W.want = null; W.messages = []; W.newIn = project; W.pending.mode = null; abandonRun();
     W.obs = null; W.plan = null; W.usage = null; W.prov = null; stopWatching();
+    W.dock?.sync();
+    if (['openclaw', 'agent-zero'].includes(W.can.kind) || !W.models) { W.models = null; loadModels(W.token); }
+    mgr.changed(me);
     head(); paintSide(); paintThread(); paintComposer();
     if (!W.wide) toggleSide(false);
     if (!touch()) $w('.cw-in').focus();
@@ -1042,7 +1112,7 @@ export function create(a, mgr, o = {}) {
 
   async function deleteFile(id) {
     const f = W.library?.list.find(x => String(x.id) === String(id));
-    if (!f || !confirm(`Delete “${f.name}”? It is gone from the chats it was sent in too.`)) return;
+    if (!f || !(await confirmSession(`Delete “${f.name}”?`, 'This removes the MVW copy from your Library and chats. Copies already sent to providers stay there.', 'Delete'))) return;
     try {
       const r = await post('/api/chat/attachments/delete', { id: f.id });
       if (!W?.library) return;
@@ -1053,8 +1123,76 @@ export function create(a, mgr, o = {}) {
   }
 
   // ------------------------------------------------------------------------------------------------ projects
+  // Keep world folders and gateway projects separate: one organizes existing
+  // local rows; the other chooses the workspace of a brand new native session.
+  const canProjectChat = () => W?.can?.kind === 'openclaw' && W.can.ok && W.can.caps?.nativeProjects && W.ocAccess?.full;
+  function nativeProjectsHtml() {
+    if (W.can?.kind !== 'openclaw') return '';
+    const folderHeading = '<div class="cw-group">World folders</div>';
+    if (!W.ocAccess?.manage) return folderHeading;
+    const p = W.projectPicker;
+    const hint = text => `<div class="cw-native-hint dim" role="status">${esc(text)}</div>`;
+    let body;
+    if (!canProjectChat()) body = hint(W.ocAccess.full ? 'Project chats are unavailable on this gateway.' : 'Project chats require Full access.');
+    else if (p?.loading) body = hint('Loading registered projects…');
+    else {
+      const projects = p?.projects || [];
+      const labels = { workspace: 'Workspace', cloned: 'Managed repo', registered: 'Registered' };
+      body = projects.length ? `<select class="input" aria-label="OpenClaw project"${p.busy ? ' disabled' : ''}>
+        <option value="">Select a project…</option>${projects.map(x =>
+          `<option value="${esc(x.id)}"${p.selected === x.id ? ' selected' : ''}>${esc(x.displayName)} · ${esc(labels[x.source] || 'Project')}${x.id !== x.displayName ? ' · ' + esc(x.id) : ''}</option>`).join('')}
+        </select>${hint('Start a new chat in its OpenClaw workspace. No world notes are sent.')}
+        <button type="button" class="btn small primary cw-proj-new" data-a="oc-proj-chat"${p.busy || !p.selected ? ' disabled' : ''}>${p.busy ? 'Opening…' : 'New OpenClaw chat'}</button>`
+        : hint(p?.error || (p ? 'No projects are registered for this agent.' : 'Load registered projects to start a chat.'));
+      body += `<button type="button" class="btn small" data-a="oc-proj-reload"${p?.busy ? ' disabled' : ''}>Refresh projects</button>`;
+    }
+    return `<div class="cw-group">OpenClaw projects</div><div class="cw-proj cw-native-projects">${body}</div>${folderHeading}`;
+  }
+  async function loadNativeProjects() {
+    if (!canProjectChat() || W.view !== 'projects' || W.projectPicker?.busy) return;
+    const agent = W.agentId, token = W.token, p = W.projectPicker = { loading: true };
+    paintSide();
+    try {
+      const r = await getJSON(`/api/providers/openclaw/projects?agent=${agent}`);
+      p.projects = r.projects || [];
+      p.intent = r.intent;
+    } catch (e) { p.error = e.message || 'Could not load projects.'; }
+    finally {
+      p.loading = false;
+      if (W?.projectPicker === p && W.token === token && W.view === 'projects') paintSide();
+    }
+  }
+  async function startNativeProject() {
+    if (!canProjectChat() || W.view !== 'projects') return;
+    const agent = W.agentId, token = W.token, p = W.projectPicker;
+    const current = () => W?.projectPicker === p && W.token === token && W.agentId === agent && W.view === 'projects' && canProjectChat();
+    const selected = p?.projects?.find(x => x.id === p.selected);
+    if (!selected || !p.intent || p.busy) return;
+    p.busy = true;
+    paintSide();
+    const title = `Start a chat in “${selected.displayName}”?`;
+    const note = `OpenClaw will create a new session for ${agentRec(agent)?.name || 'this agent'} in ${selected.id} and may prepare a worktree. No message or world notes will be sent.`;
+    try {
+      if (!await confirmSession(title, note, 'Create chat') || !current()) return;
+      const r = await post('/api/providers/openclaw/projects/chat', { agent, projectId: selected.id, intent: p.intent });
+      if (!current()) return;
+      if (r?.projectId !== selected.id || typeof r.sessionKey !== 'string' || !r.sessionKey) throw new Error('Check OpenClaw Sessions before creating another chat.');
+      W.projectPicker = null;
+      setView('chats');
+      if (!W.wide) toggleSide(false);
+      await pick(agent, { nativeKey: r.sessionKey });
+    } catch (e) {
+      if (!current()) return;
+      p.error = e.message || 'Could not verify this project chat. Check OpenClaw Sessions.';
+      p.projects = [];
+      p.intent = null;
+    } finally {
+      p.busy = false;
+      if (current()) paintSide();
+    }
+  }
   async function newProject() {
-    const name = prompt('Name the project', '');
+    const name = prompt(W.can?.kind === 'openclaw' ? 'Name the world folder' : 'Name the project', '');
     if (name === null || !name.trim()) return null;
     try {
       const r = await post('/api/chat/projects/create', { agent: W.agentId, name: name.trim() });
@@ -1088,12 +1226,22 @@ export function create(a, mgr, o = {}) {
   async function saveProject() {
     const p = projOf(W.projectId), t = W.el.querySelector('.cw-proj-in');
     if (!p || !t) return;
-    const b = W.el.querySelector('[data-a="proj-save"]'); b.disabled = true;
+    const b = W.el.querySelector('[data-a="proj-save"]'), draft = t.value;
+    b.disabled = true;
+    t.dataset.saving = 'yes';
     try {
-      const r = await post('/api/chat/projects/update', { agent: W.agentId, project: p.id, instructions: t.value.trim() });
-      Object.assign(p, r.project);
-      if (W?.view === 'project') { t.value = p.instructions; const st = W.el.querySelector('.cw-proj-st'); if (st) st.textContent = 'Saved'; }
-    } catch (e) { b.disabled = false; app.toast?.(e.message, 'bad'); }
+      const r = await post('/api/chat/projects/update', { agent: W.agentId, project: p.id, instructions: draft.trim() });
+      if (!W || !t.isConnected || W.projectId !== p.id) return;
+      Object.assign(projOf(p.id) || p, r.project);
+      if (t.value === draft) {
+        t.value = r.project.instructions;
+        t.dataset.dirty = '';
+        W.el.querySelector('.cw-proj-st').textContent = 'Saved';
+      } else {
+        t.dataset.dirty = t.value.trim() === r.project.instructions ? '' : 'yes';
+      }
+    } catch (e) { app.toast?.(e.message, 'bad'); }
+    finally { delete t.dataset.saving; b.disabled = !t.dataset.dirty; }
   }
   async function moveTo(s, projectId) {
     try {
@@ -1163,20 +1311,24 @@ export function create(a, mgr, o = {}) {
   function chatMenu(anchor, s) {
     // (a provider's own chat actions — Hermes: Branch, Copy ID, Archive, as its Desktop's chat menu — beside the window's)
     const caps = W.can?.caps || {}, provider = s.key && s.key !== '@new';
-    const own = view() && provider ? [
-      ...(caps.branch ? [{ label: 'Branch', sub: 'The whole chat, in a new one', run: () => branchChat(s) }] : []),
-      { label: 'Copy ID', sub: 'The provider\'s own id for this chat', run: () => copyText(s.key).then(ok => ok && app.toast?.('Copied')) },
+    const oc = W.can?.kind === 'openclaw' && provider;
+    const manage = oc && W.ocAccess?.manage;
+    const own = (view() || oc) && provider ? [
+      ...(caps.branch && (!oc || manage) ? [{ label: oc ? 'Fork with history' : 'Branch', sub: 'The whole chat, in a new one', run: () => branchChat(s) }] : []),
+      ...(caps.branch && manage ? [{ label: 'New nested chat', sub: 'A blank child, without history', run: () => branchChat(s, true) }] : []),
+      { label: 'Copy ID', sub: 'The provider’s own id for this chat', run: () => copyText(s.key).then(ok => ok && app.toast?.('Copied')) },
     ] : [];
     popup(anchor, [
-      { label: 'Rename', run: () => rename(s) },
-      { label: s.pinned ? 'Unpin' : 'Pin to the top', run: () => prefs(s, { pinned: !s.pinned }).then(refreshList).catch(e => app.toast?.(e.message, 'bad')) },
+      ...(!oc || (manage && caps.titles !== false) ? [{ label: oc ? 'Rename on OpenClaw' : 'Rename', run: () => rename(s) }] : []),
+      ...(!manage || caps.titles !== false ? [{ label: s.pinned ? 'Unpin' : 'Pin to the top', sub: manage ? 'Synced with OpenClaw' : W.can?.kind === 'openclaw' ? 'In this world only' : '', run: () => prefs(s, { pinned: !s.pinned }).then(refreshList).catch(e => app.toast?.(e.message, 'bad')) }] : []),
       ...own,
       { label: 'Move to a project', sub: projOf(s.projectId)?.name || '', keep: true, run: () => moveMenu(anchor, s) },
       ...(W.session?.id !== s.id && !mgr.holder(s.agentId || W.agentId, s.id, me) ? [{ label: 'Open in a new window', sub: mgr.canOpen() ? 'Beside this one' : 'Four chat windows are open: close one first', disabled: !mgr.canOpen(), run: () => mgr.open(s.agentId || W.agentId, { session: s.id, newWindow: true }) }] : []),
       { label: 'Export as Markdown', sub: 'Download this chat as a text file', run: () => exportChat(s) },
       { sep: true },
-      ...(view() && provider && caps.archive ? [{ label: 'Archive', sub: 'Kept by the provider, out of the list', run: () => archiveChat(s) }] : []),
-      { label: 'Delete', danger: true, run: () => remove(s) },
+      ...((!oc || manage) && provider && caps.archive && !s.main ? [{ label: 'Archive', sub: 'Kept by the provider, out of the list', run: () => archiveChat(s) }] : []),
+      ...(manage ? [{ label: 'Hide in this world', sub: 'Only from your list', run: () => remove(s, true) }] : []),
+      ...(!oc || (W.ocAccess?.full && !s.main) ? [{ label: oc ? 'Delete on OpenClaw' : 'Delete', danger: true, run: () => remove(s) }] : []),
     ]);
   }
   /** The chat windows open (its header's button, with two or more): each to go to; Side by side, put the others away,
@@ -1192,30 +1344,75 @@ export function create(a, mgr, o = {}) {
     popup(anchor, items, { cls: 'cw-pop-wins' });
   }
   /** The whole chat copied into a new one (a provider's branch), opened. */
-  async function branchChat(s) {
-    try { const r = await post('/api/providers/branch', { agent: s.agentId || W.agentId, session: s.id }); await refreshList(); if (W && r.session) pick(W.agentId, r.session.id); }
+  async function branchChat(s, nested = false) {
+    const tok = W.token, agent = s.agentId || W.agentId;
+    try {
+      const r = await post('/api/providers/branch', { agent, session: s.id, nested, observed: observation(s) });
+      if (W?.token === tok && r.session) pick(agent, r.session.id);
+    }
     catch (e) { app.toast?.(e.message || 'Branch failed', 'bad'); }
+  }
+  // Native "Fork from here" cuts before the selected user input. Do not infer an
+  // entry id from an assistant bubble, a local integer or the visible page index.
+  function canForkInput(m) {
+    return W?.can?.kind === 'openclaw' && W.can.caps?.branch && W.ocAccess?.manage &&
+      W.session && W.session.id === W.oc?.sid && m?.role === 'user' && m.source === 'provider' &&
+      m.forkPoint?.entryId && m.forkPoint.sessionId === W.oc.nativeSessionId &&
+      !W.run && !W.obs && !W.sending && !W.oc.activeRunId;
+  }
+  async function forkInput(m) {
+    if (!canForkInput(m) || W.forkingInput) return;
+    const w = W, tok = w.token, s = w.session, agent = w.agentId;
+    const current = () => W === w && W.token === tok && W.session?.id === s.id;
+    const draft = () => !!$w('.cw-in').value || W.files.length > 0;
+    if (draft()) return app.toast?.('Keep or clear your current draft and attachments before forking.');
+    w.forkingInput = true;
+    try {
+      if (!await confirmSession('Fork from this message?', 'OpenClaw will copy the earlier history to a new chat and put this message in the composer without sending it. The original stays intact. Reattach any files.', 'Create fork')) return;
+      if (!current() || !canForkInput(m) || !W.messages.includes(m) || draft()) return;
+      const r = await post('/api/providers/branch', { agent, session: s.id, entryId: m.forkPoint.entryId,
+        observed: { ...observation(s), nativeId: m.forkPoint.sessionId } });
+      if (!r.session?.id || r.session.id === s.id || r.session.agentId !== agent) throw new Error('Check OpenClaw Sessions before trying again.');
+      if (!current() || draft() || !canForkInput(m)) return app.toast?.('Fork created in Sessions. Your current chat was left open.');
+      await pick(agent, r.session.id);
+      if (W !== w || W.session?.id !== r.session.id || W.agentId !== agent || draft()) return;
+      if (r.editorText) {
+        const input = $w('.cw-in');
+        input.value = r.editorText;
+        grow(); paintSend();
+        if (!touch()) input.focus();
+      }
+      if (r.reattach || m.meta?.attachments?.length || m.meta?.files?.length) app.toast?.('Reattach the files you want to send in this fork.');
+    } catch (e) { app.toast?.(e.message || 'Could not confirm the fork. Check Sessions before trying again.', 'bad'); }
+    finally { w.forkingInput = false; }
   }
   /** A chat archived on its provider; it leaves the list here (the open one: a new chat instead). */
   async function archiveChat(s) {
     try {
-      await post('/api/providers/archive', { agent: s.agentId || W.agentId, session: s.id });
+      const agent = s.agentId || W.agentId;
+      if (W.can?.kind === 'openclaw' && !await confirmSession(`Archive “${s.label}”?`, 'Restore it later in Agent Providers → Sessions.', 'Archive')) return;
+      await leaveSession(s, '/api/providers/archive', { agent, session: s.id, observed: observation(s) });
       if (W?.session?.id === s.id) newChat();
       await refreshList();
       app.toast?.('Archived');
     } catch (e) { app.toast?.(e.message || 'Could not archive it', 'bad'); }
   }
+  const observation = s => ({ nativeId: s.nativeId, revision: s.revision });
+  const confirmSession = (title, body, okLabel) => app?.sure ? app.sure({ title, body, okLabel }) : Promise.resolve(confirm(`${title} ${body}`));
   async function rename(s) {
     const label = prompt('Name this chat', s.label);
     if (label === null || !label.trim()) return;
-    try { await post('/api/chat-sessions/rename', { agent: s.agentId, session: s.id, label: label.trim() }); await refreshList(); } catch (e) { app.toast?.(e.message, 'bad'); }
+    try { await post('/api/chat-sessions/rename', { agent: s.agentId, session: s.id, label: label.trim(), observed: observation(s) }); await refreshList(); } catch (e) { app.toast?.(e.message, 'bad'); }
   }
-  async function remove(s) {
-    if (!confirm(`Delete “${s.label}”? Its messages are gone for good.`)) return;
+  async function remove(s, hide = false) {
+    const remote = W.can?.kind === 'openclaw' && s.key !== '@new';
+    if (hide) {
+      if (!await confirmSession(`Hide “${s.label}” here?`, 'The chat stays in OpenClaw. Reopen it in Agent Providers → Sessions.', 'Hide')) return;
+    } else if (!(await confirmSession(`Delete “${s.label}”?`, remote ? 'This deletes the OpenClaw conversation and its MVW copy. This cannot be undone.' : 'Its messages are gone for good.', 'Delete'))) return;
     try {
-      await post('/api/chat-sessions/delete', { agent: s.agentId, session: s.id });
-      if (W.session?.id === s.id) { W.pages = null; W.session = null; W.messages = []; paintThread(); }
-      await refreshList(); head();
+      await leaveSession(s, '/api/chat-sessions/delete', { agent: s.agentId, session: s.id, hide, observed: observation(s) });
+      if (W?.session?.id === s.id) newChat();
+      await refreshList();
     } catch (e) { app.toast?.(e.message, 'bad'); }
   }
   /** The chat as Markdown: who said what, when, and the files sent — downloaded to this device. */
@@ -1253,10 +1450,10 @@ export function create(a, mgr, o = {}) {
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 4000);
   }
-  function prefs(s, p) { return post('/api/chat-sessions/prefs', { agent: s.agentId, session: s.id, ...p }).then(r => { if (W?.session?.id === s.id) W.session = r.session; return r; }); }
+  function prefs(s, p) { return post('/api/chat-sessions/prefs', { agent: s.agentId, session: s.id, observed: observation(s), ...p }).then(r => { if (W?.session?.id === s.id) W.session = { ...W.session, ...r.session }; return r; }); }
 
-  function curModel() { return W.session ? W.session.model : W.pending.model; }
-  function curEffort() { return W.session ? W.session.effort : W.pending.effort; }
+  function curModel() { return ['openclaw','agent-zero','nanobot'].includes(W.can?.kind) && W.session && W.prov ? W.prov.model : W.session ? W.session.model : W.pending.model; }
+  function curEffort() { return W.can?.kind === 'openclaw' && W.session && W.prov ? W.prov.effort : W.session ? W.session.effort : W.pending.effort; }
   /** Work or Life (CHAT.md §13): the chat's own, else the agent's default; null when this chat has neither. */
   function curMode() { return W?.can?.modes ? ((W.session ? W.session.mode : W.pending.mode) || W.can.modes.default) : null; }
   async function setChatMode(m) {
@@ -1272,8 +1469,11 @@ export function create(a, mgr, o = {}) {
   }
   async function setPref(k, v) {
     if (W.session) {
+      const target = W.session.id;
       try { await prefs(W.session, { [k]: v }); } catch (e) { return app.toast?.(e.message, 'bad'); }
       // (the provider's session took it at once: what it was read to have is that now — null, the default again)
+      if (W?.session?.id !== target) return;
+      W.pending[k] = null;
       if (W.prov && (k === 'model' || k === 'effort')) W.prov = { ...W.prov, [k]: v || null };
     } else W.pending[k] = v;
     paintComposer();
@@ -1328,7 +1528,8 @@ export function create(a, mgr, o = {}) {
   function notNow(u) { return /auth/.test(String(u)) ? 'Not signed in at the provider' : 'Not available at the provider right now'; }
   function modelMenu(anchor) {
     const m = W.models;
-    if (!m || !m.models?.length) return popup(anchor, [{ label: m ? 'No other models here' : 'Loading the models…', disabled: true }]);
+    if (W.modelError) return popup(anchor, [{ label: W.modelError, disabled: true }, { label: 'Retry', run: () => loadModels(W.token) }]);
+    if (!Array.isArray(m?.models) || (!m.models.length && W.can?.kind !== 'openclaw')) return popup(anchor, [{ label: m ? 'No other models here' : 'Loading the models…', disabled: true }]);
     const cur = curModel() || W.prov?.model || m.default, price = x => (x.priceIn !== undefined ? `$${x.priceIn} / $${x.priceOut} per M tokens` : '');
     const row = x => `<button type="button" class="cw-pi${x.id === cur ? ' on' : ''}${x.unavailable ? ' off' : ''}" data-model="${esc(x.id)}" role="option">
       <span class="cw-pi-l">${esc(x.label || x.id)}${x.id === m.default ? ' <em>default</em>' : ''}</span>
@@ -1336,14 +1537,16 @@ export function create(a, mgr, o = {}) {
     const paint = (p, q) => {
       const t = q.toLowerCase(), list = m.models.filter(x => !t || x.id.toLowerCase().includes(t) || String(x.label || '').toLowerCase().includes(t));
       list.sort((a, b) => (b.id === m.default) - (a.id === m.default) || (b.id === cur) - (a.id === cur));
-      p.querySelector('.cw-mlist').innerHTML = list.slice(0, 150).map(row).join('') || '<div class="cw-empty">No model by that name</div>';
+      const inherit = ['openclaw','letta','agent-zero'].includes(W.can?.kind) && !m.models.some(x => x.id === m.default) && (!t || 'agent default'.includes(t))
+        ? `<button type="button" class="cw-pi${!cur ? ' on' : ''}" data-model="" role="option">Use agent default${!cur ? '<span class="cw-pi-ok">✓</span>' : ''}</button>` : '';
+      p.querySelector('.cw-mlist').innerHTML = inherit + list.slice(0, 150).map(row).join('') || '<div class="cw-empty">No model by that name</div>';
     };
     popup(anchor, null, { cls: 'cw-pop-models', html: `${m.models.length > 8 ? '<input type="search" class="cw-msearch input" placeholder="Search models" aria-label="Search models">' : ''}<div class="cw-mlist" role="listbox"></div>
       ${m.offered ? '<div class="cw-pop-note">The models this server offers. Their use counts toward your plan at their price.</div>' : ''}`,
     wire: p => {
       paint(p, '');
       const s = p.querySelector('.cw-msearch'); if (s) { s.oninput = () => paint(p, s.value); if (!touch()) setTimeout(() => s.focus(), 0); }
-      p.onclick = e => { const b = e.target.closest('[data-model]'); if (!b) return; closePop(); setPref('model', b.dataset.model === m.default ? null : b.dataset.model); };
+      p.onclick = e => { const b = e.target.closest('[data-model]'); if (!b) return; closePop(); setPref('model', b.dataset.model === m.default ? null : (b.dataset.model || null)); };
     } });
   }
   /** The thinking levels to choose from: the chosen model's own where the provider names them (Agent Providers), else the
@@ -1351,8 +1554,8 @@ export function create(a, mgr, o = {}) {
   function efforts() {
     const mid = curModel() || W?.prov?.model || W?.models?.default;
     const mm = W?.models?.models?.find(x => x.id === mid);
-    if (!mm || !Array.isArray(mm.effort) || !mm.effort.length) return EFFORT;
-    return [['', 'Default', mm.effortDefault ? `The model's own: ${mm.effortDefault}` : 'The model\'s own'], ...mm.effort.map(x => [x.id, cap1(x.label || x.id), x.id === 'off' ? 'Answers at once' : ''])];
+    if (!mm || !Array.isArray(mm.effort) || !mm.effort.length) return W.can?.kind === 'openclaw' ? [] : EFFORT;
+    return [['', 'Default', mm.effortDefault ? `The model's own: ${mm.effortDefault}` : 'The model\'s own'], ...mm.effort.map(x => [x.id, cap1(x.label || x.id), x.description || (x.id === 'off' ? 'Answers at once' : '')])];
   }
   function effortMenu(anchor) {
     const cur = curEffort() || W.prov?.effort || '';
@@ -1470,7 +1673,7 @@ export function create(a, mgr, o = {}) {
       // (as OpenClaw's Control UI: a picture opens large; download it, or copy it where the browser allows)
       if (m.kind === 'image') return `<span class="cw-mimgw"><a class="cw-mimg" href="${src}" target="_blank" rel="noopener" title="${name}" data-name="${name}"><img src="${src}" alt="${name}" loading="lazy" decoding="async"${m.w > 0 && m.h > 0 ? ` width="${Math.round(m.w)}" height="${Math.round(m.h)}"` : ''}></a>
         <span class="cw-mimg-acts">${dl('Download image')}${canCopyImage() ? `<button type="button" class="cw-ic" data-a="img-copy" data-src="${src}" title="Copy image" aria-label="Copy image">⧉</button>` : ''}</span></span>`;
-      if (m.kind === 'video') return `<figure class="cw-mvid" data-name="${name}"><video src="${src}" controls preload="metadata" playsinline></video><figcaption>🎥 ${name}${size} ${dl(`Download ${name}`)}</figcaption></figure>`;
+      if (m.kind === 'video') return `<figure class="cw-mvid" data-name="${name}"><video src="${src}" controls preload="none" playsinline></video><figcaption>🎥 ${name}${size} ${dl(`Download ${name}`)}</figcaption></figure>`;
       if (m.kind === 'audio') return `<figure class="cw-maud" data-name="${name}"><audio src="${src}" controls preload="none"></audio><figcaption>🎧 ${name}${size} ${dl(`Download ${name}`)}</figcaption></figure>`;
       return `<a class="cw-fchip" href="${src}" target="_blank" rel="noopener"><span aria-hidden="true">${fileIcon(m.name)}</span><span>${name}</span></a>`;
     }).join('')}</div>`;
@@ -1584,10 +1787,12 @@ export function create(a, mgr, o = {}) {
     if (m.role === 'user' && pv?.userHtml) return pv.userHtml(m, { editing: W.editing === m.id, busy: !!W.run });
     if (m.role === 'system' && m.meta?.note && pv?.noteHtml) return pv.noteHtml(m);
     if (m.role === 'user') {
-      if (W.editing === m.id) return `<div class="cw-msg user editing" data-id="${m.id}"><textarea class="cw-edit-in input" aria-label="Edit your message">${esc(m.text)}</textarea>
+      if (W.editing === m.id) return `<div class="cw-msg user editing" data-id="${esc(m.id)}"><textarea class="cw-edit-in input" aria-label="Edit your message">${esc(m.text)}</textarea>
         <div class="cw-edit-acts"><button type="button" class="btn" data-a="edit-cancel">Cancel</button><button type="button" class="btn primary" data-a="edit-send">Send</button></div></div>`;
-      return `<div class="cw-msg user"${m.id ? ` data-id="${m.id}"` : ''}>${toHtml(m.meta?.to)}${filesHtml(m.meta?.attachments)}${m.text ? `<div class="cw-bubble" data-noicon>${esc(m.text)}</div>` : ''}
-        <div class="cw-mact">${m.id && !W.run && rewrites() ? '<button type="button" class="cw-ic" data-a="edit" title="Edit and send again" aria-label="Edit">✎</button>' : ''}<button type="button" class="cw-ic" data-a="copy" title="Copy" aria-label="Copy">⧉</button></div></div>`;
+      return `<div class="cw-msg user"${m.id ? ` data-id="${esc(m.id)}"` : ''}>${toHtml(m.meta?.to)}${filesHtml(m.meta?.attachments)}${acceptedFiles(m.meta?.attachments, m.meta?.fileDelivery) ? `<small class="cw-file-receipt" role="status">${esc(acceptedFiles(m.meta.attachments, m.meta.fileDelivery))}</small>` : ''}${m.text ? `<div class="cw-bubble" data-noicon>${esc(m.text)}</div>` : ''}
+        <div class="cw-mact">${m.id && !W.run && rewrites() ? '<button type="button" class="cw-ic" data-a="edit" title="Edit and send again" aria-label="Edit">✎</button>' : ''}
+          ${canForkInput(m) ? '<button type="button" class="btn small" data-a="oc-fork" title="Create a new chat with the history before this message">Fork from here</button>' : ''}
+          <button type="button" class="cw-ic" data-a="copy" title="Copy" aria-label="Copy">⧉</button></div></div>`;
     }
     // an outing with its owner (server/companions/outings.js): a divider across the thread, at the time in this page's clock
     if (m.role === 'system' && m.status === 'outing') {
@@ -1597,11 +1802,11 @@ export function create(a, mgr, o = {}) {
     // a switch between Work and Life (CHAT.md §13): a divider across the thread
     if (m.role === 'system' && m.status === 'mode') {
       const work = (m.meta?.mode || (/Work/.test(m.text) ? 'work' : 'life')) === 'work';
-      return `<div class="cw-msg sys cw-modeline ${work ? 'work' : 'life'}"${m.id ? ` data-id="${m.id}"` : ''}><span><span aria-hidden="true">${work ? '💼' : '🏠'}</span> ${esc(m.text)}</span></div>`;
+      return `<div class="cw-msg sys cw-modeline ${work ? 'work' : 'life'}"${m.id ? ` data-id="${esc(m.id)}"` : ''}><span><span aria-hidden="true">${work ? '💼' : '🏠'}</span> ${esc(m.text)}</span></div>`;
     }
     if (m.role === 'system') {
       const fail = m.status === 'failed' || m.status === 'error' || m.status === 'uncertain';
-      return `<div class="cw-msg sys${fail ? ' bad' : ''}"${m.id ? ` data-id="${m.id}"` : ''}><span>${esc(m.text)}</span>${fail && last !== false && !W.run && rewrites() ? ' <button type="button" class="btn small" data-a="retry">Try again</button>' : ''}</div>`;
+      return `<div class="cw-msg sys${fail ? ' bad' : ''}"${m.id ? ` data-id="${esc(m.id)}"` : ''}><span>${esc(m.text)}</span>${fail && last !== false && !W.run && rewrites() ? ' <button type="button" class="btn small" data-a="retry">Try again</button>' : ''}</div>`;
     }
     const v = view();
     // (what it knew of its surroundings when it answered: a chip beside what the answer took, its panel under the answer —
@@ -1609,11 +1814,11 @@ export function create(a, mgr, o = {}) {
     const awKey = m.id != null ? `${W.session?.id ?? ''}:${m.id}` : '', awOn = !!awKey && !!W.awareOpen?.has(awKey), aw = awareHtml(m, awKey, awOn), awOpen = aw.panel && awOn ? ' aw-open' : '';
     if (v) {
       // (the provider's own drawing of the turn; the window's own copy, read aloud, media and what it took around it)
-      return `<div class="cw-msg assistant pv${m.status === 'stopped' ? ' stopped' : ''}${awOpen}"${m.id ? ` data-id="${m.id}"` : ''}><div class="cw-mbody">${v.answerHtml(m, { last: last === true, sid: W.session?.id ?? null })}${mediaHtml(m.meta?.media)}${apprHtml(m.meta?.approvals)}
+      return `<div class="cw-msg assistant pv${m.status === 'stopped' ? ' stopped' : ''}${awOpen}"${m.id ? ` data-id="${esc(m.id)}"` : ''}><div class="cw-mbody">${v.answerHtml(m, { last: last === true, sid: W.session?.id ?? null })}${mediaHtml(m.meta?.media)}${apprHtml(m.meta?.approvals)}
         ${v.actionsHtml ? v.actionsHtml(m, { last, busy: !!W.run, read: m.id && m.text ? readBtn(m.id) : '', meta: aw.chip + metaLine(m.meta), caps: W.can?.caps || {} }) : `<div class="cw-mact"><button type="button" class="cw-ic" data-a="copy" title="Copy" aria-label="Copy">⧉</button>${m.id && m.text ? readBtn(m.id) : ''}${aw.chip}${metaLine(m.meta)}</div>`}${aw.panel}</div></div>`;
     }
     const r = render(m.text);
-    return `<div class="cw-msg assistant${m.status === 'stopped' ? ' stopped' : ''}${awOpen}"${m.id ? ` data-id="${m.id}"` : ''}><div class="cw-mav" data-avatar>${esc(rec?.emoji || '🤖')}</div><div class="cw-mbody">
+    return `<div class="cw-msg assistant${m.status === 'stopped' ? ' stopped' : ''}${awOpen}"${m.id ? ` data-id="${esc(m.id)}"` : ''}><div class="cw-mav" data-avatar>${esc(rec?.emoji || '🤖')}</div><div class="cw-mbody">
       ${m.meta?.thinking ? `<details class="cw-think"><summary>Thought${Number.isFinite(m.meta.ms) ? ` for ${secs(m.meta.ms)}` : ''}</summary><div class="cw-think-t" data-noicon>${esc(m.meta.thinking)}</div></details>` : ''}
       ${m.meta?.steps?.length ? stepsHtml(m.meta.steps.map(s => ({ ...s, ...(W.stepSeen.get(String(s.id)) || {}), done: true })), false) : ''}${tabCardsHtml(m.meta?.steps)}<div class="cw-md" data-noicon>${r.html}</div>${mediaHtml(m.meta?.media)}${apprHtml(m.meta?.approvals)}${m.status === 'stopped' ? '<div class="cw-stopped">Stopped</div>' : ''}
       <div class="cw-mact"><button type="button" class="cw-ic" data-a="copy" title="Copy" aria-label="Copy">⧉</button>${m.id && m.text ? readBtn(m.id) : ''}${last && rewrites() ? '<button type="button" class="cw-ic" data-a="regen" title="Write it again" aria-label="Write it again">↻</button>' : ''}${aw.chip}${metaLine(m.meta)}</div>${aw.panel}</div></div>`;
@@ -1670,7 +1875,11 @@ export function create(a, mgr, o = {}) {
       if (body._t !== text) {
         body._t = text;
         let md = body.querySelector('.cw-md');
-        if (!md) { body.innerHTML = '<div class="cw-md" data-noicon></div><span class="cw-caret" aria-hidden="true"></span>'; body._h = null; md = body.firstChild; }
+        if (!md) {
+          const draft = W.can?.kind === 'paperclip' ? '<small class="cw-appr-s">Live draft · awaiting board confirmation</small>' : '';
+          body.innerHTML = draft + '<div class="cw-md" data-noicon></div><span class="cw-caret" aria-hidden="true"></span>';
+          body._h = null; md = body.querySelector('.cw-md');
+        }
         const tpl = document.createElement('template');
         tpl.innerHTML = render(text).html;
         const fresh = [...tpl.content.childNodes], old = [...md.childNodes];
@@ -1685,7 +1894,11 @@ export function create(a, mgr, o = {}) {
       setPart(live, 'body', working ? '' : `<div class="cw-wait"><span class="cw-dots" aria-hidden="true"><i></i><i></i><i></i></span><span> ${esc(R.phase || 'Thinking')}</span></div>`);
       tickWait();
     }
-    const appr = apprHtml(R.approvals);
+    const phase = W.can?.kind === 'paperclip' && text.trim() && R.phase ? '<small class="cw-appr-s">'+esc(R.phase)+'</small>' : '';
+    // A watched turn has no local run id. Never offer a decision the local
+    // approval endpoint cannot accept, or route it to a different live run.
+    const external = R.observed && W.can?.kind === 'openclaw';
+    const appr = phase + apprHtml(R.approvals, external);
     setPart(live, 'appr', appr ? `<div class="cw-apprs">${appr}</div>` : '');
     setPart(live, 'qs', (R.questions || []).map(questionHtml).join(''));
   }
@@ -1877,9 +2090,9 @@ export function create(a, mgr, o = {}) {
     inner._n = Math.max(from, list.length);
   }
   /** An agent's payment waiting for its owner's OK: what it is, Approve and Decline (or how it was answered). */
-  function apprHtml(list) {
+  function apprHtml(list, external = false) {
     if (!list?.length) return '';
-    return list.filter(a => !/^econ:/.test(a.id) && a.options).map(provApprHtml).join('') + list.filter(a => /^econ:/.test(a.id)).map(a => {
+    return list.filter(a => !/^econ:/.test(a.id) && a.options).map(a => provApprHtml(a, external)).join('') + list.filter(a => /^econ:/.test(a.id)).map(a => {
       const st = W.apprs.get(a.id) || 'pending';
       return `<div class="cw-appr ${st}" data-appr-id="${esc(a.id)}"><span class="cw-appr-ic" aria-hidden="true">✋</span><div class="cw-appr-t"><b data-noicon>${esc(a.summary || 'It wants to spend money')}</b>
         <span class="cw-appr-s">${st === 'pending' ? 'Waiting for your OK — your spending rules ask for it above your limit.' : { approved: 'Approved — done.', declined: 'Declined.', expired: 'Expired: it waited a day.', failed: 'Approved, but it failed.' }[st] || st}</span></div>
@@ -1888,23 +2101,32 @@ export function create(a, mgr, o = {}) {
   }
   /** A step of a provider's run waiting for the person (Agent Providers): what it would do — the command and where — and
    *  the answers it takes, or how it was answered. */
-  function provApprHtml(a) {
-    const st = W.apprs.get(a.id) || 'pending';
-    const word = st === 'pending' ? 'Waiting for your answer.' : st === 'deny' ? 'Denied.' : st === 'allow-always' ? 'Allowed, from now on.' : st === 'allow-session' ? 'Allowed in this chat.' : st === 'allow-once' ? 'Allowed once.' : st === 'cancelled' ? 'Withdrawn.' : st;
-    return `<div class="cw-appr prov ${st === 'pending' ? 'pending' : st === 'deny' ? 'declined' : 'approved'}" data-appr-id="${esc(a.id)}"><span class="cw-appr-ic" aria-hidden="true">✋</span>
+  function provApprHtml(a, external) {
+    const pending = W.apprs.get(a.id) || 'pending';
+    const st = external && pending === 'pending' ? 'observed' : pending;
+    const word = st === 'observed' ? 'Review this request in OpenClaw Approvals.' : st === 'pending' ? 'Waiting for your answer.' : st === 'deny' ? 'Denied.' : st === 'allow-always' ? 'Allowed, from now on.' : st === 'allow-session' ? 'Allowed in this chat.' : st === 'allow-once' ? 'Allowed once.' : st === 'cancelled' ? 'Withdrawn.' : st === 'unconfirmed' ? 'Not confirmed. Check the provider before retrying.' : st === 'external' ? 'Handled in the provider.' : st;
+    return `<div class="cw-appr prov ${st === 'pending' ? 'pending' : st === 'deny' ? 'declined' : st.startsWith('allow-') ? 'approved' : ''}" data-appr-id="${esc(a.id)}"><span class="cw-appr-ic" aria-hidden="true">✋</span>
       <div class="cw-appr-t"><b data-noicon>${esc(a.title || 'It asks for your OK')}</b>${a.command ? `<code class="cw-appr-cmd" data-noicon>${esc(a.command)}</code>` : ''}
         ${a.cwd ? `<span class="cw-appr-s" data-noicon>in ${esc(a.cwd)}</span>` : ''}${a.summary ? `<span class="cw-appr-s" data-noicon>${esc(a.summary)}</span>` : ''}<span class="cw-appr-s">${esc(word)}</span></div>
       ${st === 'pending' ? `<div class="cw-appr-b">${a.options.map(o => `<button type="button" class="btn small${o === 'allow-once' ? ' primary' : o === 'deny' ? ' danger' : ''}" data-a="appr-dec" data-dec="${esc(o)}">${esc(DECIDE[o] || o)}</button>`).join('')}</div>` : ''}</div>`;
   }
   async function answerProvAppr(id, decision, b) {
     const R = W?.run;
-    if (!R) return;
+    if (!R || !R.approvals?.some(a => a.id === id && a.options?.includes(decision)) || W.apprs.get(id) !== 'pending') return;
     // (the window's card, or a provider view's own: whatever holds the approval's id)
     const card = b.closest('[data-appr-id]');
     card?.querySelectorAll('button').forEach(x => { x.disabled = true; });
-    try { await post('/api/providers/approvals', { run: R.id, approval: id, decision }); W.apprs.set(id, decision); }
-    catch (e) { app.toast?.(e.message, 'bad'); card?.querySelectorAll('button').forEach(x => { x.disabled = false; }); }
-    if (W?.run) paintRun(); else paintThread();
+    try {
+      const receipt = await post('/api/providers/approvals', { run: R.id, approval: id, decision });
+      if (W?.run !== R) return;
+      if (receipt?.ok !== true) throw Error('The provider did not confirm this decision.');
+      if (W.apprs.get(id) === 'pending') W.apprs.set(id, decision);
+    } catch (e) {
+      if (W?.run !== R) return;
+      app.toast?.(e.message, 'bad');
+      card?.querySelectorAll('button').forEach(x => { x.disabled = false; });
+    }
+    paintRun();
   }
   async function answerAppr(id, yes, b) {
     b.closest('.cw-appr')?.querySelectorAll('button').forEach(x => { x.disabled = true; });
@@ -1958,10 +2180,15 @@ export function create(a, mgr, o = {}) {
     if (b.dataset.a === 'img-copy') { try { await copyImage(b.dataset.src); b.textContent = '✓'; setTimeout(() => { b.textContent = '⧉'; }, 1200); } catch { app.toast?.('Could not copy the image', 'bad'); } return; }
     if (card && b.dataset.a === 'btab-copy') { if (await copyText(card.dataset.url)) { b.textContent = '✓'; setTimeout(() => { b.textContent = '⧉'; }, 1200); } return; }
     if (b.dataset.a.startsWith('hv-')) { view()?.click?.(cctx(), b); return; }
-    const el = b.closest('.cw-msg'), id = el?.dataset.id ? Number(el.dataset.id) : null, m = id ? W.messages.find(x => x.id === id) : null;
+    // Provider IDs are opaque strings, while MVW rows have numeric IDs. Resolve the
+    // rendered key first and keep the original type for the action (including read-aloud).
+    const el = b.closest('.cw-msg'), key = el?.dataset.id;
+    const m = key ? W.messages.find(x => x.id != null && String(x.id) === key) : null;
+    const id = m?.id ?? null;
     switch (b.dataset.a) {
       case 'copy': { const t = m ? m.text : el.querySelector('.cw-bubble, .cw-md')?.innerText || ''; if (await copyText(t)) { b.textContent = '✓'; setTimeout(() => { b.textContent = '⧉'; }, 1200); } break; }
       case 'regen': regenerate(); break;
+      case 'oc-fork': await forkInput(m); break;
       case 'speak': if (m) W.voice.readAloud(m); break;
       case 'aware': {
         // (opened where it is; remembered by its chat and answer, so drawing the thread again keeps it open)
@@ -2004,12 +2231,12 @@ export function create(a, mgr, o = {}) {
     const p = look?.placeholder ? look.placeholder : W.run && W.can?.caps?.queue ? `Send now (Enter) or after this answer (${/Mac|iPhone|iPad/.test(navigator.platform) ? 'Cmd' : 'Ctrl'}+Enter)…`
       : W.run ? 'Write your next message — it is sent when this answer ends…' : (W.placeholder || 'Message…');
     const i = $w('.cw-in');
-    if (i.placeholder !== p) i.placeholder = p;
+    if ((window.VOI18n?.source?.(i, 'placeholder') ?? i.placeholder) !== p) i.placeholder = p;
   }
   /** The open chat works on its provider with no answer of ours being written here (another channel, a job, a turn from
    *  before this server restarted) and this person may stop it there, as the provider's own app does (OpenClaw's Control
    *  UI: Stop for the selected session). */
-  function elsewhere() { return !!(W && !W.run && W.session && W.can?.ok && W.can.stopSession && (W.obs || sessionOf(W.session.id)?.working)); }
+  function elsewhere() { return !!(W && !W.run && W.session && W.can?.ok && W.can.kind !== 'openclaw' && W.can.stopSession && (W.obs || sessionOf(W.session.id)?.working)); }
   function paintSend() {
     const b = $w('.cw-send'), busy = !!W.run;
     paintPlaceholder();
@@ -2020,7 +2247,7 @@ export function create(a, mgr, o = {}) {
       b.classList.toggle('stop', look.stop);
       b.textContent = look.stop ? '⏹' : '↑';
       b.title = look.title; b.setAttribute('aria-label', look.stop ? 'Stop' : 'Send');
-      b.disabled = !look.stop && (!ready || W.files.some(f => f.status === 'up') || !W.can?.ok);
+      b.disabled = !look.stop && (!ready || filesPending() || !W.can?.ok);
       $w('.cw-queue').classList.toggle('hidden', !look.queue);
       return;
     }
@@ -2028,15 +2255,56 @@ export function create(a, mgr, o = {}) {
     // (while it works: with words written, the button sends them — into this answer for a provider that takes them, else
     // queued until it ends; with nothing written, it stops the answer)
     // (… or, working there from elsewhere, stops what the agent does in this chat)
-    const away = !busy && elsewhere(), stopping = (busy || away) && !ready;
+    const away = !busy && elsewhere(), stopping = (busy || away) && !ready && W.can?.caps?.stop !== false;
     b.classList.toggle('stop', stopping);
     b.textContent = stopping ? '⏹' : '↑';
     b.title = stopping ? (away ? 'Stop what the agent is doing in this chat' : 'Stop') : busy ? (W.can?.caps?.queue ? 'Send now (Enter) — or after this answer (Ctrl+Enter)' : 'Queue it: sent when this answer ends (Enter)') : 'Send (Enter)';
     b.setAttribute('aria-label', stopping ? 'Stop' : busy && !W.can?.caps?.queue ? 'Queue message' : 'Send');
-    b.disabled = stopping ? !!W.stopBusy : (!ready || W.files.some(f => f.status === 'up') || !W.can?.ok);
+    b.disabled = stopping ? !!(W.stopBusy || W.run?.stopAsked || W.run?.confirmingStop) : (!ready || filesPending() || !W.can?.ok);
+  }
+  // Native pending inputs have their own lifecycle. Don't pretend an MVW queue entry
+  // is still steerable, or use a guessed run ID to stop a different turn.
+  function paintNativeInputs() {
+    const tray = $w('.cw-oc-inputs'), o = W.oc;
+    const active = W.can?.kind === 'openclaw' && W.ocAccess?.manage && o && W.session?.id === o.sid && o.nativeSessionId;
+    const stop = active && !W.run && W.can.caps?.stop !== false && o.inputCan?.stop && o.activeRunId;
+    const show = active && (stop || o.inputs?.length || W.obs?.observed);
+    tray.classList.toggle('hidden', !show);
+    if (!show) { tray.replaceChildren(); return; }
+    tray.innerHTML = `<div><b>OpenClaw · ${o.inputTotal || o.inputs?.length || 0} pending</b>
+      ${stop ? '<button type="button" class="btn small danger" data-oc="stopObserved">Stop active turn</button>' : ''}
+      <button type="button" class="btn small" data-oc="refresh">Refresh</button></div>` +
+      (o.inputs || []).map((m,i) => `<div><span>${esc(m.state)} · ${esc(m.text || 'Attachment')}</span>
+        ${o.inputCan?.steer && m.runId && m.steerNow === 'available' ? `<button type="button" class="btn small" data-oc="steerNow" data-i="${i}">Steer now</button>` : ''}
+        ${o.inputCan?.dismiss && m.state === 'cancelled' ? `<button type="button" class="btn small" data-oc="dismissInput" data-i="${i}">Dismiss</button>` : ''}</div>`).join('');
+  }
+  async function handleNativeInput(e) {
+    const b = e.target.closest('[data-oc]'), o = W?.oc;
+    if (!b || !o || !W.ocAccess?.manage || o.sid !== W.session?.id || b.disabled) return;
+    const action = b.dataset.oc, m = o.inputs?.[Number(b.dataset.i)];
+    if (action !== 'refresh' && action !== 'stopObserved' && !m) return;
+    if (action === 'stopObserved' && !window.confirm('Stop the active turn in OpenClaw? This also stops it for anyone viewing this session.')) return;
+    b.disabled = true;
+    try {
+      if (action === 'refresh') return;
+      const reply = await post('/api/providers/openclaw/input', {
+        agent: W.agentId, session: o.sid, action, nativeSessionId: o.nativeSessionId,
+        ...(action === 'dismissInput' ? { id: m.id } : { runId: action === 'steerNow' ? m.runId : o.activeRunId }),
+      });
+      if (action === 'steerNow') {
+        const labels = { blocked:'A tool is still running. Try steering again when it finishes.', idle:'There is no longer a running turn.', settled:'That turn already finished.', interrupted:'Steering requested.' };
+        app.toast?.(labels[reply.status] || 'Steering is unavailable for this input.');
+      } else if (action === 'dismissInput' && !reply.dismissed) app.toast?.('This input was not dismissed. Check the updated queue.');
+    } catch (err) { app.toast?.(err.message, 'bad'); }
+    finally {
+      if (W?.oc === o && W.session?.id === o.sid) await loadHistory();
+      if (W && W.session?.id === o.sid) paintComposer();
+      b.disabled = false;
+    }
   }
   function paintComposer() {
     if (!W) return;
+    paintNativeInputs();
     paintQueue();
     const ok = !!W.can?.ok, caps = W.can?.caps || {};
     $w('.cw-foot').classList.toggle('hidden', !ok);
@@ -2051,7 +2319,7 @@ export function create(a, mgr, o = {}) {
     mb.title = mun ? `Model · ${notNow(mun)}` : 'Model';
     mb.querySelector('.cw-tool-lb').textContent = mid ? (W.models?.models?.find(x => x.id === mid)?.label || mid).replace(/^[\w-]+\//, '').slice(0, 28) : 'Model';
     const eb = $w('.cw-effort');
-    eb.classList.toggle('hidden', !caps.effort);
+    eb.classList.toggle('hidden', !caps.effort || !efforts().length);
     const ef = curEffort() || W.prov?.effort || null;
     eb.querySelector('.cw-tool-lb').textContent = efforts().find(x => x[0] === (ef || ''))?.[1] || 'Default';
     eb.classList.toggle('on', !!ef && ef !== 'off');
@@ -2062,95 +2330,147 @@ export function create(a, mgr, o = {}) {
     $w('.cw-box').dataset.cmode = cm || '';
     paintFiles(); paintSend();
   }
+  function releaseFile(f) {
+    f.controller?.abort();
+    if (f.preview) URL.revokeObjectURL(f.preview);
+  }
+  function acceptedFiles(files, delivery) {
+    if (!files?.length || !delivery) return '';
+    const { native, shared } = delivery;
+    if (![native,shared].every(n=>Number.isSafeInteger(n) && n>=0) || native+shared!==files.length) return '';
+    return 'Provider accepted: '+[native && plural(native,'native attachment'), shared && plural(shared,'private file reference')].filter(Boolean).join(' · ');
+  }
+  function uploadLabel(f) {
+    if (f.sending) return 'Sending…';
+    if (f.status === 'ok') return 'In MVW';
+    if (f.status === 'bad') return 'Failed';
+    return f.phase === 'Uploading' ? Math.min(99, Math.floor(f.progress*100)) + '%' : (f.phase || 'Waiting');
+  }
   function paintFiles() {
     const box = $w('.cw-files');
-    box.innerHTML = W.files.map((f, k) => `<div class="cw-file-chip${f.status === 'bad' ? ' bad' : ''}" title="${esc(f.error || f.name)}">
-      ${f.preview ? `<img src="${f.preview}" alt="">` : `<span class="cw-file-ic" aria-hidden="true">${fileIcon(f.name)}</span>`}
-      <span class="cw-file-n">${esc(f.name)}</span>${f.status === 'up' ? `<span class="cw-file-p">${Math.round(f.progress * 100)}%</span>` : f.status === 'bad' ? '<span class="cw-file-p">✗</span>' : ''}
-      <button type="button" class="cw-file-x" data-x="${k}" aria-label="Remove ${esc(f.name)}">✕</button></div>`).join('');
+    box.innerHTML = W.files.map((f,k) => {
+      const cancel = f.status === 'up', bad = f.status === 'bad';
+      return `<div class="cw-file-chip${bad ? ' bad' : ''}" title="${esc(f.error || f.name)}">
+        ${f.preview ? `<img src="${f.preview}" alt="">` : `<span class="cw-file-ic" aria-hidden="true">${fileIcon(f.name)}</span>`}
+        <span class="cw-file-info"><span class="cw-file-n">${esc(f.name)}</span><small>${Number.isFinite(f.size) ? fileSize(f.size) + ' · ' : ''}<span class="cw-file-p">${uploadLabel(f)}</span></small></span>
+        ${bad ? `<button type="button" class="btn small" data-retry="${k}" aria-label="Retry upload of ${esc(f.name)}">Retry</button>` : ''}
+        <button type="button" class="cw-file-x" data-x="${k}" aria-label="${cancel ? 'Cancel upload of' : 'Remove'} ${esc(f.name)}"${f.sending ? ' disabled' : ''}>✕</button></div>`;
+    }).join('');
+    if (W.files.length>MAX_FILES) box.insertAdjacentHTML('beforeend',`<small class="cw-file-alert" role="alert">Remove extra files before sending. Maximum ${MAX_FILES}.</small>`);
+    const failed = W.files.find(f=>f.status==='bad');
+    if (failed) box.insertAdjacentHTML('beforeend',`<small class="cw-file-alert" role="alert">${esc(failed.error)} Retry or remove the failed file before sending.</small>`);
     box.classList.toggle('hidden', !W.files.length);
-    box.onclick = e => { const x = e.target.closest('[data-x]'); if (!x) return; const f = W.files[Number(x.dataset.x)]; f?.xhr?.abort(); if (f?.preview) URL.revokeObjectURL(f.preview); W.files.splice(Number(x.dataset.x), 1); paintFiles(); paintSend(); };
+    box.onclick = e => {
+      const x = e.target.closest('[data-x],[data-retry]');
+      if (!x || x.disabled) return;
+      const k = Number(x.dataset.x ?? x.dataset.retry), f = W.files[k];
+      if (!f || f.sending) return;
+      if (x.hasAttribute('data-retry')) {
+        Object.assign(f,{status:'up',progress:0,error:null,phase:null});
+      } else { releaseFile(f); W.files.splice(k,1); }
+      paintFiles(); paintSend(); pumpUploads();
+    };
   }
-  /** Files to attach: images shrunk to IMG_MAX_SIDE first when large, each uploaded with its progress. o.view: what a
-   *  picture of the world shows (📷 Share my view: ui/share-view.js), sent with the message that carries it. */
-  async function addFiles(list, { view = null } = {}) {
+  // Keep the original bytes (including image metadata); only a small raster gets a local thumbnail.
+  function addFiles(list, { view = null } = {}) {
     if (!W || !W.can?.ok) return;
     if (!W.can.caps?.attachments) return app.toast?.(`${agentRec(W.agentId)?.name || 'This agent'} can't read files.`, 'bad');
-    const name = agentRec(W.agentId)?.name || 'This agent';
     for (const file of list) {
       if (W.files.length >= MAX_FILES) { app.toast?.(`At most ${MAX_FILES} files in one message.`, 'bad'); break; }
-      // (said before anything is uploaded: a video or recording to an agent that can't take one; a file larger than its
-      // provider takes — a picture is made smaller below, so only its own limit counts for it)
-      const av = isAvFile(file), image = /^image\//.test(file.type || '');
-      if (av && !W.can.caps?.files) { app.toast?.(`${name} can't take videos or recordings (${file.name}).`, 'bad', 5000); continue; }
-      const cap = W.limits && !image ? W.limits.maxBytes : null;
-      if (cap && file.size > cap) { app.toast?.(`${file.name} is ${mb(file.size)}; ${name}'s provider takes files up to ${mb(cap)}.`, 'bad', 6000); continue; }
-      const f = { name: file.name || 'file', size: file.size, mime: file.type, status: 'up', progress: 0, preview: /^image\/(png|jpeg|gif|webp)$/.test(file.type) ? URL.createObjectURL(file) : null, ...(view ? { view } : {}) };
-      W.files.push(f); paintFiles(); paintSend();
-      let body = file;
-      if (f.preview && file.type !== 'image/gif') { try { const s = await shrink(file); if (s) { body = s.blob; f.name = s.name; } } catch { /* sent as it is */ } }
-      upload(f, body);
+      const preview = file.size <= 4 * 1048576 && /^image\/(png|jpeg|gif|webp)$/.test(file.type) ? URL.createObjectURL(file) : null;
+      W.files.push({file, name:file.name || 'file',size:file.size,mime:file.type,status:'up',progress:0,preview,...(view ? { view } : {})});
     }
+    paintFiles(); paintSend(); pumpUploads();
   }
   /** 📷 Share my view: a picture of what this person sees of the world now, attached like any picture, what it shows
    *  (where the camera is, whose characters are on screen) going with the message that carries it. */
   async function shareView() {
     if (!W || !W.can?.ok || W.shooting) return;
-    const w = W, b = $w('.cw-shot');
+    const w = W, token = w.token, b = $w('.cw-shot');
     w.shooting = true; b.disabled = true; b.setAttribute('aria-busy', 'true');
     try {
       const { file, view } = await captureView(app);
-      if (W === w) await addFiles([file], { view });
+      if (W === w && w.token === token) addFiles([file], { view });
     } catch (e) { app.toast?.(e.message || 'The picture could not be taken.', 'bad'); }
     finally { w.shooting = false; b.disabled = false; b.removeAttribute('aria-busy'); }
   }
-  async function shrink(file) {
-    const bmp = await createImageBitmap(file);
-    const side = Math.max(bmp.width, bmp.height);
-    if (side <= IMG_MAX_SIDE && file.size <= IMG_SHRINK_BYTES) { bmp.close?.(); return null; }
-    const k = Math.min(1, IMG_MAX_SIDE / side), c = document.createElement('canvas');
-    c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
-    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height); bmp.close?.();
-    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.88));
-    return blob ? { blob, name: file.name.replace(/\.\w+$/, '') + '.jpg' } : null;
+  function pumpUploads() {
+    // Keep only two chunks in flight in a window; removing a waiting chip needs no server call.
+    if (!W) return;
+    const free = 2 - W.files.filter(f=>f.controller).length;
+    for (const f of W.files.filter(f=>f.status==='up' && !f.controller).slice(0,Math.max(0,free))) upload(f);
   }
-  function upload(f, body) {
-    const x = f.xhr = new XMLHttpRequest();
-    x.open('POST', `/api/chat/attachments?name=${encodeURIComponent(f.name)}`);
-    x.setRequestHeader('content-type', 'application/octet-stream');
-    if (auth.csrf) x.setRequestHeader('x-csrf-token', auth.csrf);
-    x.upload.onprogress = e => { if (e.lengthComputable && W) { f.progress = e.loaded / e.total; paintFiles(); } };
-    x.onload = () => {
-      let j = null; try { j = JSON.parse(x.responseText); } catch { /* not JSON */ }
-      if (x.status === 200 && j?.attachment) { Object.assign(f, { id: j.attachment.id, status: 'ok', mime: j.attachment.mime }); }
-      else { f.status = 'bad'; f.error = j?.error || 'This file could not be attached.'; app.toast?.(`${f.name}: ${f.error}`, 'bad'); }
-      f.xhr = null; if (W) { paintFiles(); paintSend(); }
-    };
-    x.onerror = () => { f.status = 'bad'; f.error = 'The upload failed.'; f.xhr = null; if (W) { paintFiles(); paintSend(); } };
-    x.send(body);
+  async function upload(f) {
+    const w = W, controller = f.controller = new AbortController();
+    const active = () => W === w && W.files.includes(f) && !controller.signal.aborted;
+    try {
+      const saved = await storeAttachment(f.file, controller.signal, (phase,progress) => {
+        if (!active()) return;
+        f.phase = phase;
+        if (progress != null) f.progress = progress;
+        const node = $w('.cw-files').children[W.files.indexOf(f)]?.querySelector('.cw-file-p');
+        if (node) node.textContent = uploadLabel(f);
+      });
+      if (!active()) return;
+      Object.assign(f,{id:saved.id,name:saved.name || f.name,mime:saved.mime,status:'ok',file:null});
+      if (W.view === 'library') loadLibrary();
+    } catch (err) {
+      if (!active()) return;
+      f.status='bad'; f.error=err.message || 'Upload failed.';
+    } finally {
+      f.controller=null;
+      if (active()) { paintFiles(); paintSend(); pumpUploads(); }
+    }
+  }
+  const filesPending = () => W.files.length > MAX_FILES || W.files.some(f=>f.status!=='ok' || f.sending);
+  function clearSentFiles(sent) {
+    for (const f of sent) releaseFile(f);
+    W.files = W.files.filter(f=>!sent.includes(f));
+    paintFiles();
   }
 
   // ------------------------------------------------------------------------------------------------ sending, the answer
   async function ensureSession() {
-    if (W.session) return W.session;
-    const r = await post('/api/chat-sessions/create', { agent: W.agentId, label: 'New chat' });
-    W.session = r.session; W.want = r.session.id;
+    if (W.creating?.token === W.token) return W.creating.promise;
+    if (W.session && !W.newIn && !W.pending.model && !W.pending.effort && !W.pending.mode) return W.session;
+    const w = W, token = w.token, promise = createSession(w, token);
+    w.creating = { token, promise };
+    try { return await promise; } finally { if (w.creating?.promise === promise) w.creating = null; }
+  }
+  async function createSession(w, token) {
+    const current = () => {
+      if (W !== w || w.token !== token) throw new Error('The chat changed.');
+    };
+    if (!w.session) {
+      const r = await post('/api/chat-sessions/create', { agent: w.agentId, label: 'New chat' });
+      current();
+      if (!r?.session?.id || r.session.agentId !== w.agentId) throw new Error('The chat could not be verified.');
+      W.session = r.session; W.want = r.session.id;
+    }
     // (started in a project: in it before its first message, so that message already follows the project's instructions)
-    if (W.newIn) { try { W.session = (await post('/api/chat-sessions/move', { agent: W.agentId, session: W.session.id, project: W.newIn })).session; } catch (e) { app.toast?.(e.message, 'bad'); } }
+    if (W.newIn) {
+      const moved = await post('/api/chat-sessions/move', { agent: W.agentId, session: W.session.id, project: W.newIn });
+      current();
+      if (moved?.session?.id !== W.session.id || moved.session.projectId !== W.newIn) throw new Error('The project could not be verified.');
+      W.session = moved.session;
+    }
     W.newIn = null;
-    if (W.pending.model || W.pending.effort || W.pending.mode) { try { await prefs(W.session, { model: W.pending.model, effort: W.pending.effort, ...(W.pending.mode ? { mode: W.pending.mode } : {}) }); } catch { /* the defaults */ } }
+    if (W.pending.model || W.pending.effort || W.pending.mode) {
+      await prefs(W.session, { model: W.pending.model, effort: W.pending.effort, ...(W.pending.mode ? { mode: W.pending.mode } : {}) });
+      current();
+    }
     W.pending = { model: null, effort: null, mode: null };
     return W.session;
   }
   /** Sends what is written. While the agent works, a provider that takes messages then (caps.queue: OpenClaw) gets it as it
    *  is set up to — into the running turn by default; later: after this answer (Ctrl/Cmd+Enter), as OpenClaw's Control UI. */
   async function send({ later = false, redirect = false, item = null } = {}) {
-    if (!W || !W.can?.ok || (W.run && !W.can.caps?.queue)) return false;
+    if (!W || !W.can?.ok || (!W.run && (W.creating?.token === W.token || W.sending)) || (W.run && !W.can.caps?.queue)) return false;
     const follow = !!W.run;
     // (item: a message the provider's queue held — sent as it was, the composer left as it is)
     const input = $w('.cw-in'), text = item ? item.text.trim() : input.value.trim(), files = item ? item.files : W.files.filter(f => f.status === 'ok' && f.id);
     if (!text && !files.length) return false;
-    if (!item && W.files.some(f => f.status === 'up')) return false;
+    if ((!item && filesPending()) || files.length > MAX_FILES) return false;
     const tok = W.token;
     // (a redirect, as Hermes Desktop records it: the person's words at once, under what the turn wrote so far — the rest of
     // the turn comes below them, whatever the answer to the request races)
@@ -2161,8 +2481,10 @@ export function create(a, mgr, o = {}) {
       early = { role: 'user', text: item?.display || text, meta: null };
       W.messages.push(early); W.stick = true; paintThread();
     }
+    if (!item && files.length) { for (const f of files) f.sending=true; paintFiles(); paintSend(); }
     try {
       const s = await ensureSession();
+      if (!W || tok !== W.token) return false;
       if (follow && !item) input.value = '';   // (cleared at once: the next one can be written while this one goes)
       // (a picture of the world among them — 📷 Share my view: what it shows goes with it, for the server to check and tell)
       const shared = files.find(f => f.view)?.view || null;
@@ -2173,10 +2495,13 @@ export function create(a, mgr, o = {}) {
       if (r.session && W.session?.id === r.session.id && W.session.key !== r.session.key) { W.session = r.session; watchSession(); W.dock.sync(); }
       if (!item) {
         input.value = ''; grow();
-        for (const f of W.files) if (f.preview) URL.revokeObjectURL(f.preview);
-        W.files = []; paintFiles();
+        clearSentFiles(files);
       }
       let mine = r.message || { role: 'user', text, meta: files.length ? { attachments: files.map(f => ({ id: f.id, name: f.name, mime: f.mime })) } : null };
+      // Show only what MVW has a receipt for. Uploading, queueing and accepting a turn are different.
+      if (files.length && !follow && !r.queued && !r.uncertain && r.fileDelivery) {
+        mine = { ...mine, meta:{ ...mine.meta, attachments:mine.meta?.attachments || files, fileDelivery:r.fileDelivery } };
+      }
       // (a provider command's message — a skill's words: shown as the command, as the provider's own app shows it)
       if (item?.display) mine = { ...mine, text: item.display };
       if (early) {
@@ -2208,6 +2533,11 @@ export function create(a, mgr, o = {}) {
         note(e.message);
       }
       return false;
+    } finally {
+      if (!item && files.length) {
+        for (const f of files) f.sending=false;
+        if (W && W.files.some(f=>files.includes(f))) { paintFiles(); paintSend(); }
+      }
     }
   }
   /** Enter, the phone keyboard's send key and the send button: one way in. A provider's own rules while it works (Hermes:
@@ -2220,7 +2550,7 @@ export function create(a, mgr, o = {}) {
     if (v?.submit) { v.submit(cctx(), button ? { button: true } : { ctrl }); return; }
     const ready = !!$w('.cw-in').value.trim() || W.files.some(f => f.status === 'ok' && f.id);
     if (!ready) { if (button && (W.run || elsewhere())) stop(); return; }
-    if (W.files.some(f => f.status === 'up') || !W.can?.ok) return;
+    if (filesPending() || !W.can?.ok) return;
     if (!W.run) { send(); return; }
     if (W.can.caps?.queue) { send({ later: ctrl }); return; }
     enqueue();
@@ -2254,6 +2584,7 @@ export function create(a, mgr, o = {}) {
     if (act === 'delete') q.items.splice(k, 1);
     if (act === 'edit') {
       // (back into the box, after what is written there; its files with it)
+      if (q.items[k].files.length+W.files.length>MAX_FILES) return app.toast?.(`At most ${MAX_FILES} files in one message.`,'bad');
       const [x] = q.items.splice(k, 1), input = $w('.cw-in');
       input.value = input.value.trim() ? `${input.value.trim()}\n${x.text}` : x.text;
       W.files.push(...x.files); paintFiles(); grow();
@@ -2293,16 +2624,16 @@ export function create(a, mgr, o = {}) {
       },
       text: () => $w('.cw-in').value,
       files: () => W.files.filter(f => f.status === 'ok' && f.id),
-      uploading: () => W.files.some(f => f.status === 'up'),
+      uploading: () => filesPending(),
       send: o => send(o),
       stop: () => stop(),
       /** The composer's words and files, taken out of it (into the queue). */
       take: () => {
+        if (filesPending()) return null;
         const i = $w('.cw-in'), text = i.value.trim(), files = W.files.filter(f => f.status === 'ok' && f.id).map(f => ({ id: f.id, name: f.name, mime: f.mime, ...(f.view ? { view: f.view } : {}) }));
         if (!text && !files.length) return null;
         i.value = ''; grow();
-        for (const f of W.files) if (f.preview) URL.revokeObjectURL(f.preview);
-        W.files = []; paintFiles();
+        clearSentFiles(W.files);
         return { text, files };
       },
       /** A queued message back into the composer, to be edited. */
@@ -2530,6 +2861,7 @@ export function create(a, mgr, o = {}) {
     if (!W || !W.can?.ok) throw new Error('This chat isn\'t available now.');
     if (W.run) throw new Error('It is still answering; try again in a moment.');
     const tok = W.token, s = await ensureSession();
+    if (!W || tok !== W.token) throw new Error('The chat changed.');
     // (said out loud: answered out loud, as people talk — server/chat/chat.js SPOKEN_LINE)
     const r = await postRun({ agent: W.agentId, session: s.id, input: text, spoken: true, ...zoneArg() });
     if (!W || tok !== W.token) throw new Error('The chat changed.');
@@ -2563,6 +2895,7 @@ export function create(a, mgr, o = {}) {
   function startRun(runId) {
     W.run = { id: runId, text: '', thinking: '', tools: [], approvals: [], t0: Date.now(), since: 0, session: W.session.id, agent: W.agentId, frames: 0 };
     view()?.startRun(W.run);
+    paintNativeInputs();
     W.stick = true;
     head(); paintThread(); paintSend(); paintQueue();
     poll(W.run);
@@ -2601,11 +2934,25 @@ export function create(a, mgr, o = {}) {
   }
   async function stop() {
     if (W && !W.run && elsewhere()) return stopElsewhere();
-    if (!W?.run) return;
-    const id = W.run.id;
+    if (!W?.run || W.can?.caps?.stop === false) return;
+    const id = W.run.id, conversation = W.can?.kind === 'letta';
+    if (W.run.stopAsked || W.run.confirmingStop) return;
+    if (conversation) {
+      const run = W.run;
+      run.confirmingStop = true;
+      const yes = await confirmBox({ title:'Stop this whole Letta conversation?',
+        body:'Letta cancels every active run in this conversation, including work started outside this world. Other conversations are not affected.',
+        yes:'Stop all in this chat' });
+      run.confirmingStop = false;
+      if (!yes || W?.run !== run) return;
+    }
     W.run.stopAsked = true;   // (the person stopped it: what they queued waits — the end may come as 'stopped' or not)
     $w('.cw-send').disabled = true;
-    try { await post('/api/providers/interrupt', { run: id }); } catch (e) { note(e.message); }
+    try { await post('/api/providers/interrupt', { run: id, ...(conversation ? {confirmConversation:true} : {}) }); }
+    catch (e) {
+      if (W?.run?.id === id) { W.run.stopAsked = false; paintSend(); note(e.message); }
+      else app.toast?.(e.message,'bad');
+    }
   }
   /** The socket's frames for the answer being written. */
   function onFrame(m) {
@@ -2652,7 +2999,7 @@ export function create(a, mgr, o = {}) {
       else if (m.delta.text) R.text = joinAt(R.text, m.delta.text, m.delta.at);
       if (m.delta.thinking) R.thinking = joinAt(R.thinking, m.delta.thinking, m.delta.tat);
       paintRun(); head();
-      if (R.text.length > was) W.voice.onRun('delta', R);
+      if (W.can?.kind !== 'paperclip' && (R.text.length > was || m.delta.replace)) W.voice.onRun('delta', R);
       else if (Number.isInteger(m.delta.at) && m.delta.at > R.text.length) R.wake?.();   // (a gap: the events route fills it now)
       return;
     }
@@ -2668,8 +3015,11 @@ export function create(a, mgr, o = {}) {
       W.obs = { id: m.run, observed: true, text: '', thinking: '', tools: [], approvals: [], questions: [], t0: Date.now(), since: 0, session: W.session.id };
     }
     const R = W.obs;
+    // A different client may have started the turn since history was loaded.
+    // Offer Refresh, not a guessed run id or a session-wide interrupt.
+    if (!R.shownInputs) { R.shownInputs = true; paintNativeInputs(); }
     // (one that goes quiet — its end missed — is let go after a while: the history shows what happened)
-    clearTimeout(R.quiet); R.quiet = setTimeout(() => { if (W && W.obs === R) { W.obs = null; loadHistory().then(() => paintThread()); } }, 300000);
+    clearTimeout(R.quiet); R.quiet = setTimeout(() => { if (W && W.obs === R) { W.obs = null; loadHistory().then(() => { if (W) { paintThread(); paintComposer(); } }); } }, 300000);
     if (m.delta) {
       if (m.delta.replace && typeof m.delta.text === 'string') R.text = m.delta.text;
       else if (m.delta.text) R.text = joinAt(R.text, m.delta.text, m.delta.at);
@@ -2679,10 +3029,21 @@ export function create(a, mgr, o = {}) {
     if (m.event?.type === 'run.end') { const w = W; clearTimeout(R.quiet); if (W.min) W.unread++; loadHistory().then(() => { if (W === w && W.obs === R) { W.obs = null; paintThread(); paintComposer(); refreshList(); } }); return; }
     if (m.event) event(R, m.event, m.seq);
   }
+  // Release the active lease while the server still knows the session. An unsuccessful
+  // operation leaves the chat open, so resume its lease unless the user has moved on.
+  async function leaveSession(s, path, body) {
+    const owner = W;
+    const current = () => owner && W === owner && owner.session?.id === s.id;
+    if (current()) await stopWatching(owner);
+    try { await post(path, body); }
+    catch (error) { if (current()) watchSession(); throw error; }
+  }
   function stopWatching(w = W) {
     if (!w) return;
     clearInterval(w.watchTimer); w.watchTimer = null;
-    if (w.watching) { post('/api/providers/watch', { ...w.watching, on: false }).catch(() => {}); w.watching = null; }
+    const lease = w.watching;
+    w.watching = null;
+    if (lease) return post('/api/providers/watch', { ...lease, on: false }).catch(() => {});
   }
   /** The open provider session is watched for live activity while it stays open (a lease renewed every minute). */
   function watchSession() {
@@ -2692,7 +3053,14 @@ export function create(a, mgr, o = {}) {
     if (!W.session || !W.can?.caps?.observe || W.session.key === '@new') return;
     const w = { agent: W.agentId, session: W.session.id };
     // (followed from now: the chat's subagents read once — one that began before the lease would else be missed)
-    const renew = () => post('/api/providers/watch', w).then(r => { if (W && r && r.ok) { const first = !W.watching; W.watching = w; if (first) loadSubs(); } }, () => {});
+    // Register before the request: closing or switching during a slow watch must also release it.
+    W.watching = w;
+    let loaded = false;
+    const renew = () => post('/api/providers/watch', w).then(r => {
+      if (W?.watching !== w || !r?.ok || loaded) return;
+      loaded = true;
+      loadSubs();
+    }, () => {});
     renew();
     W.watchTimer = setInterval(renew, 60000);
   }
@@ -2747,6 +3115,7 @@ export function create(a, mgr, o = {}) {
     // the whole answer, with its id and what it took, from the history (and the chat's new name from the list)
     await loadHistory();
     if (!W || W.run !== R) return;
+    if (W.can?.kind === 'paperclip') R.text = e.status === 'ok' ? e.text || '' : '';
     // (a turn stopped or cut off part-way that the provider hasn't kept — or not yet: what it showed stays as it was drawn,
     // as Hermes Desktop keeps it; the history read next time has the provider's own)
     if (e.status !== 'ok') {
@@ -2778,7 +3147,7 @@ export function create(a, mgr, o = {}) {
       try {
         const r = await getJSON(`/api/providers/runs/events?run=${encodeURIComponent(R.id)}&since=${R.since}`);
         if (!W || W.run !== R) return;
-        if (typeof r.partial === 'string' && r.partial.length > R.text.length) { R.text = r.partial; paintRun(); W.voice.onRun('delta', R); }
+        if (typeof r.partial === 'string' && r.partial.length > R.text.length) { R.text = r.partial; paintRun(); if (W.can?.kind !== 'paperclip') W.voice.onRun('delta', R); }
         if (typeof r.thinking === 'string' && r.thinking.length > R.thinking.length) R.thinking = r.thinking;
         for (const it of r.events || []) event(R, it.event, it.seq);
         if (r.done && !R.ended) { const end = (r.events || []).map(x => x.event).find(x => x.type === 'run.end') || { type: 'run.end', status: 'ok' }; finishRun(R, end); }

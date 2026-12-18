@@ -8,7 +8,7 @@
 // starter's kit, as before.
 import { subj } from '../economy/economy.js';
 import { moduleLevel } from '../../shared/play.js';
-import { RODS, REELS, LINES, HOOKS, LEADER, LURES, LURE_BY_ID, BOAT_UPGRADES, UPGRADE_BY_ID, SKILLS, SKILL_MAX, RESPEC_PRICE, GEAR, TIDEGLASS, STARTER, loadout } from '../../shared/fishing-gear.js';
+import { RODS, REELS, LINES, HOOKS, LEADER, LURES, LURE_BY_ID, BOAT_UPGRADES, UPGRADE_BY_ID, SKILLS, SKILL_MAX, RESPEC_PRICE, GEAR, TIDEGLASS, KNIVES, DIVE_GEAR, STARTER, loadout } from '../../shared/fishing-gear.js';
 import { FishError, anglerOf } from './fish-market.js';
 import { SPECIES, speciesOf } from '../../shared/fish-species.js';
 
@@ -93,7 +93,7 @@ export class Angler {
     let vc = null; try { vc = E ? E.walletView(E.walletFor(subj('account', id))).available : null; } catch { vc = null; }
     return {
       open: !!(E && this.inv), atStore: store ? { name: store.name || 'Dock Store' } : null, level: lvl, vc, points: this.points(id, kit),
-      rods: RODS.map(gear), reels: REELS.map(gear), lines: LINES.map(gear), hooks: HOOKS.map(gear), leader: gear(LEADER), dive:gear(TIDEGLASS),
+      rods: RODS.map(gear), reels: REELS.map(gear), lines: LINES.map(gear), hooks: HOOKS.map(gear), leader: gear(LEADER), dive: gear(TIDEGLASS), knives: KNIVES.map(gear),
       lures: LURES.map(l => ({ id: l.id, name: l.name, icon: l.icon, water: l.water, kind: l.kind, pack: l.pack, price: l.price, level: l.level, blurb: l.blurb, have: H?.lures[l.id] || 0, locked: lvl < l.level })),
       boat: BOAT_UPGRADES.map(u => { const t = Math.max(0, Math.min(3, kit.boat?.[u.id] || 0)); return { id: u.id, name: u.name, icon: u.icon, unit: u.unit, blurb: u.blurb, tier: t, value: u.tiers[t], next: t < 3 ? { tier: t + 1, value: u.tiers[t + 1], price: u.price[t + 1], level: u.level[t + 1], locked: lvl < u.level[t + 1] } : null }; }),
       skills: SKILLS.map(s => ({ id: s.id, name: s.name, icon: s.icon, blurb: s.blurb, rank: Math.min(SKILL_MAX, kit.skills?.[s.id] || 0) })), skillMax: SKILL_MAX, respec: RESPEC_PRICE,
@@ -122,7 +122,8 @@ export class Angler {
   buy(account, { kind, id, packs = 1 } = {}) {
     const me = account.id, lvl = this.level(me), who = subj('account', me), stamp = this.now();
     if (kind === 'gear') {
-      const g = GEAR[String(id)]; if (!g) fail(404, 'not_found', 'No such tackle');
+      if (!Object.hasOwn(GEAR, id)) fail(404, 'not_found', 'No such tackle');
+      const g = GEAR[id];
       if (lvl < g.level) fail(403, 'locked', `${g.name} needs fishing level ${g.level}`);
       if (this.holds(me)?.gear.has(g.id)) fail(409, 'have', `You have a ${g.name} already`);
       this.pay(account, g.price, g.name, `tackle:${me}:${g.id}:${stamp}`, () => this.inv.add(who, `gear:${g.id}`, 1, null, { kind: 'buy', actor: `account:${me}`, memo: 'The dock store', idem: `tackle-in:${me}:${g.id}:${stamp}` }));
@@ -149,7 +150,7 @@ export class Angler {
     fail(400, 'bad_request', 'Buy gear, bait or a boat upgrade');
   }
   /**
-   * An AI agent buys bait or lures at dock store B (its body there: server/play/fishing-crew.js) with its own money, within
+   * An AI agent buys bait, lures or permanent dive gear at dock store B (its body there: server/play/fishing-crew.js) with its own money, within
    * its owner's rules (the economy's agent limits, scope 'buy': above its owner's line they agree first — a LedgerError
    * approval_required, its id in the detail). 2026-11-20, the product owner: "idk if they can buy bait even though i asked". → { bought,
    * n (the bait now held), paid (hundredths) }.
@@ -158,9 +159,10 @@ export class Angler {
     const E = this.econ, inv = this.inv, acct = -Number(agentId), who = anglerOf(acct);
     if (!E || !inv || E.paused?.()) fail(409, 'closed', 'The dock store is closed (the economy is off)');
     if (!B || !B.tackle || B.gone) fail(409, 'not_here', 'Not at a dock store');
-    const dive=id===TIDEGLASS.id;
-    if(dive && this.holds(acct)?.gear.has(id))fail(409,'have','Already equipped');
-    const l = dive?TIDEGLASS:LURE_BY_ID[String(id)]; if (!l) fail(404, 'not_found', 'No such bait');
+    const dive = DIVE_GEAR.find(g => g.id === id);
+    if (dive && this.holds(acct)?.gear.has(id)) fail(409, 'have', 'Already owned');
+    const l = dive || (Object.hasOwn(LURE_BY_ID, id) && LURE_BY_ID[id]);
+    if (!l) fail(404, 'not_found', 'No such bait or dive gear');
     const lvl = this.level(acct);
     if (lvl < l.level) fail(403, 'locked', `${l.name} needs fishing level ${l.level}`);
     const n = dive?1:Math.max(1, Math.min(MAX_PACKS, Math.floor(Number(packs) || 1))), cents = Math.round(l.price * n * 100), stamp = `${this.now()}:${this.buys = (this.buys || 0) + 1}`;   // (each purchase its own: two in a millisecond are two)

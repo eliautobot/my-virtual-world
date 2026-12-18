@@ -14,9 +14,10 @@
 // gate per vehicle kind (no smear while parking or taxiing). The result scales with real frame time, so the same scene
 // gets the same blur at 30, 60 or 144 frames a second.
 //
-// Cost: nothing while walking or below the gate (the pass swaps no buffers and draws nothing). When active: one draw,
-// and the number of taps per pixel scales with that pixel's blur length (still pixels take one tap).
+// Rolling wheels use that same shutter but spin about each physical axle. A masked angular gather can also
+// run on its own (a passing car, or a rear-wheel burnout). No draws or swaps with both shutters closed.
 import * as THREE from 'three';
+import { WheelBlur, wheelShader } from './wheel-blur.js';
 import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { vehicleRig } from '/shared/vehicle-specs.js';
 
@@ -64,6 +65,7 @@ uniform vec3 delta,rideMin,rideMax;
 uniform vec2 taper,proj,res;
 uniform float scale,maxPx,rideOn,rideFar;
 in vec2 vUv;out vec4 outColor;
+${wheelShader(samples)}
 vec3 relAt(vec2 uv,float d){vec4 p=invProjection*vec4(uv*2.0-1.0,d*2.0-1.0,1.0);return camRot*(p.xyz/p.w);}
 float distAt(float d){return proj.y/(d*2.0-1.0+proj.x);}
 bool inRide(vec3 rel,out vec3 l){
@@ -73,6 +75,11 @@ bool inRide(vec3 rel,out vec3 l){
 }
 void main(){
   vec4 c0=texture(tDiffuse,vUv);float d=texture(tDepth,vUv).r;
+  if(wheelCount>0){
+    int k=(int(texelFetch(wheelMask,ivec2(gl_FragCoord.xy),0).r*255.+.5)&15)-1;
+    if(k>=0&&k<wheelCount){outColor=exposeWheel(k,c0,d);return;}
+  }
+  if(scale==0.0){outColor=c0;return;}
   vec4 pc;bool sky=d>=.9999999;vec3 rel=relAt(vUv,sky?.5:d),l;
   if(sky)pc=prevWorld*vec4(rel,0.0);
   else if(rideOn>.5&&inRide(rel,l))pc=prevRide*vec4(l,1.0);
@@ -147,10 +154,11 @@ export class MotionBlurPass extends Pass {
       taper: { value: new THREE.Vector2() }, proj: { value: new THREE.Vector2() }, res: { value: new THREE.Vector2(1, 1) },
       scale: { value: 0 }, maxPx: { value: 0 }, rideOn: { value: 0 }, rideFar: { value: 0 },
     };
+    this.wheels = new WheelBlur(this.u, stage.q?.name);
     this.material = new THREE.RawShaderMaterial({ name: 'MotionBlur', glslVersion: THREE.GLSL3, vertexShader: PREC + VERT, fragmentShader: blurShader(this.samples), uniforms: this.u, depthTest: false, depthWrite: false });
     this.quad = new FullScreenQuad(this.material);
     this.gain = 0; this.prev = null; this.lastT = 0; this.rideM = new THREE.Matrix4();
-    this.stats = { active: 0, frames: 0, cuts: 0, scale: 0, gain: 0, kind: null };
+    this.stats = { wheels: 0, active: 0, frames: 0, cuts: 0, scale: 0, gain: 0, kind: null };
   }
   setLevel(v) { this.level = levelOf(v); }
   setSim(on) { this.sim = !!on; }
@@ -188,11 +196,20 @@ export class MotionBlurPass extends Pass {
       const cut = sim ? moved / Math.max(dt, 1 / 240) > 3000 || turned > 0.6 : isCut(moved, turned, ride.speed, dt);   // (a Sim glide may cover a lot of ground a frame)
       if (prev.id !== ride.id || prev.cabin !== !!ride.cabin || cut) { active = false; this.stats.cuts++; }
     }
-    this.needsSwap = active;
-    this.stats.frames++; this.stats.gain = this.gain; this.stats.kind = ride?.kind ?? null;
-    if (!active) { this.stats.scale = 0; this.remember(cam, ride); return; }
     const u = this.u, depth = stage.atmosphere?.u?.tDepth?.value;
-    if (!depth) { this.needsSwap = false; this.remember(cam, ride); return; }
+    // Independent of road speed: a car can stand still with only its rear
+    // wheels turning, or drive past a stationary observer. No temporal replay
+    // across a camera cut, boarding, or an idle tab resuming.
+    const stable = prev && prev.id === (ride?.id ?? null) && prev.cabin === !!ride?.cabin &&
+      !isCut(_v.copy(cam.position).sub(prev.pos).length(),
+        2 * Math.acos(Math.min(1, Math.abs(_q.copy(cam.quaternion).dot(prev.quat)))), ride?.speed, dt);
+    const wheelStrength = stable && depth && !stage.under && !cam.isOrthographicCamera
+      ? MOTION_BLUR_LEVELS[this.level] : 0;
+    const profile = ride?.cabin ? RIDE_PROFILES.car.cabin : RIDE_PROFILES.car.chase;
+    this.stats.wheels = this.wheels.render(renderer, cam, depth, dt, profile.exposure, wheelStrength);
+    this.needsSwap = !!depth && (active || this.stats.wheels > 0);
+    this.stats.frames++; this.stats.gain = this.gain; this.stats.kind = ride?.kind ?? null;
+    if (!this.needsSwap) { this.stats.scale = 0; this.remember(cam, ride); return; }
     this.stats.active++;
     u.tDiffuse.value = readBuffer.texture; u.tDepth.value = depth;
     u.invProjection.value.copy(cam.projectionMatrixInverse);
@@ -200,9 +217,9 @@ export class MotionBlurPass extends Pass {
     const e = cam.projectionMatrix.elements; u.proj.value.set(e[10], e[14]);
     u.delta.value.copy(prev.pos).sub(cam.position);
     // the world: previous projection × previous rotation, partly stabilised (rot) toward this frame's
-    _q.copy(cam.quaternion).slerp(prev.quat, view.rot);
+    _q.copy(cam.quaternion).slerp(prev.quat, view?.rot ?? 0);
     u.prevWorld.value.multiplyMatrices(prev.proj, _m.makeRotationFromQuaternion(_q).invert());
-    const box = ride.box;
+    const box = active && ride.box;
     if (box) {
       // camera-relative → the vehicle's frame now; the vehicle's frame → the previous camera's clip space
       u.rideInv.value.copy(this.rideM).invert().multiply(_m.makeTranslation(cam.position.x, cam.position.y, cam.position.z));
@@ -213,8 +230,8 @@ export class MotionBlurPass extends Pass {
       u.rideFar.value = _box.distanceToPoint(cam.position) + _box.getSize(_v).length() + 0.5;
       u.rideOn.value = 1;
     } else u.rideOn.value = 0;
-    u.scale.value = shutterScale(view.exposure, dt) * this.gain;
-    u.maxPx.value = view.maxH * u.res.value.y;
+    u.scale.value = active ? shutterScale(view.exposure, dt) * this.gain : 0;
+    u.maxPx.value = active ? view.maxH * u.res.value.y : 0;
     this.stats.scale = u.scale.value;
     if (!this.renderToScreen && writeBuffer.depthTexture === depth) {
       // Low (no AA target): the buffer written next holds the very depth texture read here; drawing into it would
@@ -230,7 +247,7 @@ export class MotionBlurPass extends Pass {
     }
     this.remember(cam, ride);
   }
-  dispose() { this.material.dispose(); this.quad.dispose(); this.private?.dispose(); this.copy?.material.dispose(); this.copy?.dispose(); }
+  dispose() { this.wheels.dispose(); this.material.dispose(); this.quad.dispose(); this.private?.dispose(); this.copy?.material.dispose(); this.copy?.dispose(); }
 }
 
 /** Inserted after the scene/atmosphere pass; its program is compiled now, under the loading screen, not on first use. */
@@ -245,6 +262,8 @@ export function init(app) {
   g.setAttribute('position', new THREE.Float32BufferAttribute([-1, 3, 0, -1, -1, 0, 3, -1, 0], 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute([0, 2, 0, 0, 2, 0], 2));
   const group = new THREE.Group();
   for (const m of [pass.material, ...(stage.sceneTarget ? [] : [pass.copyQuad().material])]) { const mesh = new THREE.Mesh(g, m); mesh.frustumCulled = false; group.add(mesh); }
+  // Compile the small depth-ID material along with the gather.
+  group.add(new THREE.Mesh(g, pass.wheels.proxy(0).material));
   const prevT = r.getRenderTarget();
   r.setRenderTarget(t);
   const done = r.compileAsync(group, new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1));

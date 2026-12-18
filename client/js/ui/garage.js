@@ -8,7 +8,7 @@ import { bus, S, holdView, releaseView } from '../core/state.js';
 import { auth } from '../core/auth.js';
 import { toWorldAt } from '/shared/airport-layout.js';
 import { partPrice } from '/shared/garage-prices.js';
-import { inventory, carSpec, stock, choices, order, onLot, finishes, glows } from '/shared/garage.js';
+import { inventory, carSpec, stock, choices, brakeColour, castingSize, caliperPaints, CUSTOM_CALIPER, order, onLot, finishes, glows, accents, roadRims, trailRims, wheelSections, raceWheels } from '/shared/garage.js';
 import { changes } from '/shared/garage-tuning.js';
 import { audition, workshopCue } from '../audio/garage-sound.js';
 import { hasOutlet } from '../render/garage-kits.js';
@@ -16,8 +16,8 @@ import { stage } from './garage-stage.js';
 
 const categories = {
   Body: ['nose', 'sill', 'tail', 'wing', 'hood', 'trim'],
-  Finish: ['paint', 'finish', 'glow'],
-  Wheels: ['alloy', 'rim'],
+  Finish: ['paint', 'caliperPaint', 'finish', 'glow'],
+  Wheels: ['rim', 'alloy', 'caliper', 'caliperPaint'],
   Tuning: [
     'induction',
     'motor',
@@ -32,6 +32,8 @@ const categories = {
     'tires',
     'suspension',
     'brakes',
+    'caliper',
+    'caliperPaint',
     'handling',
     'diff',
     'light',
@@ -58,6 +60,9 @@ const swatches = [
   '#8b55db',
   '#ea3a8a',
   '#772237',
+  '#ece5cd', '#c5ad88', '#a4b9b0', '#49503e', '#153530',
+  '#81adcc', '#394457', '#102043', '#503155', '#bc929b',
+  '#95351e', '#c88f22', '#e1ee58', '#ff962e', '#892239',
 ];
 const labels = { dealer: 'Dealership', shop: 'Body Shop', garage: 'My garage' };
 const money = (n) => new Intl.NumberFormat('en', { maximumFractionDigits: 2 }).format(n / 100) + ' VC';
@@ -279,6 +284,7 @@ export function init(app) {
       ['front', 'Front'],
       ['side', 'Side'],
       ['rear', 'Rear'],
+      ['wheel', 'Wheel'],
       ['spin', '360°'],
       pad ? ['reset', 'Overview'] : ['dark', 'Day / night'],
     ]
@@ -369,34 +375,73 @@ export function init(app) {
         own = title(),
         list = q('.options'),
         scroll = list.scrollTop;
+      // Section jumps leave every choice on the page, including owned parts.
+      const jumps = {
+        Wheels: [['rim', 'Select'], ['race', 'Racing'], ['atelier', 'Atelier'], ['classic', 'Originals'], ['alloy', 'Rim finish'], ['caliper', 'Calipers']],
+        Body: [['nose', 'Front'], ['sill', 'Sides'], ['tail', 'Rear'], ['wing', 'Deck'], ['hood', 'Hood'], ['trim', 'Trim']],
+        Finish: [['paint', 'Paint'], ['caliperPaint', 'Calipers'], ['finish', 'Clear coat'], ['glow', 'Underglow']],
+        Tuning: [[spec.ev ? 'motor' : 'induction', 'Power'], ['map', 'Drive'], ['tires', 'Chassis'], ['brakes', 'Brakes'], ['handling', 'Steering']],
+      };
       const part = (k) => {
         if (k === 'paint')
-          return `<div class="tag">Paint booth · ${own?.owned.includes('paint') ? 'unlocked' : money(partPrice(spec, 'paint')) + ' once'}</div><div class="color">${[spec.paint, ...swatches].map((c) => `<button data-act="color:${c}" class="${c === b.paint ? 'on' : ''}" style="--chip:${c}" aria-label="Paint ${c}"></button>`).join('')}</div>
+          return `<div class="tag" data-slot="paint">Paint booth · ${own?.owned.includes('paint') ? 'unlocked' : money(partPrice(spec, 'paint')) + ' once'}</div><div class="color">${[spec.paint, ...swatches].map((c) => `<button data-act="color:${c}" class="${c === b.paint ? 'on' : ''}" style="--chip:${c}" aria-label="Paint ${c}"></button>`).join('')}</div>
      <label class="flex">Custom colour <input type="color" value="${b.paint}"><small>${b.paint}</small></label><br>`;
         const o = opts[k];
         if (!o) return '';
-        const colors = k === 'glow' ? glows : k === 'alloy' ? finishes : [];
+        const calPaint = k === 'caliperPaint';
+        const mixed = brakeColour(spec.model, { ...b, caliperPaint: CUSTOM_CALIPER });
+        const colors = calPaint ? [...caliperPaints, b.paint, mixed] : k === 'glow' ? glows : k === 'alloy' ? finishes : k === 'trim' ? [b.paint, ...accents.slice(1)] : [];
         const off =
           (k === 'alloy' && !b.rim) || (k === 'trim' && !['nose', 'tail', 'sill', 'wing', 'hood'].some((x) => b[x]));
+        const wheel = k === 'rim', { original, atelier, racing } = wheelSections(spec);
+        const slots = Array.from({ length: o.items.length + 1 }, (_, i) => i);
+        if (wheel) {
+          const old = slots.splice(1, original);
+          const studio = slots.splice(1, atelier - original);
+          const track = slots.splice(1, racing - atelier);
+          slots.push(...track, ...studio, ...old);
+        }
         return (
-          '<div class="tag">' +
-          o.label +
+          '<div class="tag" data-slot="' + k + '">' +
+          (wheel ? 'Select · ' + (o.items.length - racing) + (spec.truck ? ' design' : ' designs') : o.label) +
           (k === 'exhaust' ? (hasOutlet(spec) ? ' · fitted outlets' : ' · sound & performance only') : '') +
           (off ? (k === 'alloy' ? ' · choose wheels first' : ' · choose bodywork first') : '') +
-          '</div><div class="picks">' +
-          ['Factory', ...o.items]
-            .map((name, n) => {
+          '</div>' +
+          (k === 'caliper' ? '<small>Longer castings add braking force. The first option follows the brake kit.</small>' : '') +
+          (calPaint ? '<small>Closed wheel covers can hide the colour.</small>' +
+            '<label class="flex">Custom colour <input aria-label="Custom caliper colour" data-enamel type="color" value="' +
+            mixed + '"><small>' + mixed + ' · ' + (own?.owned.includes('caliperPaint:' + CUSTOM_CALIPER) ?
+            'unlocked' : money(partPrice(spec,k,CUSTOM_CALIPER)) + ' once') + '</small></label>' : '') +
+          '<div class="picks">' +
+          slots.map((n) => {
+              const kitSize = castingSize({ brakes:b.brakes });
+              const name = n ? o.items[n - 1] : calPaint ? 'Kit colour' :
+                k === 'caliper' && kitSize ? o.items[kitSize - 1] + ' · kit' : k === 'alloy' && b.rim ? 'Original finish' : 'Factory';
               const label = !n
                 ? 'Stock'
                 : own?.owned.includes(k + ':' + n)
                   ? 'Owned'
                   : money(partPrice(spec, k, n));
-              const chip = colors[n - 1];
-              return button(
+              const chip = !n && calPaint ? brakeColour(spec.model, { brakes:b.brakes }) : colors[n - 1];
+              const idx = n - 1 + (spec.truck ? roadRims.length : 0);
+              const across = (roadRims.length + trailRims.length) / 2;
+              const face = wheel && n ? '<i class="face" aria-hidden="true" style="--at:' +
+                (100 * (idx % across) / (across - 1)) + '%;--row:' + (idx >= across ? 100 : 0) + '%"></i>' : '';
+              const section = !wheel ? '' : n === 1
+                ? '</div><div class="tag" data-slot="classic">Original designs</div><div class="picks">'
+                : n === atelier + 1
+                  ? '</div><div class="tag" data-slot="race">Racing · ' + (racing - atelier) + ' designs</div><div class="picks">'
+                : n === original + 1
+                  ? '</div><div class="tag" data-slot="atelier">Atelier · ' + (atelier - original) + ' designs</div><div class="picks">'
+                  : '';
+              const race = wheel && raceWheels[name];
+              return section + button(
                 'part:' + k + ':' + n,
+                face +
                 (chip ? '<i class="dot" style="--chip:' + chip + '"></i>' : '') +
                   '<span>' +
-                  (k === 'exhaust' && n && hasOutlet(spec) ? name + ' · ' + ['','Steel','Graphite','Titanium'][n] : name) +
+                  (k === 'exhaust' && n && hasOutlet(spec) ? name + ' · ' + ['', 'Steel', 'Graphite', 'Titanium', 'Rolled black', 'Bronze hex', 'Slash cut'][n] : name) +
+                  (race ? '<small class="race-use">' + race.type + '</small>' : '') +
                   '<small>' +
                   label +
                   '</small></span>',
@@ -408,6 +453,7 @@ export function init(app) {
           '</div>'
         );
       };
+      q('.jumps').innerHTML = jumps[cat].map(([id, label]) => button('jump:' + id, label)).join('');
       list.innerHTML = categories[cat].map(part).join('');
       list.scrollTop = scroll;
     }
@@ -476,7 +522,7 @@ export function init(app) {
       const aside = q('aside');
       if (tab === 'shop') {
         aside.innerHTML = `<div class="flex"><select class="wide" aria-label="Vehicle" ${pad ? 'disabled' : ''}>${inventory.map((s) => `<option value="${s.model}" ${s === spec ? 'selected' : ''}>${s.name}${data.cars.some((c) => c.model === s.model) ? '' : ' · preview'}</option>`).join('')}</select>${button('reset', 'Reset')}</div>
-     <div class="cats">${groups.map((k) => button('cat:' + k, k, k === cat)).join('')}</div><div class="options"></div>
+     <div class="cats">${groups.map((k) => button('cat:' + k, k, k === cat)).join('')}</div><div class="jumps"></div><div class="options"></div>
      <div class="flex rowend">${button('listen', spec.ev ? '▶ Motor test' : '▶ Rev test')}${pad ? button('repair', 'Repair dents') : button('stock', 'Restore stock')}</div>`;
         options();
       } else {
@@ -508,6 +554,7 @@ export function init(app) {
       footer();
     }
     function update(b) {
+      if (b.caliperPaint !== CUSTOM_CALIPER) delete b.caliperHex;
       if (!b.rim) b.alloy = 0;
       if (!['nose', 'tail', 'sill', 'wing', 'hood'].some((x) => b[x])) b.trim = 0;
       if (JSON.stringify(b) === JSON.stringify(title()?.build || stock(spec))) drafts.delete(spec.model);
@@ -541,8 +588,18 @@ export function init(app) {
         spec = carSpec(e.target.value);
         cat = 'Body';
         show();
-      } else if (e.target.type === 'color') update({ ...build(), paint: e.target.value });
+      } else if (e.target.type === 'color') {
+        if (e.target.hasAttribute('data-enamel')) {
+          inspectBrakes();
+          update({ ...build(), caliperPaint: CUSTOM_CALIPER, caliperHex:e.target.value });
+        } else update({ ...build(), paint:e.target.value });
+      }
     };
+    function inspectBrakes() {
+      if (q('.booth').classList.contains('wheel-close')) return;
+      q('.booth').classList.add('wheel-close');
+      preview.camera('wheel');
+    }
     dialog.onclick = async (e) => {
       const el = e.target.closest('button');
       if (pad && e.detail > 0 && pressed !== el) return;
@@ -552,7 +609,14 @@ export function init(app) {
       if (q('.confirm') && !e.target.closest('.confirm')) return;
       const [k, x, n] = cmd.split(':');
       message = '';
+      if ((k === 'jump' || k === 'part') && ['brakes','caliper','caliperPaint'].includes(x)) inspectBrakes();
+      if (k === 'jump') {
+        const list = q('.options'), heading = q('[data-slot="' + x + '"]');
+        list.scrollTop += heading.getBoundingClientRect().top - list.getBoundingClientRect().top;
+        return;
+      }
       if (k === 'cam') {
+        if (x !== 'dark') q('.booth').classList.toggle('wheel-close', x === 'wheel');
         preview.camera(x);
         if (x === 'dark') q('.booth').classList.toggle('night');
         return;
@@ -592,6 +656,10 @@ export function init(app) {
         return;
       }
       if (k === 'tab') {
+        if (q('.booth').classList.contains('wheel-close')) {
+          q('.booth').classList.remove('wheel-close');
+          preview.camera('front');
+        }
         tab = x;
         if ((tab === 'garage' || tab === 'shop') && !title() && data.cars.length)
           spec = carSpec(data.delivered || data.cars[0].model);

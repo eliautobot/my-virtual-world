@@ -1,4 +1,5 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+import { composeVehicleWheelMatrix } from '../client/js/render/vehicle-effects.js';
 import { vehicleRig } from '../shared/vehicle-specs.js';
 import { carModelIndex, extraModels } from '../client/js/render/car-variants.js';
 import assert from 'node:assert/strict';
@@ -17,7 +18,11 @@ const kinds = [...extraModels,
 function assetGroup(a) {
   const group = new THREE.Group();
   for (const p of a.parts) group.add(new THREE.Mesh(p.geometry, p.material));
-  for (const w of a.wheels) { const mesh = new THREE.Mesh(a.wheel.geometry, a.wheel.material); mesh.position.set(...w.centre); group.add(mesh); }
+  for (const w of a.wheels) {
+    const mesh = new THREE.Mesh(a.wheel.geometry, a.wheel.material);
+    mesh.applyMatrix4(composeVehicleWheelMatrix(group.matrix, w.centre, 0, new THREE.Matrix4()));
+    group.add(mesh);
+  }
   group.updateMatrixWorld(true); return group;
 }
 
@@ -590,7 +595,7 @@ test('both outward wheel-hub faces are present after the native-axis normalizati
       const ray = new THREE.Raycaster(new THREE.Vector3(side * k.W, y, z), new THREE.Vector3(-side, 0, 0));
       const hits = ray.intersectObject(group, true);
       assert.ok(hits.length, `${k.n}: outward hub surface`);
-      assert.ok(hits[0].face.normal.x * side > 0.8, `${k.n}: outward-facing hub normal`);
+      assert.ok(hits[0].face.normal.clone().transformDirection(hits[0].object.matrixWorld).x * side > 0.8, `${k.n}: outward-facing hub normal`);
       assert.ok(hits[0].point.x * side > Math.abs(x), `${k.n}: hub outside its wheel centre`);
     }
   }

@@ -159,11 +159,10 @@ for (const node of file.nodes) {
   if (node.mesh == null) continue;
   const name = node.name.replace(/^Trace • /, '');
   const tire = name === 'Tyre.FL',
-    rim = /^Bronze10\.F/.test(name),
+    rim = name === 'Bronze10.FL',
     wheel = tire || rim;
   if (!wheel && /^(Tyre|Bronze10)\./.test(name)) continue;
-  // Four wheels share one rolling hub. Front and back faces supply both
-  // outboard sides without mirroring an instance or rolling the calipers.
+  // One complete +X rolling assembly; the opposite mount turns it outboard.
   if (flat.has(name) && !name.includes('Five-speed')) continue;
   let pivot = [0, 0, 0],
     joint = 0,
@@ -205,15 +204,6 @@ for (const node of file.nodes) {
       if (t === 'Carpet' && p[i + 1] < 0.23 && p[i + 2] > -0.28) lock[i / 3] = 1;
       if (wheel ? p[i + 1] < -0.31565 : Math.abs(p[i]) > 1.02995 || p[i + 1] > 1.24995 || Math.abs(p[i + 2]) > 2.15495)
         lock[i / 3] = 1;
-    }
-    // The barrel is identical on L/R. Only the outward lip, hub and
-    // ten spokes are needed on the second side of the shared wheel.
-    if (name === 'Bronze10.FR' && t === 'Bronze') {
-      const front = [];
-      for (let k = 0; k < index.length; k += 3)
-        if (p[3 * index[k]] + p[3 * index[k + 1]] + p[3 * index[k + 2]] < -0.165)
-          front.push(index[k], index[k + 1], index[k + 2]);
-      index = Uint32Array.from(front);
     }
     const flags = ['Permissive', 'ErrorAbsolute'];
     if (key === 'details' && !/Garnish|Seals|lamp|Indicator/.test(t + name)) flags.push('Prune');

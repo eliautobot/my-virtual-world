@@ -17,6 +17,7 @@ import { ACTS as ACT_CLIPS } from '/shared/fauna-acts.js';
 import { animalLod, clipRows, outgoingWeight, pounceTiming } from './fauna-motion.js';
 import { alignPosture, expressionMask, expressionPivots, expressionShader, supportsExpression } from './fauna-expression.js';
 import { fitStride, groundRig, tuck } from './fauna-stride.js';
+import { fitJaw, fitLip, gape, jawShader, innerLip, sharks } from './shark-mouth.js';
 import { trimSwimmer } from './fauna-trim.js';
 
 const CLIP_OF_MODE = { 0: 'rest', 1: 'walk', 2: 'run', 3: 'trot', 4: 'fly', 5: 'glide', 6: 'swim' };
@@ -150,8 +151,8 @@ const fishFlex=/* glsl */`
     localP.yz*=1.-(1.-arms)*.098*aSwim.y;
   }
 `;
-function material(A, expressive, coats) {
-  const fish=A.man.kind==='fish';
+function material(A, expressive, coats, stroke) {
+  const fish=A.man.kind==='fish', jaw=sharks[A.man.model];
   // (a fish's scales shine a little: the manifest's roughness, 2026-11-13)
   const m = new THREE.MeshStandardMaterial({ map: A.color, roughness: A.man.roughness ?? 0.85, metalness: A.man.metalness ?? 0 });
   // (a see-through animal, as a jellyfish: its manifest's opacity)
@@ -161,7 +162,11 @@ function material(A, expressive, coats) {
   // The old expressive draw required all 16 attribute locations. Keep coat colours in a
   // shared palette and carry the index in the spare component of the outgoing pose.
   const palette = coats.flatMap(c => [c.body, c.hair, c.legs]);
-  const vertex = `
+  const vertex = stroke ? `
+    vec3 localP=position, objectNormal=normal;
+    swimPose(localP,objectNormal);
+    objectNormal=normalize(objectNormal);
+  ` : `
     ivec4 columns = ivec4(aSkin) * 3;
     vec4 rx = poseRow(columns), ry = poseRow(columns + 1), rz = poseRow(columns + 2);
     vec3 localP = position, localN = normal;
@@ -170,14 +175,16 @@ function material(A, expressive, coats) {
     vec3 mvwN = vec3(dot(rx.xyz, localN), dot(ry.xyz, localN), dot(rz.xyz, localN));
     vec3 objectNormal = normalize(mix(normal, mvwN, step(1e-12, dot(mvwN, mvwN))));
   `;
-  const point = `
+  const point = (stroke ? 'vec3 transformed = localP;' : `
     vec4 localPoint = vec4(localP, 1.0);
-    vec3 transformed = vec3(dot(rx, localPoint), dot(ry, localPoint), dot(rz, localPoint));
+    vec3 transformed = vec3(dot(rx, localPoint), dot(ry, localPoint), dot(rz, localPoint));`) + `
     int coat = int(aPrev.w) * 3;
     vBody = uCoats[coat]; vHair = uCoats[coat + 1]; vLegs = uCoats[coat + 2];
   `;
   m.onBeforeCompile = sh => {
-    if(fish){
+    if(stroke){
+      sh.vertexShader='attribute vec4 aSwim;\n'+stroke.code+'\n'+sh.vertexShader;
+    }else if(fish){
       const id=A.man.model;
       sh.uniforms.uTime=GU.uTime;
       sh.uniforms.uFeeder={value:new THREE.Vector2(/squid/.test(id)?0:/marlin/.test(id)?.273:.386,0)};
@@ -187,9 +194,14 @@ function material(A, expressive, coats) {
     if (expressive) sh.uniforms.uHinges = { value: pivots };
     sh.uniforms.uMask = { value: A.mask }; sh.uniforms.uRef = { value: uRef };
     sh.uniforms.uCoats = { value: palette };
-    sh.vertexShader = VERT + `\nuniform vec3 uCoats[${palette.length}];\n` + (expressive ? expressionShader : '') + '\n' + sh.vertexShader
-      .replace('#include <beginnormal_vertex>', vertex)
-      .replace('#include <begin_vertex>', point);
+    if(jaw){
+      sh.uniforms.uJaw={value:new THREE.Vector2(jaw.z,jaw.y)};
+      sh.fragmentShader='varying vec4 vLip;\n'+sh.fragmentShader;
+    }
+    const placement=jaw?point+'\narticulate(transformed,objectNormal);':'';
+    sh.vertexShader = (jaw?jawShader:'') + VERT + `\nuniform vec3 uCoats[${palette.length}];\n` + (expressive ? expressionShader : '') + '\n' + sh.vertexShader
+      .replace('#include <beginnormal_vertex>', vertex+placement)
+      .replace('#include <begin_vertex>',jaw?'':point);
     sh.fragmentShader = `uniform sampler2D uMask;\nuniform vec3 uRef;\nvarying vec3 vBody, vHair, vLegs;\n` + sh.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
       {
         // the coat: each painted region gives way to its colour, keeping the painting's light and dark
@@ -198,9 +210,10 @@ function material(A, expressive, coats) {
         vec3 c = diffuseColor.rgb * clamp(1.0 - k.r - k.g - k.b, 0.0, 1.0)
           + k.r * vBody * (l / uRef.x) + k.g * vHair * (l / uRef.y) + k.b * vLegs * (l / uRef.z);
         diffuseColor.rgb = min(c, vec3(1.0));
+        ${jaw?innerLip:''}
       }`);
   };
-  m.customProgramCacheKey = () => `fauna-skinned-5-${fish}-${expressive}-${palette.length}`;
+  m.customProgramCacheKey = () => `fauna-skinned-7-${jaw?'jaw2':false}-${stroke?A.man.model:fish}-${expressive}-${palette.length}`;
   return m;
 }
 
@@ -208,7 +221,7 @@ function material(A, expressive, coats) {
  * The draws of one modelled species: an instanced mesh per level of detail, filled each frame with put() and closed
  * with end(). coats: [{ body, hair, legs }] as THREE.Colors (working colour space).
  */
-export function skinnedPack(A, cap, scene, name, coats) {
+export function skinnedPack(A, cap, scene, name, coats, stroke=null) {
   if (!A.conditioned) {
     if (A.man.model === 'duck' || A.man.model === 'swan') {
       tuck(A.man, A.bones.image.data, [A.man.clips.swim, A.man.clips.rest]);
@@ -218,11 +231,20 @@ export function skinnedPack(A, cap, scene, name, coats) {
     if (trimSwimmer(A.man, A.bones.image.data, A.lods)) A.bones.needsUpdate = true;
     A.conditioned = true;
   }
-  const expressive = supportsExpression(A.man), mat = material(A, expressive, coats);
+  const jaw=sharks[A.man.model];
+  const expressive = supportsExpression(A.man), mat = material(A, expressive, coats, stroke);
   const meshes = A.lods.map((g0, k) => {
     const g = g0.clone();
+    if(stroke)stroke.fit(g,A.man.model);
     const inst = { aAnim: 4, aPrev: 4 };
     if(A.man.kind==='fish') inst.aSwim=4;
+    if(jaw){
+      // A bite always selects level zero. Leave the two distant skins intact.
+      const weights=k===0 && fitLip(g,jaw);
+      if(!weights)g.setAttribute('aLip',new THREE.BufferAttribute(new Float32Array(g.attributes.position.count*4),4));
+      g.setAttribute('aMandible',new THREE.BufferAttribute(weights||fitJaw(g,jaw),1));
+      inst.aGape=2;
+    }
     if (expressive) {
       g.setAttribute('aParts', new THREE.BufferAttribute(expressionMask(A.man, g), 4, true));
       inst.aGesture = 4;
@@ -249,7 +271,8 @@ export function skinnedPack(A, cap, scene, name, coats) {
      *  ([offset, rate, mode, uTime it switched] — see motion()). One-shot acts use an unwrapped cycle offset.
      *  gesture: fine pose on top of the gait, st: per-animal motion state used for LOD hysteresis. */
     put(m4, coat, phase, rate, mode, d, prev = null, cycles = false, gesture = null, st = null) {
-      const k = animalLod(d, dist, st), mesh = meshes[k], i = n[k];
+      const closing=jaw && st?.fish?.battle?.kind==='bite';
+      const k = animalLod(closing?0:d, dist, st), mesh = meshes[k], i = n[k];
       if (i >= cap) return false;
       mesh.setMatrixAt(i, m4);
       const ci = coat % coats.length, g = mesh.geometry.attributes;
@@ -258,11 +281,28 @@ export function skinnedPack(A, cap, scene, name, coats) {
         prevDirty[k] = true;
       }
       const now = GU.uTime.value, w = outgoingWeight(prev, now);
-      clipRows(g.aAnim.array, i * 4, clips[mode] || rest, now * (mode ? rate : restRate) + (cycles ? phase : phase / (2 * Math.PI)));
-      g.aAnim.array[i * 4 + 3] = w;
-      if (w > 0) {
-        clipRows(g.aPrev.array, i * 4, clips[prev[2]] || rest, now * (prev[2] ? prev[1] : restRate) + prev[0]);
-        prevDirty[k] = true;
+      if(stroke){
+        // Continuous rig: phase belongs to the animal, not its current draw slot.
+        const f=st?.fish;
+        const beat=f?.pulse??(now*rate+phase)*Math.PI*2;
+        g.aAnim.setXYZW(i,beat%(2*Math.PI),(f?.finClock??beat)%(2*Math.PI),0,0);
+      }else{
+        clipRows(g.aAnim.array, i * 4, clips[mode] || rest, now * (mode ? rate : restRate) + (cycles ? phase : phase / (2 * Math.PI)));
+        g.aAnim.array[i * 4 + 3] = w;
+        if (w > 0) {
+          clipRows(g.aPrev.array, i * 4, clips[prev[2]] || rest, now * (prev[2] ? prev[1] : restRate) + prev[0]);
+          prevDirty[k] = true;
+        }
+      }
+      if(g.aGape){
+        const b=st?.fish?.battle;
+        if(b?.kind==='bite'){
+          // Pre-contact draw precedes the combat tick. Share exactly this
+          // frame's articulation with the tooth rows. No one-frame slip.
+          const pose=b.jawPose=gape(st.fish,jaw,now);
+          if(!b.dead)b.lastGape=pose[1];
+          g.aGape.setXY(i,pose[0],pose[1]);
+        }else g.aGape.setXY(i,0,0);
       }
       if(g.aSwim){
         const f=st?.fish;
@@ -289,6 +329,7 @@ export function skinnedPack(A, cap, scene, name, coats) {
           uploadUsed(g.aAnim, n[k]);
           if (prevDirty[k]) uploadUsed(g.aPrev, n[k]);
           if(g.aSwim)uploadUsed(g.aSwim,n[k]);
+          if(g.aGape)uploadUsed(g.aGape,n[k]);
           if (expressive) uploadUsed(g.aGesture, n[k]);
         }
       });

@@ -179,6 +179,10 @@ export function finishCoach(mesh, { type, label, model, axles, track, radius: R,
   const far = mesh.make('far');
   tagVehicleLenses(far, type, 'DistantDetails');
   const wheel = { geometry: mesh.make('wheel'), material: new T.MeshLambertMaterial({ vertexColors: true }), radius: R };
+  // The cap may stand proud of the inner sidewall. Reserve the same mounting
+  // clearance at both ends for replacement rims and the suspension envelope.
+  const box = wheel.geometry.boundingBox;
+  box.min.x = Math.min(box.min.x, -box.max.x);
   mesh.dispose();
   return {
     sourceType: type,

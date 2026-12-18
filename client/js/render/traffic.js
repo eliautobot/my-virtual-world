@@ -237,8 +237,9 @@ export class Traffic {
       if(taxi){
         this.carMatrix(c,_m);
         const own=c.id===source.id, open=source.byId.get(c.id)?.latest?.seq===1;
-        this.taxis.show(taxi.n,c.id,_m,distant,
-          c.wheels?.[0]?.spin||0,open,own?this.app.taxi?.label:null);
+        const spin = c.wheels?.[0]?.spin || 0;
+        const root = this.taxis.show(taxi.n,c.id,_m,distant,spin,open,own?this.app.taxi?.label:null);
+        if (root) this.app.motionBlur?.wheels?.track(source.byId.get(c.id), root, 0, taxi.wheelRadius, spin);
         continue;
       }
       const far = this.distant[k];
@@ -293,9 +294,11 @@ export class Traffic {
         composeVehicleWheelMatrix(_m, a.wheels[w].centre, state.spin, _wheelPose, steering, a.wheel.radius + .06 - state.suspensionLength);
         const wheelBox = a.wheel.geometry.boundingBox;
         groundVehicleWheel(_wheelPose, outside ? this.liftedWheel(state, w) : state, a.wheel.radius, Math.max(Math.abs(wheelBox.min.x), Math.abs(wheelBox.max.x)));
-        if(custom)custom.wheels.setMatrixAt(w,_wheelPose);
+        if(custom)custom.setWheel(w,_wheelPose,state.spin);
         else this.wheelMeshes[k].setMatrixAt(idx * 4 + w, _wheelPose);
       }
+      if (!plain || custom) this.app.motionBlur?.wheels?.track(source.byId.get(c.id),
+        custom ? custom.wheels : this.wheelMeshes[k], custom ? 0 : idx * 4, a.wheel.radius, c.wheels, custom?.calipers);
       if(custom){
         custom.wheels.instanceMatrix.needsUpdate=true;
         this.visibleCars.push({id:c.id,k,idx:-1});
@@ -364,6 +367,9 @@ export class Traffic {
     if (this.app.driving?.ready) { this.networked = true; this.renderNetwork(); return; }
     if (this.networked) return; // hold the last confirmed fleet during an outage; never replace it with local guesses
     if (!this.lanes.length) return;   // no city: no local cars (the roads' traffic arrives from the server)
+    // The legacy preview knows only the default timetable. On a tuned
+    // grid wait for the authoritative fleet instead of showing false greens.
+    if (S.world?.cityControls?.length) return;
     const net = this.app.net;
     if (!net.clock) return;
     const dts = Math.min(dt * net.clock.rate, 0.5), t = S.simT;
@@ -415,6 +421,7 @@ export class Traffic {
           composeVehicleWheelMatrix(_m, asset.wheels[w].centre, angle, _wheelPose);
           this.wheelMeshes[c.k].setMatrixAt(idx * 4 + w, _wheelPose);
         }
+        this.app.motionBlur?.wheels?.track(c, this.wheelMeshes[c.k], idx * 4, asset.wheel.radius, c.s / asset.wheel.radius);
         this.projector.offer(asset, _m);
         this.beamMeshes[c.k]?.setMatrixAt(idx, _m);
       }

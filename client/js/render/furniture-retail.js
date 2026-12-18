@@ -1166,6 +1166,8 @@ function baggage(f) {
   }
 }
 
+export { inspect, browsing, scale as fishScale, letters };
+
 export function addRetail(models) {
   models({
     shop_shelf: (f) => stock(f, false),

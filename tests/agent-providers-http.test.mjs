@@ -255,7 +255,7 @@ test('the sub-menu: its managers only, its listed calls only, never a secret\'s 
     const ok = await call(owner, 'config.patch', { raw: JSON.stringify({ agents: { defaults: { model: { primary: 'stub/stub-2' } } } }), baseHash: cfg.hash });
     assert.equal(ok.status, 200, ok.text);
     const stale = await call(owner, 'config.patch', { raw: JSON.stringify({ gateway: { port: 1 } }), baseHash: cfg.hash });
-    assert.equal(stale.status, 400); assert.match(stale.json.error, /changed since last load/);
+    assert.equal(stale.status, 400); assert.match(stale.json.error, /Settings changed elsewhere. Reload before saving/);
     assert.equal(g4.config.gateway.port, 18789, 'nothing of the stale change applied');
     // a plugin switched on agrees to what it declares: the review token travels (not a credential), its readme and where
     // its credentials live do not; without the token OpenClaw refuses

@@ -1,24 +1,33 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+// My Virtual Office. Copyright (c) 2026 My Virtual Office. Upstream: GNU AGPL-3.0. This edition: PolyForm Noncommercial 1.0.0 by permission (see LICENSE).
 // The normalized provider event bus (PLAN WP2.2; DECISIONS A8; the one lifecycle every provider feeds).
 // Every adapter, whatever it talks to, reports the same few events. Each event is rebuilt from a whitelist, so nothing a
 // provider sends beyond the listed fields (tokens, raw payloads) can travel further, and text is length-limited.
+import { liveText } from '../chat/reply-text.js';
 import { nativeOp as nativeHermes, nativeCall as callHermes, nativeResult as resultHermes } from './hermes/native.js';
 
 export const TEXT_MAX = 4000;
-export const ANSWER_MAX = 100000;   // a whole answer (run.end's text): a long reply with code is far more than TEXT_MAX
+export const ANSWER_MAX = 100000;   // reasoning, plans and task summaries, not the words of a chat reply
 const SHORT_MAX = 200;
 
-// A trailing '!' = required. s short string, t text, T a whole answer, n number, b boolean, e:a|b|c one of, l a short
+// A trailing '!' = required. s short string, t short text, T long auxiliary text, R reply, n number, b boolean, e:a|b|c one of, l a short
 // list of short strings (the choices an approval offers); Q an agent's questions, A their answers, P a plan's steps, K a
 // background task, W a browser tab a step left (its id, address and title), S the provider's session keys (each rebuilt
-// field by field, below); V what an agent knew with a message (its senses: aware()).
+// field by field, below), D a map of session keys to a short word (each its platform).
 const COMMON = { kind: 's!', connectionId: 's!', agentKey: 's', sessionKey: 's' };
 export const EVENT_SPEC = Object.freeze({
   'provider.connected': {},
   'provider.disconnected': { reason: 't' },
   // an agent of the provider working or not, whatever started it (its other channels, its schedules): live presence
   // (waiting: those of its sessions waiting for the person — an approval, a question)
-  'agent.activity': { agentKey: 's!', active: 'b!', sessions: 'n', task: 't', keys: 'S', waiting: 'S' },
+  // (sources: the platform each session came from where the provider says — telegram, cron, cli —, for the office's
+  // visitors and alarm clocks)
+  'agent.activity': { agentKey: 's!', active: 'b!', unknown: 'b', sessions: 'n', task: 't', keys: 'S', waiting: 'S', sources: 'D' },
+  // (My Virtual World) an approval or a question in one of an agent's sessions from a run this installation did not
+  // start (its other channels, its jobs): for the office's needs-you sign only, no chat shows it; closed with how it ended
+  'agent.need': { agentKey: 's', needId: 's!', need: 'e:approval|question!', state: 'e:open|closed!', outcome: 's', expiresAt: 'n' },
+  // (My Virtual World) how many helpers (subagents) an agent has working now, whichever chat started them: its interns
+  'agent.helpers': { agentKey: 's!', children: 'n!' },
   // a session's progress card changed with no run of this installation's there (a refresh, another channel, a job)
   'session.card': { sessionKey: 's!', steps: 'P', markdown: 'T', revision: 'n', updatedAt: 'n' },
   // a background task started from a session someone has open (a subagent, a scheduled job): changed, gone, or all of
@@ -28,16 +37,21 @@ export const EVENT_SPEC = Object.freeze({
   // this device: requestId), error (what a person must fix: fix), offline (it will try again by itself). version: the
   // provider's; code: the provider's reason, for the pages to act on.
   'provider.status': { state: 'e:connecting|connected|pairing|error|offline!', detail: 't', fix: 't', requestId: 's', version: 's', code: 's' },
-  'run.start': { runId: 's!', agentKey: 's!' },
+  // (My Virtual World) outside: a run this installation did not start (another channel's, a job's), followed because a
+  // page or the office floor watches its session; input: the person's message that started it, where known (the floor's
+  // chat bubbles show it)
+  'run.start': { runId: 's!', agentKey: 's!', outside: 'b', input: 't' },
+  // (My Virtual World) the message that started a run, learnt after its start (another channel's run, from the history)
+  'run.input': { runId: 's!', text: 't' },
   'run.progress': { runId: 's!', text: 't', pct: 'n' },
   // what the run is doing before (or between) its words, in the person's words: "Reading the conversation" (Agent Providers)
   'run.status': { runId: 's!', phase: 't' },
   // the answer as it is written (a piece of it; the client joins them) and, where the model shows it, its reasoning;
   // replace: the provider rewrote the answer so far — text is the whole of it
-  'run.delta': { runId: 's!', text: 't', thinking: 't', replace: 'b' },
+  'run.delta': { runId: 's!', text: 'R', thinking: 't', replace: 'b' },
   // … and what it took, where the adapter knows (model, effort, tokens, cost in millionths of a US$, ms, the reasoning
   // shown) and a short title for a new chat
-  'run.end': { runId: 's!', status: 'e:ok|error|stopped|interrupted!', error: 't', text: 'T', model: 's', effort: 's', tokensIn: 'n', tokensOut: 'n', tokensCached: 'n', aware: 'V', cost: 'n', ms: 'n', thinking: 'T', title: 's', media: 'M', steered: 'b' },
+  'run.end': { runId: 's!', status: 'e:ok|error|stopped|interrupted!', error: 't', text: 'R', historyPreview: 'e:provider|limit|oversized|unavailable', model: 's', effort: 's', tokensIn: 'n', tokensOut: 'n', tokensCached: 'n', aware: 'V', cost: 'n', ms: 'n', thinking: 'T', title: 's', media: 'M', steered: 'b', fileDelivery: 'F', fileEcho: 's', refused: 'b' },
   // one step (a tool call), following the Agent Client Protocol's tool calls: its title and kind (the icon), its input (a
   // command, a path), its output as it comes (update text: a piece; replace: the whole so far), how it ended (exit code,
   // time, the folder it ran in). (The event's own kind is the provider's: a step's is toolKind, an approval's approvalKind.)
@@ -86,11 +100,20 @@ function coerce(name, spec, v) {
   if (t === 'b') { if (typeof v !== 'boolean') throw new BusError(`${name} must be true or false`); return v; }
   if (t.startsWith('e:')) { if (!t.slice(2).split('|').includes(v)) throw new BusError(`${name} must be one of ${t.slice(2)}`); return v; }
   if (t === 'Q') return questions(name, v);
+  if (t === 'V') return aware(name, v);
+  if (t === 'F') {
+    if (!v || ![v.native,v.shared].every(n => Number.isSafeInteger(n) && n >= 0)) throw new BusError('Invalid delivery receipt');
+    return { native: v.native, shared: v.shared };
+  }
   if (t === 'M') return media(name, v);
   if (t === 'K') return task(name, v);
   if (t === 'S') {
     if (!Array.isArray(v)) throw new BusError(`${name} must be a list of session keys`);
     return v.filter(x => typeof x === 'string' && x).slice(0, 200).map(x => x.slice(0, 300));
+  }
+  if (t === 'D') {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) throw new BusError(`${name} must be a map of session keys`);
+    return Object.fromEntries(Object.entries(v).filter(([k, x]) => k && typeof x === 'string' && x).slice(0, 200).map(([k, x]) => [k.slice(0, 300), x.slice(0, 40)]));
   }
   if (t === 'W') {
     if (!v || typeof v.targetId !== 'string' || !/^[\w-]{1,128}$/.test(v.targetId) || typeof v.url !== 'string' || !/^https?:/i.test(v.url)) throw new BusError(`${name} must be a browser tab`);
@@ -104,7 +127,6 @@ function coerce(name, spec, v) {
     if (!Array.isArray(v)) throw new BusError(`${name} must be a list of steps`);
     return v.slice(0, 50).filter(x => x && typeof x.step === 'string').map(x => ({ step: x.step.slice(0, 300), status: ['pending', 'in_progress', 'completed'].includes(x.status) ? x.status : 'pending' }));
   }
-  if (t === 'V') return aware(name, v);
   if (t === 'l') {
     if (!Array.isArray(v) || v.length > 8 || !v.every(x => typeof x === 'string' && x && x.length <= 40)) throw new BusError(`${name} must be a short list of short strings`);
     return v.slice();
@@ -114,16 +136,6 @@ function coerce(name, spec, v) {
 
 /** An agent's questions, rebuilt field by field (OpenClaw's question shape — Hermes' clarify asks up to five: an id, a short header, the question, up to
  *  four options with a description each, and whether several may be chosen, a free answer given, or it is a secret). */
-/** What a built-in brain knew with a message (server/senses/, docs/features/awareness.md §3): its mode, together or
- *  apart, what went with the message and what it looked up — each part rebuilt and bounded. */
-const TOLD = ['full', 'line', 'pointer', 'none'], AWARE_MODES = ['off', 'ask', 'together', 'always'];
-function aware(name, v) {
-  if (!v || typeof v !== 'object' || !TOLD.includes(v.told) || !AWARE_MODES.includes(v.mode)) throw new BusError(`${name} must be what an agent knew`);
-  return { mode: v.mode, together: typeof v.together === 'string' && v.together ? v.together.slice(0, SHORT_MAX) : null, told: v.told,
-    text: typeof v.text === 'string' ? v.text.slice(0, 1800) : '', tokens: Number.isFinite(v.tokens) ? Math.max(0, Math.round(v.tokens)) : 0,
-    looked: (Array.isArray(v.looked) ? v.looked : []).slice(0, 4).filter(x => x && typeof x.tool === 'string').map(x => ({ tool: x.tool.slice(0, 20), text: String(x.text ?? '').slice(0, 900) })) };
-}
-
 function questions(name, v) {
   if (!Array.isArray(v) || !v.length || v.length > 5) throw new BusError(`${name} must be one to five questions`);
   return v.map(q => {
@@ -187,6 +199,14 @@ export function normalize(raw, now = Date.now()) {
       out[name] = op;
       continue;
     }
+    if (spec === 'R') {
+      if (raw[name] != null) {
+        const text = String(raw[name]);
+        out[name] = liveText(text);
+        if (out[name].length !== text.length) out.historyPreview = 'oversized';
+      }
+      continue;
+    }
     const v = coerce(name, spec, raw[name]);
     if (v !== undefined) out[name] = v;
   }
@@ -200,9 +220,33 @@ export class EventBus {
   /** Normalizes and delivers to every subscriber; one that throws never stops the others. Returns the event. */
   emit(raw) {
     const e = normalize(raw);
-    for (const fn of [...this.subs]) {
-      try { fn(e); } catch (err) { this.log?.error?.('[providers] an event subscriber failed:', err.message); }
+    const deliver = event => {
+      for (const fn of [...this.subs]) {
+        try { fn(event); } catch (err) { this.log?.error?.('[providers] an event subscriber failed:', err.message); }
+      }
+    };
+    // An adapter may send an entire snapshot as one delta. The frame limit is
+    // a packet size, not an answer limit. Replace once, append the rest in order.
+    if (e.type !== 'run.delta' || !(e.text?.length > TEXT_MAX)) deliver(e);
+    else {
+      const { text, replace, thinking, historyPreview, ...base } = e;
+      for (let at = 0, end; at < text.length; at = end) {
+        end = Math.min(at + TEXT_MAX, text.length);
+        if (end < text.length && text.codePointAt(end - 1) > 0xffff) --end;
+        deliver({ ...base, text: text.slice(at, end), ...(at === 0 && replace ? { replace } : {}),
+          ...(at === 0 && thinking ? { thinking } : {}), ...(end === text.length && historyPreview ? { historyPreview } : {}) });
+      }
     }
     return e;
   }
+}
+
+/** What a built-in brain knew with a message (server/senses/, docs/features/awareness.md §3): its mode, together or
+ *  apart, what went with the message and what it looked up — each part rebuilt and bounded. */
+const TOLD = ['full', 'line', 'pointer', 'none'], AWARE_MODES = ['off', 'ask', 'together', 'always'];
+function aware(name, v) {
+  if (!v || typeof v !== 'object' || !TOLD.includes(v.told) || !AWARE_MODES.includes(v.mode)) throw new BusError(`${name} must be what an agent knew`);
+  return { mode: v.mode, together: typeof v.together === 'string' && v.together ? v.together.slice(0, SHORT_MAX) : null, told: v.told,
+    text: typeof v.text === 'string' ? v.text.slice(0, 1800) : '', tokens: Number.isFinite(v.tokens) ? Math.max(0, Math.round(v.tokens)) : 0,
+    looked: (Array.isArray(v.looked) ? v.looked : []).slice(0, 4).filter(x => x && typeof x.tool === 'string').map(x => ({ tool: x.tool.slice(0, 20), text: String(x.text ?? '').slice(0, 900) })) };
 }

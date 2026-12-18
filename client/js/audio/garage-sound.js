@@ -3,6 +3,7 @@
 // Each bank has its own pressure pattern; an engine-order spectrum follows
 // actual RPM while the ElevenLabs sweeps supply combustion and road texture.
 // Both garage and road use this voice. Most distant cars omit the fine layers.
+import { stages } from '../../../shared/garage-tuning.js';
 import { createDrive, advanceDrive } from '../player/powertrain.js';
 
 // Per-cycle pulse strengths seen at one collector (including bank bleed),
@@ -78,6 +79,9 @@ const pipes = [
   [1.09, 5.5, 0.13, 1480],
   [1.17, 3.5, 0.39, 3700],
   [1.27, 3, 0.6, 5700],
+  [1.04, 6, 0.17, 1640], // resonated: deep, restrained
+  [1.22, 4, 0.54, 4380], // rally: midrange bite
+  [1.25, 2, 0.67, 6200], // open: brightest upper orders
 ];
 export function garageVoice(fx, drive, mode = 'driver') {
   const ctx = fx.ctx,
@@ -120,13 +124,12 @@ export function garageVoice(fx, drive, mode = 'driver') {
     };
   }
 
-  const intake = b.intake || 0,
-    cams = b.engine || 0,
-    box = b.gearbox || 0;
+  const tune = stages(b);
+  const { intake, engine: cams, gearbox: box } = tune;
   const [volume, bass, rasp, cutoff] = pipes[b.exhaust || 0];
   const boostKind = b.induction || m.turbo,
-    belt = boostKind === 3;
-  const boostLevel = b.induction ? [0, 1.32, 1.6, 1.15][b.induction] : 0.86;
+    belt = model !== 'z32' && (boostKind === 3 || boostKind === 6);
+  const boostLevel = b.induction ? [0, 1.32, 1.6, 1.15, 1.22, 1.49, 1.42][b.induction] : 0.86;
   const [, resonance, baseOrder, bite, bed] = banks[m.family] || [];
   const [runner, snap, order] = headers[model] || [1, 1, baseOrder];
   const pitch = m.redline / 7000;
@@ -198,9 +201,9 @@ export function garageVoice(fx, drive, mode = 'driver') {
       const f = 72 + (model === 'cybertruck' ? 1010 : 810) * r;
       const drive = Math.min(1, r * 8) * (0.017 + 0.032 * load);
       set(colour.frequency, Math.min(wall, 4200));
-      body(f, drive * (1 + 0.14 * (b.motor || 0)));
-      edge(f * 2.01, drive * (0.19 + 0.09 * (b.inverter || 0)));
-      driveNoise(f * 0.497, drive * (0.35 + 0.07 * (b.battery || 0) + 0.06 * (b.map || 0)));
+      body(f, drive * (1 + 0.14 * tune.motor));
+      edge(f * 2.01, drive * (0.19 + 0.09 * tune.inverter));
+      driveNoise(f * 0.497, drive * (0.35 + 0.07 * tune.battery + 0.06 * tune.map));
       return;
     }
     if (changes !== d.changes) {
@@ -225,7 +228,7 @@ export function garageVoice(fx, drive, mode = 'driver') {
       burble = r * (0.12 + 0.54 * rasp + 0.055 * cams);
     }
     lastLoad = load;
-    boost += (load * r - boost) * (1 - Math.exp(-dt * (belt ? 15 : boostKind === 2 ? 2.25 : 4.5)));
+    boost += (load * r - boost) * (1 - Math.exp(-dt * (belt ? 15 : [4.5, 4.5, 2.25, 9, 6.2, 3.1, 6][boostKind])));
     vent *= Math.exp(-dt * 7);
     burble *= Math.exp(-dt * 5);
     const bark = burble * (0.58 + 0.42 * Math.sin(89 * ctx.currentTime + 3 * Math.sin(37 * ctx.currentTime)));

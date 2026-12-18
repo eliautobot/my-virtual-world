@@ -18,9 +18,10 @@ import { S, bus, select } from '../core/state.js';
 import { auth } from '../core/auth.js';
 import { getJSON, post } from '../core/net.js';
 import { h, esc } from '../core/util.js';
+import { icon } from '../core/icons.js';
 import { toast } from './ui.js';
-import { miniMic } from './companion-voice.js';
-import { TIDEGLASS } from '/shared/fishing-gear.js';
+import { miniMic, closeVoiceMenu } from './companion-voice.js';
+import { TIDEGLASS, DIVE_GEAR, KNIVES } from '/shared/fishing-gear.js';
 
 const STATE = Object.freeze({
   following: ['🧭', 'With you'], waiting: ['⏳', 'Waiting'], riding: ['🚗', 'In your car'], meetup: ['👥', 'Meeting up'],
@@ -33,6 +34,9 @@ const FOLD = 'mvw.party.folded';
 let app = null;
 const C = { list: [], max: 3, following: 0, enabled: true, open: false, menu: null, busy: false, spot: null, folded: false, sheet: false };
 const PHONE = matchMedia('(pointer: coarse)');
+const NARROW = matchMedia('(max-width: 760px)');
+const focusPlay = () => document.body.classList.contains('focus-play');
+const phoneTray = () => focusPlay() && (PHONE.matches || NARROW.matches);
 const E = {};
 
 export function init(a) {
@@ -46,20 +50,38 @@ export function init(a) {
   // (with the page's other controls, under its windows — the Agent Studio, Settings, a chat full screen — not over them)
   (document.getElementById('ui') || document.body).appendChild(E.bar);
   E.bar.addEventListener('click', onBar);
+  // One tab, one roster. Membership and availability are repainted together, not polled by the HUD.
+  E.tab = h('<button type="button" class="fc-tab hidden" data-focus-party aria-controls="party" aria-expanded="false">Companions</button>');
+  E.bar.after(E.tab);
+  E.tab.onclick = e => {
+    if (e.detail) E.tab.blur();
+    if (!playing() || !auth.account || !C.enabled || !mine().length) return;
+    setSheet(!C.sheet);
+    if (C.sheet && !C.list.length) openPanel();
+  };
+  // Rebuild the heading when moving between the HUD and vehicle / city layouts.
+  bus.on('focus-layout', () => { dismissTray(); paint(); });
+  NARROW.addEventListener('change', () => { if (!PHONE.matches && focusPlay()) { dismissTray(); paint(); } });
   // a phone: the card is a sheet, brought up by this button among the round buttons (layout())
   E.fab = h(`<button type="button" class="btn party-fab" aria-label="Companions" aria-haspopup="dialog" aria-expanded="false" title="Companions"><span class="pfab-ic" aria-hidden="true">👥</span><span class="pfab-n" aria-hidden="true"></span></button>`);
   E.fab.addEventListener('click', e => { e.preventDefault(); setSheet(!C.sheet); });
   // …with the small mic on its side: a shortcut to talk to them without opening the card (ui/companion-voice.js)
   E.fabWrap = h('<div class="party-fabwrap hidden"></div>');
   E.fabWrap.append(E.fab, miniMic());
-  PHONE.addEventListener?.('change', () => { setSheet(false); layout(); });
+  PHONE.addEventListener?.('change', () => { dismissTray(); paint(); });
   bus.on('msg:companions', m => apply(m));
   bus.on('msg:companion_note', m => toast(m.text, m.ok ? 'good' : 'bad', 4200, '🧭'));
-  bus.on('auth', () => { C.list = []; refresh(); });
+  bus.on('auth', () => { dismissTray(); C.list = []; refresh(); });
   bus.on('agentlist', () => paint());
-  bus.on('mode', () => { closeMenu(); setSheet(false); paint(); requestAnimationFrame(layout); });
+  bus.on('mode', () => { dismissTray(); paint(); requestAnimationFrame(layout); });
+  window.addEventListener('keydown', trayKey, true);
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && (C.menu || C.open || C.sheet)) { closeMenu(); closePanel(); setSheet(false); } });
   document.addEventListener('pointerdown', e => {
+    if (e.target.closest('[data-focus-party]')) return;
+    if (focusPlay() && !e.target.closest('#party,.party-pop,.party-menu,.cv-menu,.cp-card')) {
+      if (C.sheet || C.open || C.menu) dismissTray();
+      return;
+    }
     if (C.menu && !e.target.closest('.party-menu') && !e.target.closest('[data-cm]') && !e.target.closest('.cp-card') && !e.target.closest('.party-pop')) closeMenu();
     if (C.open && !e.target.closest('.party-pop') && !e.target.closest('#party') && !e.target.closest('.party-menu') && !e.target.closest('.worldmap, .wm, #worldmap')) closePanel();
     if (C.sheet && !e.target.closest('#party, .party-fabwrap, .party-pop, .party-menu, .cv-menu, .worldmap, .wm, #worldmap')) setSheet(false);
@@ -73,6 +95,35 @@ export function init(a) {
   setInterval(() => { if (auth.account && !document.hidden && C.list.length) refresh(); }, 20000).unref?.();
 }
 
+// The roster, management pages, individual orders and voice choices share a single space in Play.
+function dismissTray() {
+  closeVoiceMenu();
+  closeMenu();
+  closePanel();
+  setSheet(false);
+}
+function backToRoster() {
+  closePanel();
+  if (C.sheet && !C.list.length) setSheet(false);
+}
+function trayKey(e) {
+  if (!focusPlay() || e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return;
+  if (e.key === 'Enter' || e.key === ' ') {
+    if (e.target.closest?.('#party button,.party-pop button,.party-menu button,.cv-menu button')) e.stopImmediatePropagation();
+    return;
+  }
+  if (e.key !== 'Escape' || app.mapOpen || app.custOpen || app.focus?.menu ||
+      document.querySelector('.modal-back:not(.floating,.hidden),.auth-back:not(.hidden),#fishmarket:not(.hidden)')) return;
+  const voice = document.querySelector('.cv-menu');
+  if (!voice && !C.menu && !C.open && !C.sheet) return;
+  e.stopImmediatePropagation(); e.preventDefault();
+  if (e.repeat) return;
+  if (voice) { closeVoiceMenu(); E.voice.querySelector('.cv-way')?.focus(); }
+  else if (C.menu) { const anchor = C.menu.anchor; closeMenu(); anchor?.focus({preventScroll:true}); }
+  else if (C.open) { backToRoster(); (phoneTray() && !C.sheet ? E.tab : E.top.querySelector('.party-head'))?.focus(); }
+  else { setSheet(false); E.tab.focus(); }
+}
+
 // ------------------------------------------------------------------------------------------------ data
 /** This account's own agents (and those it manages) that have a body in the city. */
 const mine = () => (S.agentList || []).filter(a => (a.mine || a.level === 'manage') && a.i >= 0);
@@ -80,7 +131,8 @@ const recOf = id => (S.agentList || []).find(a => a.id === id) || null;
 const compOf = id => C.list.find(c => c.agent === id) || null;
 async function refresh() {
   if (!auth.account) { apply({ companions: [], max: 3, following: 0, enabled: true }); return; }
-  try { apply(await getJSON('/api/companions')); } catch { /* offline: the next frame or refresh */ }
+  const account = auth.account;
+  try { const result = await getJSON('/api/companions'); if (auth.account === account) apply(result); } catch { /* offline: the next frame or refresh */ }
 }
 function apply(m) {
   C.list = Array.isArray(m.companions) ? m.companions : [];
@@ -105,6 +157,7 @@ const withMeCount = () => C.list.filter(c => c.kind === 'follow' && c.leader?.ki
 const av = (a, cls = '') => `<span class="cp-av${cls ? ` ${cls}` : ''}" data-avatar>${esc(a?.emoji || '🤖')}</span>`;
 /** What a companion is doing, in a few words (the server's words where it has them). */
 function subOf(c) {
+  if (c.downMs > 0) return `Respawning in ${Math.ceil(c.downMs / 1000)} s`;
   const [, word] = stateOf(c);
   // (sitting with you: on what, or at your meal; using something beside you — the server's words)
   return (c.seat || c.using || c.arcade?.playing) && c.doing ? c.doing
@@ -121,31 +174,46 @@ function paint() {
   const head = auth.account && C.enabled && own.length > 0;
   E.bar.classList.toggle('hidden', !head);
   E.fabWrap.classList.toggle('hidden', !head);
+  E.tab.classList.toggle('hidden', !head);
   E.fab.querySelector('.pfab-n').textContent = head && C.list.length ? String(C.list.length) : '';
   E.fab.setAttribute('aria-label', `Companions${head ? `: ${withMeCount()} of ${C.max} with you` : ''}`);
-  if (!head) setSheet(false);
+  if (!head) dismissTray();
   layout();
   if (!head) { E.top.innerHTML = ''; E.faces.innerHTML = ''; E.html = ''; closePanel(); return; }
-  const n = withMeCount(), folded = C.folded && C.list.length > 0;
+  const tray = phoneTray();
+  const n = withMeCount(), folded = C.folded && !tray && C.list.length > 0;
   E.bar.classList.toggle('folded', folded);
   E.bar.classList.toggle('empty', !C.list.length);
   const stack = folded ? `<span class="party-stack" aria-hidden="true">${C.list.slice(0, 4).map(c => av(recOf(c.agent) || c, `st-${esc(c.state)}`)).join('')}</span>` : '';
   const top = `<button type="button" class="party-head${C.open ? ' on' : ''}" data-a="panel" aria-expanded="${C.open}" aria-haspopup="dialog" title="Companions: take your agents along, send them places, set meet-ups">
       <span class="party-ic" aria-hidden="true">👥</span><b>Companions</b>${stack}<small class="party-count" title="${n} of ${C.max} with you">${n}/${C.max}</small></button>
     <button type="button" class="party-tool" data-a="panel" aria-label="Take an agent along" title="Take one along, meet up, send them somewhere">＋</button>
-    ${C.list.length ? `<button type="button" class="party-tool party-fold" data-a="fold" aria-label="${folded ? 'Show' : 'Hide'} your companions" aria-expanded="${!folded}" title="${folded ? 'Show' : 'Fold away'} the list">${folded ? '▾' : '▴'}</button>` : ''}`;
+    ${tray ? `<button type="button" class="party-tool party-close" data-a="close" aria-label="Close companions">${icon('x')}</button>` :
+      C.list.length ? `<button type="button" class="party-tool party-fold" data-a="fold" aria-label="${folded ? 'Show' : 'Hide'} your companions" aria-expanded="${!folded}" title="${folded ? 'Show' : 'Fold away'} the list">${folded ? '▾' : '▴'}</button>` : ''}`;
   const faces = folded ? '' : C.list.map(c => {
     const [ic, word] = stateOf(c), rec = recOf(c.agent), sub = subOf(c);
     // (out with you while it should be at work: its shift, in a word — server/workplace/presence.js)
     const wk = c.work && c.work.state !== 'on_duty' ? c.work : null;
     return `<button type="button" class="party-face st-${esc(c.state)}${c.via === 'agent' ? ' own-choice' : ''}${wk ? ' on-shift' : ''}${C.menu?.id === c.agent ? ' on' : ''}" data-cm="${c.agent}" aria-haspopup="menu" title="${esc(`${c.name}: ${c.doing || word}${c.via === 'agent' ? ' (its own choice)' : ''}${wk ? `\nIts shift as ${c.work.role} at ${c.work.place}: ${c.work.text}` : ''}`)}">
       <span class="pf-who">${av(rec || c)}<span class="pf-ic" aria-hidden="true">${ic}</span></span>
-      <span class="pf-t"><b>${esc(c.name)}</b><small>${esc(sub)}</small>${wk ? `<small class="pf-work">⏰ ${esc(wk.state === 'late' ? 'Late for work' : 'Missing work')}</small>` : ''}</span>
+      <span class="pf-t"><b>${esc(c.name)}</b><small>${esc(sub)}</small><small data-meters hidden>${icon('heart')}<span></span>${icon('bolt')}<span></span></small>${wk ? `<small class="pf-work">⏰ ${esc(wk.state === 'late' ? 'Late for work' : 'Missing work')}</small>` : ''}</span>
       <span class="pf-more" aria-hidden="true">⋯</span></button>`;
   }).join('');
   const html = top + faces;
   if (html !== E.html) {   // (nothing changed: the rows stay as they are — a click on one isn't lost)
     E.html = html; E.top.innerHTML = top; E.faces.innerHTML = faces;
+  }
+  // Keep the same interactive row through stamina updates, including while the user taps it.
+  for (const row of E.faces.querySelectorAll('[data-cm]')) {
+    const c = compOf(+row.dataset.cm), target = row.querySelector('[data-meters]');
+    const label = c && Number.isFinite(c.health) && !c.downMs ? `Health ${c.health} · Stamina ${c.stamina}` : '';
+    if (target.getAttribute('aria-label') !== label) {
+      target.setAttribute('aria-label',label);
+      target.title = label;
+      target.querySelector('span').textContent = label ? c.health : '';
+      target.querySelector('span:last-child').textContent = label ? c.stamina : '';
+    }
+    target.hidden = !label;
   }
   if (C.open) paintPanel(own);
 }
@@ -153,7 +221,7 @@ function paint() {
  *  or under the chat button in the city. A computer: on the map (the city's minimap, or the radar while playing), as
  *  wide as it, one panel with it — or where it was when no map is shown. */
 function layout() {
-  const phone = PHONE.matches;
+  const phone = PHONE.matches || (focusPlay() && NARROW.matches);
   E.bar.classList.toggle('as-sheet', phone);
   if (phone) {
     const host = playing() ? document.getElementById('pbtns') : document.querySelector('#floatbtns .fb-chat');
@@ -172,19 +240,21 @@ function layout() {
 }
 /** A phone's sheet: up or away. */
 function setSheet(on) {
-  on = !!on && PHONE.matches && !E.bar.classList.contains('hidden');
+  on = !!on && (PHONE.matches || playing()) && !E.bar.classList.contains('hidden');
   if (C.sheet === on) return;
   C.sheet = on;
   E.bar.classList.toggle('open', on);
   E.fab.classList.toggle('on', on);
   E.fab.setAttribute('aria-expanded', String(on));
-  if (!on) { closeMenu(); closePanel(); }
+  E.tab.setAttribute('aria-expanded', String(on));
+  if (!on) { closeVoiceMenu(); closeMenu(); closePanel(); }
 }
 async function onBar(e) {
   const face = e.target.closest('[data-cm]');
   if (face) { openMenu(+face.dataset.cm, face, 'comp'); return; }
   const b = e.target.closest('[data-a]'); if (!b) return;
   const a = b.dataset.a;
+  if (a === 'close') { dismissTray(); return; }
   if (a === 'panel') { if (C.open) closePanel(); else openPanel(); return; }
   if (a === 'fold') { C.folded = !C.folded; try { localStorage.setItem(FOLD, C.folded ? '1' : '0'); } catch { /* private mode */ } closeMenu(); paint(); }
 }
@@ -192,7 +262,10 @@ async function onBar(e) {
 // ------------------------------------------------------------------------------------------------ the Companions window
 function openPanel() {
   closeMenu();
+  closeVoiceMenu();
+  if (phoneTray()) setSheet(true);
   C.open = true;
+  C.page = C.spot ? 'meet' : 'add';
   if (!E.pop) {
     E.pop = h('<div class="party-pop party-panel panel" role="dialog" aria-label="Companions"></div>');
     (document.getElementById('ui') || document.body).appendChild(E.pop);
@@ -221,14 +294,24 @@ function paintPanel(own) {
   const active = new Set(C.list.map(c => c.agent));
   const rest = own.filter(a => !active.has(a.id));
   const n = withMeCount(), full = n >= C.max;
-  const html = `<div class="pp-h"><span class="party-ic" aria-hidden="true">👥</span><div><b>Companions</b><small>${n} of ${C.max} with you${C.list.length > n ? ` · ${C.list.length - n} out on an order` : ''}</small></div><button type="button" class="pp-x" data-a="close" aria-label="Close">✕</button></div>
-    <div class="pp-sec"><div class="pp-sh">Take along</div>
-      ${rest.length ? rest.map(a => `<div class="party-row">${av(a)}<b>${esc(a.name)}</b>
-        <button type="button" class="btn small" data-a="follow" data-id="${a.id}"${full ? ' disabled title="As many as may follow you already"' : ''}>🧭 ${playing() ? 'Follow me' : 'Come to me'}</button>
+  const compact = focusPlay();
+  const canMeet = own.length > 1 || !!C.spot;
+  if (!canMeet) C.page = 'add';
+  const phone = phoneTray();
+  const back = phone && C.list.length ? `<button type="button" class="pp-prev" data-a="back" aria-label="Back to companions">${icon('return')}</button>` : '';
+  const tabs = compact && canMeet ? `<div class="pp-tabs" role="group" aria-label="Companion actions">
+    <button type="button" data-page="add" title="Take along">${phone ? 'Add' : 'Take along'}</button>
+    <button type="button" data-page="meet">${own.length > 1 ? 'Meet up' : 'Send'}</button></div>` : '';
+  const heading = `<span class="party-ic" aria-hidden="true">👥</span><div><b>Companions</b><small>${n} of ${C.max} with you${C.list.length > n ? ` · ${C.list.length - n} out on an order` : ''}</small></div>`;
+  const html = `<div class="pp-h">${back}${phone && tabs ? tabs : heading}<button type="button" class="pp-x" data-a="close" aria-label="Close">✕</button></div>
+    ${phone ? '' : tabs}
+    <div class="pp-sec pp-add"><div class="pp-sh">Take along</div>
+      ${rest.length ? rest.map(a => `<div class="party-row">${av(a)}<b title="${esc(a.name)}">${esc(a.name)}</b>
+        <button type="button" class="btn small" data-a="follow" aria-label="Ask ${esc(a.name)} to ${playing() ? 'follow me' : 'come to me'}" data-id="${a.id}"${full ? ' disabled title="As many as may follow you already"' : ''}>${phone ? 'Follow' : playing() ? '🧭 Follow me' : '🧭 Come to me'}</button>
         <button type="button" class="btn small icon pp-more" data-a="menu" data-id="${a.id}" aria-label="More orders for ${esc(a.name)}" title="Wait, send somewhere, go with another agent">⋯</button></div>`).join('')
         : '<div class="pp-empty">All your agents are out with you or on an order.</div>'}
       <div class="pp-tip">${playing() ? 'Or just say it in their chat: “follow me”, “wait here”, “let’s go to the café”.' : 'In sim mode, “come to me” brings them to your parked character.'}</div></div>
-    ${own.length > 1 || C.spot ? `<div class="pp-sec"><div class="pp-sh">${own.length > 1 ? 'Meet up' : 'Send'}</div>
+    ${canMeet ? `<div class="pp-sec pp-meet"><div class="pp-sh">${own.length > 1 ? 'Meet up' : 'Send'}</div>
       <div class="party-pick">${own.map(a => `<label class="pp-chip"><input type="checkbox" data-mu="${a.id}"><span>${av(a)}${esc(a.name)}</span></label>`).join('')}</div>
       ${C.spot ? `<div class="party-spot"><span>📍</span><b>${esc(C.spot.name)}</b><button type="button" class="btn small icon" data-a="unspot" aria-label="Name a place instead" title="Name a place instead">✕</button></div>` : placeField('mu')}
       ${transport()}
@@ -249,11 +332,17 @@ function paintPanel(own) {
   }
   E.top.querySelector('.party-head')?.classList.add('on');
   E.top.querySelector('.party-head')?.setAttribute('aria-expanded', 'true');
+  if (compact) selectPage(C.page);
   placePop();
+}
+function selectPage(page) {
+  C.page = page;
+  E.pop.dataset.page = page;
+  for (const tab of E.pop.querySelectorAll('button[data-page]')) tab.setAttribute('aria-pressed',String(tab.dataset.page === page));
 }
 /** Beside the card (to its right, its foot level with the card's); on a narrow screen, under it or over it. */
 function placePop() {
-  const p = E.pop; if (!p || !C.open) return;
+  const p = E.pop; if (!p || !C.open || focusPlay()) return;
   const r = E.bar.getBoundingClientRect(), w = p.offsetWidth || 320, hh = p.offsetHeight || 300, M = 8;
   if (innerWidth - r.right - M * 2 >= w) {
     p.style.left = `${Math.round(r.right + M)}px`;
@@ -264,11 +353,18 @@ function placePop() {
   }
 }
 async function onPanel(e) {
+  const tab = e.target.closest('button[data-page]');
+  if (tab) { selectPage(tab.dataset.page); E.pop.scrollTop = 0; return; }
   const b = e.target.closest('[data-a]'); if (!b) return;
   const a = b.dataset.a, id = +b.dataset.id;
-  if (a === 'close') { closePanel(); return; }
+  if (a === 'close') { if (focusPlay()) dismissTray(); else closePanel(); return; }
+  if (a === 'back') { backToRoster(); return; }
   if (a === 'unspot') { C.spot = null; paint(); return; }
-  if (a === 'follow') { await command({ agent: id, action: 'follow', target: 'me' }); return; }
+  if (a === 'follow') {
+    const pop = E.pop;
+    if (await command({ agent: id, action: 'follow', target: 'me' }) && focusPlay() && E.pop === pop) closePanel();
+    return;
+  }
   if (a === 'menu') { openMenu(id, b, 'agent'); return; }
   if (a === 'all') { try { const r = await post('/api/companions/dismiss-all', {}); toast(`${r.dismissed.length} went back to their day`, 'good', 3200, '✋'); await refresh(); } catch (err) { toast(err.message, 'bad'); } return; }
   if (a === 'meetup') {
@@ -310,31 +406,44 @@ function sendHere(spot) {
 function openMenu(id, anchor, kind) {
   if (C.menu?.id === id && C.menu.kind === kind) { closeMenu(); return; }
   closeMenu();
+  closeVoiceMenu();
   C.menu = { id, kind, anchor, view: 'main' };
   E.menu = h('<div class="party-menu panel" role="menu"></div>');
   (document.getElementById('ui') || document.body).appendChild(E.menu);
+  if (anchor?.closest('.cp-card')) E.menu.classList.add('from-card');
   E.menu.addEventListener('click', onMenu);
   anchor?.classList?.add('on');
   paintMenu();
 }
 function closeMenu() { C.menu?.anchor?.classList?.remove('on'); E.menu?.remove(); E.menu = null; C.menu = null; }
+const atDockCounter = () => app.player?.ctx >= 0 && S.world?.buildings?.[app.player.ctx >> 6]?.tackle;
 function paintMenu() {
   const m = C.menu; if (!m || !E.menu) return;
   const rec = recOf(m.id), c = compOf(m.id);
   if (!rec) { closeMenu(); return; }
+  const compact = focusPlay() && !E.menu.classList.contains('from-card');
+  // A stamina or position update must not destroy a typed destination or the current scroll position.
+  if (m.view === 'send' && m.rendered === 'send') return;
   const withMe = c?.kind === 'follow' && c.leader?.kind === 'player';
   const others = mine().filter(a => a.id !== m.id);
-  const item = (k, icon, label, extra = '') => `<button type="button" class="pp-item${extra}" role="menuitem" data-m="${k}"><span class="pp-ii" aria-hidden="true">${icon}</span><span>${label}</span></button>`;
+  const short = {stay:'Wait',send:'Send to',with:'Go with',trade:'Trade',dismiss:'Let go',diving:'Dive buddy'};
+  const item = (k, icon, label, extra = '') => `<button type="button" class="pp-item${extra}" role="menuitem" data-m="${k}"><span class="pp-ii" aria-hidden="true">${icon}</span><span>${compact ? short[k] || label : label}</span></button>`;
   let body;
-  const atCounter = app.player?.ctx >= 0 && S.world?.buildings?.[app.player.ctx >> 6]?.tackle;
+  const atCounter = atDockCounter();
   const showDive = rec.mine && withMe && (atCounter || c.dive || app.player?.swim || app.boating?.active || app.boating?.diveBoat);
+  const prev = compact ? '' : '<button type="button" class="pp-back" data-m="back">‹ Back</button>';
   if (m.view === 'diving') {
     const d = c?.dive;
-    body = `<div class="pp-body"><button type="button" class="pp-back" data-m="back">‹ Back</button>
+    const buy = g => m.gear?.has('gear:' + g.id)
+      ? `<span class="dim">✓ ${g.name} · Owned</span>`
+      : item(g === TIDEGLASS ? 'buy_dive' : 'buy_' + g.id, '🛒', 'Buy ' + g.name + ' · ' + g.price + ' VC');
+    body = `<div class="pp-body">${prev}
       <div class="pp-sh">Dive buddy · ${esc(rec.name)}</div>
-      ${atCounter ? item('buy_dive', '🛒', 'Buy Tideglass · ' + TIDEGLASS.price + ' VC from their wallet') : ''}
+      ${atCounter ? '<small>Paid from their wallet</small>' + DIVE_GEAR.map(buy).join('') : ''}
       ${!d && !atCounter ? item('dive','🤿',app.boating?.active ? 'Jump in' : 'Join my dive') : ''}
       ${d ? [
+        d.mode !== 'fists' ? item('dive_fists','✊','Use fists · Catch by hand') : '',
+        ...KNIVES.filter(g => d.knives?.includes(g.id) && g.id !== d.knife).map(g => item('dive_' + g.id, g.icon, 'Draw ' + g.name)),
         d.spear && d.mode !== 'hunt' ? item('hunt','🎣','Arm Tideglass') : '',
         d.mode === 'hunt' ? item('dive_cut','✂️','Cut line') : '',
         d.mode !== 'net' ? item('dive_net','🐟','Fish with net') : '',
@@ -342,11 +451,11 @@ function paintMenu() {
         d.mode !== 'up' ? item('dive_up','⬆️','Surface') : '',
         d.boat ? item('reboard','🚤','Swim back aboard') : ''
       ].join('') : ''}</div>`;
-  } else if (m.view === 'send') body = `<div class="pp-body"><button type="button" class="pp-back" data-m="back">‹ Back</button><div class="pp-sh">Send ${esc(rec.name)} to…</div>${placeField('send')}
+  } else if (m.view === 'send') body = `<div class="pp-body">${prev}<div class="pp-sh">Send ${esc(rec.name)} to…</div>${placeField('send')}
       <label class="party-here"><input type="checkbox" data-stay="1"> and wait there for me</label>
       ${transport()}
       <button type="button" class="btn primary pp-go" data-m="send-go">Go</button></div>`;
-  else if (m.view === 'with') body = `<div class="pp-body"><button type="button" class="pp-back" data-m="back">‹ Back</button><div class="pp-sh">${esc(rec.name)} goes with…</div>
+  else if (m.view === 'with') body = `<div class="pp-body">${prev}<div class="pp-sh">${esc(rec.name)} goes with…</div>
       ${others.length ? others.map(a => `<button type="button" class="pp-item" role="menuitem" data-m="with-go" data-id="${a.id}">${av(a, 'sm')}<span>${esc(a.name)}</span></button>`).join('') : '<div class="pp-empty">No other agent of yours is in the city.</div>'}</div>`;
   else body = `<div class="pp-group">${withMe ? '' : item('follow', '🧭', playing() ? 'Follow me' : 'Come to my character')}
       ${showDive ? item('diving', '🤿', 'Dive buddy…', ' sub') : ''}
@@ -356,11 +465,20 @@ function paintMenu() {
       <div class="pp-group">${item('trade', '🎁', 'Trade or give…')}${rec.i >= 0 ? item('look', '🎥', 'Show me') : ''}</div>
       ${c ? `<div class="pp-group">${item('dismiss', '✋', 'Let go — back to its day', ' danger')}</div>` : ''}`;
   const [ic, word] = c ? stateOf(c) : ['', ''];
-  E.menu.innerHTML = `<div class="pp-h">${av(rec)}<div><b>${esc(rec.name)}</b><small>${c ? `${ic} ${esc(c.doing || word)}` : 'Living its own day'}</small></div><button type="button" class="pp-x" data-m="close" aria-label="Close">✕</button></div>${body}`;
+  const back = compact && (C.sheet || C.open || m.view !== 'main')
+    ? `<button type="button" class="pp-prev" data-m="${m.view === 'main' ? 'roster' : 'back'}" aria-label="Back">${icon('return')}</button>` : '';
+  const html = `<div class="pp-h">${back}${av(rec)}<div><b>${esc(rec.name)}</b><small>${c ? `${ic} ${esc(c.doing || word)}` : 'Living its own day'}</small></div><button type="button" class="pp-x" data-m="close" aria-label="Close">✕</button></div>${body}`;
+  if (m.html !== html) {
+    m.html = html;
+    E.menu.innerHTML = html;
+    if (m.rendered !== m.view) E.menu.scrollTop = 0;
+    m.rendered = m.view;
+  }
   placeMenu();
 }
 function placeMenu() {
   const m = C.menu; if (!m || !E.menu) return;
+  if (focusPlay() && !E.menu.classList.contains('from-card')) return;
   const r = m.anchor?.isConnected ? m.anchor.getBoundingClientRect() : { left: 80, right: 80, top: 160, bottom: 160 };
   const w = E.menu.offsetWidth || 260, hgt = E.menu.offsetHeight || 220;
   let x = r.right + 8, y = r.top;
@@ -377,17 +495,30 @@ function placeMenu() {
 }
 async function onMenu(e) {
   const b = e.target.closest('[data-m]'); if (!b || !C.menu) return;
-  const id = C.menu.id, m = b.dataset.m;
-  if (m === 'close') return closeMenu();
+  const menu = C.menu, id = menu.id, m = b.dataset.m;
+  if (m === 'roster') return closeMenu();
+  if (m === 'close') return focusPlay() ? dismissTray() : closeMenu();
   if (m === 'back') { C.menu.view = 'main'; return paintMenu(); }
-  if (m === 'send' || m === 'with' || m === 'diving') { C.menu.view = m; paintMenu(); E.menu.querySelector('input.input')?.focus(); return; }
-  if (m === 'look') { const r = recOf(id); closeMenu(); if (r?.i >= 0) select(r.i, { fly: true }); return; }
-  if (m === 'trade') { const r = recOf(id); closeMenu(); if (r) app.companionTrade?.open({ id: r.id, name: r.name, emoji: r.emoji }); return; }   // (ui/companion-trade.js)
+  if (m === 'send' || m === 'with' || m === 'diving') {
+    menu.view = m; paintMenu(); E.menu.querySelector('input.input')?.focus();
+    if (m === 'diving' && atDockCounter()) {
+      try {
+        const { stacks } = await getJSON('/api/inventory?agent=' + id);
+        if (C.menu === menu && menu.view === m) {
+          menu.gear = new Set(stacks.map(s => s.item));
+          paintMenu();
+        }
+      } catch { /* The counter still checks each order. */ }
+    }
+    return;
+  }
+  if (m === 'look') { const r = recOf(id); if (focusPlay()) dismissTray(); else closeMenu(); if (r?.i >= 0) select(r.i, { fly: true }); return; }
+  if (m === 'trade') { const r = recOf(id); if (focusPlay()) dismissTray(); else closeMenu(); if (r) app.companionTrade?.open({ id: r.id, name: r.name, emoji: r.emoji }); return; }   // (ui/companion-trade.js)
   let ok = false;
   if (m === 'follow') ok = await command({ agent: id, action: 'follow', target: 'me' });
   else if (C.menu.view === 'diving') {
     ok = await command({ agent: id, action: m });
-    if (ok && m === 'buy_dive') app.inventory?.refresh?.();
+    if (ok && m.startsWith('buy_')) { app.inventory?.refresh?.(); app.econ?.refresh?.(); }
   }
   else if (m === 'stay') ok = await command({ agent: id, action: 'stay' });
   else if (m === 'dismiss') ok = await command({ agent: id, action: 'dismiss' });
@@ -397,7 +528,7 @@ async function onMenu(e) {
     if (!where) { toast('Name the place', 'bad'); return; }
     ok = await command({ agent: id, action: E.menu.querySelector('[data-stay]')?.checked ? 'stay' : 'go', ...where, ...rideOf(E.menu) });
   }
-  if (ok) closeMenu();
+  if (ok && C.menu === menu) closeMenu();
 }
 
 // ------------------------------------------------------------------------------------------------ the agent's card

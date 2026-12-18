@@ -9,7 +9,7 @@ import { RoadNetwork, alignmentsFromGrid, DEFAULT_ROAD_PROFILES } from './roads.
 import { AVENUES, STREETS, makeGrid, ixIndex, hasCity } from './city.js';
 import { umToM } from './units.js';
 import { junctionPlans, CROSSWALK_W } from './road-kit.js';
-import { WALK_BAND, sigOffset } from './constants.js';
+import { SIDEWALK, WALK_BAND, sigOffset } from './constants.js';
 
 /** m: a city corner's curb return — a bus in the outer lane turns on ~14 m (more through the parking lane), and the
  *  walking band's corner (WALK_BAND in from both curbs), where walkers cross, stays on the sidewalk. */
@@ -48,11 +48,25 @@ export function gridFromRoads(records, profiles = DEFAULT_ROAD_PROFILES) {
   return { nx, nz, bw: umToM(px - road), bd: umToM(pz - road), road: umToM(road) };
 }
 
+// Never duplicate the alignments in world.roads or change the grid to save an edit.
+// Only accept the kit when both the curb and the *back* of the sidewalk line up.
+export function protectedStreets(grid, profiles = DEFAULT_ROAD_PROFILES) {
+  const p = profiles[CITY_ROAD_PROFILE];
+  return !!grid && Math.round(grid.road * 1e6) === p.carriageHalf * 2 &&
+    p.outerHalf - p.carriageHalf === Math.round(SIDEWALK * 1e6);
+}
+export const cityJunction = j => !!j?.arms.some(a => isCityRoad(a.id));
+function overlay(net, grid, controls) {
+  if (controls?.length && protectedStreets(grid, net.profiles))
+    net.cityControls = new Map(controls.map(c => [c.key, c]));
+}
+
 /** One network of every road: the city's streets and the roads beyond it (records that fail validation are left out). */
 export function worldRoads(world, profiles = DEFAULT_ROAD_PROFILES) {
   const net = new RoadNetwork({ profiles });
   if (world.grid) for (const r of cityRoads(world.grid)) net.set(r);
   for (const r of world.roads || []) { try { if (!isCityRoad(r.id)) net.set(r); } catch { /* an older invalid road is left out */ } }
+  overlay(net, world.grid, world.cityControls);
   return net;
 }
 
@@ -100,10 +114,11 @@ export function joinCityEdge(grid, rec, profiles = DEFAULT_ROAD_PROFILES) {
  * centre where traffic stops), islandCuts (road id → stretches of a joining road inside a city junction) }, or null for
  * an older, narrower grid.
  */
-export function cityRoadSet(grid, roads = [], profiles = DEFAULT_ROAD_PROFILES) {
+export function cityRoadSet(grid, roads = [], profiles = DEFAULT_ROAD_PROFILES, controls = null) {
   if (!hasCity(grid) || cityProfileFor(grid, profiles) !== CITY_ROAD_PROFILE) return null;
   const g = makeGrid(grid), net = RoadNetwork.fromJSON(cityRoads(grid), { profiles }), hr = g.hr;
   for (const r of roads || []) if (!isCityRoad(r.id) && joinsCity(g, r)) { try { net.set(r); } catch { /* an invalid record is left out */ } }
+  overlay(net, grid, controls);
   const crosswalkAt = hr + WALK_BAND;
   const rules = j => {
     const i = Math.round((j.x - g.X[0]) / g.px), k = Math.round((j.z - g.Z[0]) / g.pz);

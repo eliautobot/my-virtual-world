@@ -1,8 +1,10 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+// My Virtual Office. Copyright (c) 2026 My Virtual Office. Upstream: GNU AGPL-3.0. This edition: PolyForm Noncommercial 1.0.0 by permission (see LICENSE).
 // Hermes → the universal chat (docs/features/agent-providers.md §9). Pure functions, fed Hermes' gateway events as
 // Hermes 0.21 sends them (tests/fixtures/hermes/): a turn's events become the provider bus's events; a session's stored
 // messages become the chat window's; a model inventory, session rows and the slash-command catalogue become what its
 // pickers and menus show. Each rule follows how Hermes' own Desktop app reads the same event. Nothing here talks to Hermes.
+import { replyNotice } from '../../chat/reply-text.js';
 import { splitMedia, mergeMedia } from '../media-lines.js';
 import { toolKind as kindOfTool, inputOf } from '../openclaw/translate.js';
 
@@ -222,13 +224,14 @@ export class RunTranslator {
     // the answer: every segment written, its last one as Hermes finished it (its final text wins over what streamed)
     const last = final.trim() ? final : this.text;
     const whole = [...this.segments, last].map(s => str(s).trim()).filter(Boolean).join('\n\n');
-    this.end(status, { text: whole, usage: u, error: status === 'error' ? (str(p.error) || str(p.failure_reason) || 'Hermes could not answer') : undefined, thinking: str(p.reasoning) || undefined });
+    this.end(status, { text: whole, historyPreview: replyNotice(p), usage: u, error: status === 'error' ? (str(p.error) || str(p.failure_reason) || 'Hermes could not answer') : undefined, thinking: str(p.reasoning) || undefined });
   }
-  end(status, { text = '', usage = null, error, thinking } = {}) {
+  end(status, { text = '', usage = null, error, thinking, historyPreview } = {}) {
     if (this.ended) return;
     this.ended = true;
     const sm = splitMedia(text || [...this.segments, this.text].filter(Boolean).join('\n\n'));
     const e = { type: 'run.end', status, text: sm.text, ms: Date.now() - this.t0 };
+    if (historyPreview) e.historyPreview = historyPreview;
     if (sm.media.length) e.media = mergeMedia(sm.media);
     const model = (usage && usage.model && this.model && this.model.endsWith(`:${usage.model}`) ? this.model : null) || this.model || (usage && usage.model) || null;
     if (model) e.model = String(model);
@@ -325,6 +328,8 @@ export function historyOf(rows, { visible = null } = {}) {
     if (m.role === 'assistant') {
       if (!turn) turn = { role: 'assistant', text: '', ts, meta: { steps: [], thinking: '', media: [], parts: [], upto: n } };
       turn.meta.upto = n;
+      const notice = replyNotice(m);
+      if (notice) turn.meta.historyPreview = notice;
       const th = str(m.reasoning_content || m.reasoning);
       if (th) { turn.meta.thinking += (turn.meta.thinking ? '\n\n' : '') + th; turn.meta.parts.push({ t: 'think', text: th }); }
       const sm = splitMedia(str(m.content));

@@ -199,7 +199,8 @@ export const COMPANION_MOVES = {
   goToward(a, P, s, dist, pace = 0) {
     // (keeping up: a moving leader's own pace and a little more the farther behind; a jog a few steps behind, running
     // when far — a player walks faster than a resident strolls, and a running player is caught up with)
-    const speed = pace > 0.3 ? Math.min(MAX_SPEED, Math.max(1.2, pace + dist * 0.9, dist > 11 ? RUN_SPEED : 0))
+    const limit = this.sim.leads?.speedLimit?.(a) ?? MAX_SPEED;
+    const speed = pace > 0.3 ? Math.min(limit, Math.max(1.2, pace + dist * 0.9, dist > 11 ? RUN_SPEED : 0))
       : dist > 11 ? RUN_SPEED : dist > 3.5 ? JOG_SPEED : Math.max(1.7, a.p.speed || 1.35);
     const anim = gaitOf(speed);
     if (P.ctx === CTX_UNDER) P.ctx = CTX_OUT;
@@ -242,8 +243,16 @@ export const COMPANION_MOVES = {
     this.router.travel(P, s, this.topt(a, { speed, anim, use: U.walk }, P.t));
     return P.t > t0;
   },
+  /** Hidden only during recovery. The party timer cuts this hold when its real-time countdown expires. */
+  respawnWait(a, P) {
+    const t = P.t;
+    P.hold(4, A.idle, U.wait, 0, P.yaw, F_HIDDEN);
+    this.act(a, 'follow', 'wait', P, { ctx: P.ctx, label: 'Respawning', arrive: t, holdStart: t, holdEnd: P.t });
+    return true;
+  },
   /** One round of following its leader. False when there is nobody to follow any more (the order ends). */
   followStep(a, P, o) {
+    if (this.sim.leads?.down?.(a)) return this.respawnWait(a, P);
     const L = this.leadAt(a, o, P.t);
     if (!L) { o.ended = 'leader_gone'; return false; }
     o.leadName = L.name;
@@ -278,7 +287,8 @@ export const COMPANION_MOVES = {
     if (going && this.sameSpace(P.ctx, L.ctx) && P.t - t0 < 4) {
       const nx = P.x + L.vx * ALONG_S, nz = P.z + L.vz * ALONG_S, clear = this.sim.leads?.clear, pc = L.ctx === P.ctx ? P.ctx : this.openCtx(P.ctx);
       if (clear && clear(P.x, P.z, nx, nz, pc)) {
-        P.move(nx, yAt(this, nx, nz, pc), nz, pace, gaitOf(pace), U.walk, { ctx: pc });
+        const speed = Math.min(pace, this.sim.leads?.speedLimit?.(a) ?? MAX_SPEED);
+        P.move(nx, yAt(this, nx, nz, pc), nz, speed, gaitOf(speed), U.walk, { ctx: pc });
         this.act(a, 'follow', 'walk', P, { ctx: P.ctx, label, icon: '🧭', place, arrive: P.t, holdStart: P.t, holdEnd: P.t });
         return true;
       }
@@ -354,6 +364,7 @@ export const COMPANION_MOVES = {
   },
   /** One round of waiting at its spot — alone, or meeting up with the others of its group there. */
   holdStep(a, P, o) {
+    if (this.sim.leads?.down?.(a)) return this.respawnWait(a, P);
     const sp = o.spot;
     if (!sp) return false;
     // (in an aircraft it flies itself — sent to its door to fly a ring course, server/play/flight-crew.js —: hidden there,

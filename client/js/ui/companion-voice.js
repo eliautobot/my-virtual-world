@@ -13,6 +13,7 @@
 // One conversation: each companion is spoken with in the chat the person has with it now — the one its chat window shows
 // or would open (ui/chat.js current), never a new one of its own —, and each answer shows in its speech bubble over its
 // head, once, however many ways show it (ui/talk-bar.js bubble).
+import { actionAt } from '../player/bindings.js';
 import { bus } from '../core/state.js';
 import { getJSON, post } from '../core/net.js';
 import { can, Mic, LiveEar, Player, SpeechQueue, hear, options, speak, unlock, micWords } from './voice.js';
@@ -181,16 +182,26 @@ function menu() {
   m.className = 'cv-menu card'; m.setAttribute('role', 'menu');
   m.innerHTML = MODES.map(k => '<button type="button" role="menuitemradio" data-mode="' + k + '" aria-checked="' + (k === S.mode) + '"><b>' + WAYS[k][0] + '</b><small>' + WAYS[k][1] + '</small></button>').join('');
   (document.getElementById('ui') || document.body).appendChild(m);
-  const r = S.dock.way.getBoundingClientRect(), mh = m.offsetHeight, mw = m.offsetWidth;
-  m.style.left = Math.max(8, Math.min(innerWidth - mw - 8, r.right - mw)) + 'px';
-  m.style.top = (r.top - mh - 6 > 8 ? r.top - mh - 6 : Math.min(innerHeight - mh - 8, r.bottom + 6)) + 'px';
+  if (document.body.classList.contains('focus-play')) {
+    const back = document.createElement('button');
+    back.type = 'button'; back.className = 'cv-back'; back.textContent = '‹ Voice mode';
+    back.setAttribute('aria-label', 'Back to companions');
+    back.onclick = closeMenu;
+    m.prepend(back);
+  } else {
+    const r = S.dock.way.getBoundingClientRect(), mh = m.offsetHeight, mw = m.offsetWidth;
+    m.style.left = Math.max(8, Math.min(innerWidth - mw - 8, r.right - mw)) + 'px';
+    m.style.top = (r.top - mh - 6 > 8 ? r.top - mh - 6 : Math.min(innerHeight - mh - 8, r.bottom + 6)) + 'px';
+  }
   S.dock.way.setAttribute('aria-expanded', 'true');
   // (a tap: sound may start from here on — a phone's rule — and the microphone's sound is measured)
   m.addEventListener('click', e => { const b = e.target.closest('[data-mode]'); if (b) { unlock({ synth: true }); closeMenu(); setMode(b.dataset.mode); } });
-  setTimeout(() => document.addEventListener('pointerdown', S.away = e => { if (!e.target.closest('.cv-menu') && !e.target.closest('.cv-way')) closeMenu(); }, true));
+  document.addEventListener('pointerdown', S.away = e => { if (!e.target.closest('.cv-menu') && !e.target.closest('.cv-way')) closeMenu(); }, true);
 }
+export { closeMenu as closeVoiceMenu };
 function closeMenu() {
-  S.menu?.remove(); S.menu = null;
+  if (!S.menu) return;
+  S.menu.remove(); S.menu = null;
   if (S.away) { document.removeEventListener('pointerdown', S.away, true); S.away = null; }
   S.dock?.way.setAttribute('aria-expanded', 'false');
 }
@@ -267,14 +278,18 @@ function setMode(m) {
   if (m === 'wake' || m === 'live') listenAgain();
 }
 function keys() {
+  let held = false;
   document.addEventListener('keydown', e => {
     if ((e.key !== 'v' && e.key !== 'V') || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
     if (e.target && e.target.closest && e.target.closest('input,textarea,select,[contenteditable]')) return;
-    if (S.mode !== 'hold' || S.dock.mic.disabled) return;
-    e.preventDefault(); unlock({ synth: true }); press();
+    if (S.mode !== 'hold' || S.dock.mic.disabled || !S.app.player?.active || S.app.mapOpen ||
+        S.app.custOpen || actionAt(e.code) || document.querySelector('.modal-back:not(.hidden,.floating)')) return;
+    held = true; e.preventDefault(); e.stopPropagation(); unlock({ synth: true }); press();
   }, true);
   document.addEventListener('keyup', e => {
-    if ((e.key === 'v' || e.key === 'V') && S.mode === 'hold') { e.preventDefault(); release(); }
+    if (!held || (e.key !== 'v' && e.key !== 'V')) return;
+    held = false;
+    if (S.mode === 'hold') { e.preventDefault(); release(); }
   }, true);
 }
 

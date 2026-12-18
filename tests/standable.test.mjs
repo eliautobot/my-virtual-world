@@ -13,13 +13,14 @@ test('standing heights: surfaces below backs and screens; a jump clears a table 
   assert.equal(itemTop('bench'), 0.48);
   assert.equal(itemTop('desk'), 0.76);
   assert.equal(itemTop('bookshelf'), 2.0, 'no override: the full height');
-  assert.ok(JUMP_PEAK > 1.05 && JUMP_PEAK < 1.2, 'a jump lifts the feet about a metre');
+  assert.ok(JUMP_PEAK > itemTop('desk') && JUMP_PEAK + STEP <= 1.20, 'lower arc, even including step allowance');
+  assert.ok(JUMP_PEAK + STEP >= itemTop('standing_desk'), 'can still reach high surfaces');
   const items = [{ t: 'bench', x: 0, z: 0, r: 0 }, { t: 'bookshelf', x: 3, z: 0, r: 0 }];
   assert.equal(topUnder(items, 0, 0, 0.1), 0.48);
   assert.equal(topUnder(items, 0, 0, 0.1, 0.3), -Infinity, 'out of reach from the ground');
   assert.equal(tallUnder(items, 0, 0, 0.1, 0), true, 'walks into the bench from the ground');
   assert.equal(tallUnder(items, 0, 0, 0.1, 0.48 - STEP + 0.01), false, 'steps onto it from high enough');
-  assert.equal(tallUnder(items, 3, 0, 0.1, 1.08), true, 'a shelf stays a wall at the top of a jump');
+  assert.equal(tallUnder(items, 3, 0, 0.1, JUMP_PEAK), true, 'a shelf stays a wall at the top of a jump');
 });
 
 test('the server accepts a player on top of a bench or a desk, not inside it, not on a shelf', async () => {
@@ -62,7 +63,8 @@ test('parks: hedges are jumped over, gate posts are not; the fountain has a rim 
   assert.equal(parkEdgeTop(hw, hd, PARK_EDGE.gap, hd - e, 0.1), 1.35, 'a gate post');
   assert.equal(parkEdgeTop(hw, hd, 0, hd - e, 0.1), 0, 'the gate');
   assert.equal(parkEdgeTop(hw, hd, 10, 5, 0.1), 0, 'inside');
-  assert.ok(0.97 < JUMP_PEAK && 1.35 > JUMP_PEAK, 'a jump clears a hedge, not a post');
+  // parkBlocked and supportY both compare the obstacle to feet + STEP.
+  assert.ok(PARK_EDGE.hedge < JUMP_PEAK + STEP && PARK_EDGE.postTop > JUMP_PEAK + STEP, 'a jump clears a hedge, not a post');
   const f = [{ t: 'fountain', x: 0, z: 0, r: 0 }];
   assert.equal(topUnder(f, 2.9, 0, 0.05), 0.56, 'the coping');
   assert.equal(topUnder(f, 2.0, 0, 0.05), 0.1, 'the pool floor');
@@ -124,6 +126,11 @@ test('swim clips, the mended walk and run, the holding, doing and eating clips: 
   for (const c of list.clips) {
     assert.ok(TRIPO_CLIPS.includes(c.name));
     if (c.hold) assert.ok(Object.values(OLD_TO_TRIPO).includes(c.name) && TRIPO_FALLBACK[c.name], `${c.name}: played for some clip, with a stand-in`);
-    else assert.equal(OLD_TO_TRIPO[c.name], c.name);
+    else if (c.name === 'run') {
+      // A supported rig now has three separate tracks. The repaired
+      // asset stays available as the fallback on all three.
+      assert.equal(OLD_TO_TRIPO.run, 'stride');
+      for (const pace of ['jog', 'run', 'sprint']) assert.equal(TRIPO_FALLBACK[OLD_TO_TRIPO[pace]], c.name);
+    } else assert.equal(OLD_TO_TRIPO[c.name], c.name);
   }
 });

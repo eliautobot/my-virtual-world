@@ -54,15 +54,15 @@ for (const s of inventory) {
         if (k === 'exhaust') {
           assert.ok(g.boundingBox.max.z < -1.5);
           assert.equal(ix.length, outlets[s.model] * 32 * 16 * 6);
-          assert.ok(finish.array.includes([0,6,1,9][tier]));
+          assert.ok(finish.array.includes([0,6,1,9,6,7,5][tier]));
         }
         g.dispose();
       }
     }
     assert.deepEqual(keys.sort(), Object.keys(kitStreams[s.model]).sort());
     assert.equal(new Set(Object.values(kitStreams[s.model])).size, keys.length);
-    for (let tail = 1; tail <= 3; tail++) for (let tier = 1; tier <= 3; tier++) {
-      const b = { ...build, nose: tier, sill: tier, wing: tier, hood: tier === 1 ? 1 : 2, tail, trim: 1 };
+    for (let tail = 1; tail <= 6; tail++) for (let tier = 1; tier <= 6; tier++) {
+      const b = { ...build, nose: tier, sill: tier, wing: tier, hood: tier, tail, trim: 1 };
       if (!s.ev) b.exhaust = tier;
       assert.ok(order(s, b));
       const kit = bodyKit(s, b);

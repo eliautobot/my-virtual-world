@@ -10,10 +10,10 @@ import { makeGrid } from '../../shared/city.js';
 import { corners } from '../../shared/geom.js';
 import { protectedWhy, growthAt, landOf } from '../../shared/coasts.js';
 import { WORLD_HALF } from '../../shared/island-chain.js';
-import { BRIDGE_DEPTH } from '../../shared/island-roads.js';
+import { IslandRoads, BRIDGE_DEPTH } from '../../shared/island-roads.js';
 import { decorCorners } from '../../shared/decor.js';
 import { CATALOG } from '../../shared/catalog.js';
-import { cityRoads, isCityRoad } from '../../shared/city-roads.js';
+import { cityRoads, isCityRoad, protectedStreets } from '../../shared/city-roads.js';
 import { modulesOf, padOf, inRect, roadEndOf, WORLD_KINDS } from '../../shared/world-modules.js';
 
 export const ROAD_ID = /^[a-z0-9][a-z0-9-]{0,47}$/;
@@ -25,7 +25,7 @@ export function normalizeRoad(input, profiles = DEFAULT_ROAD_PROFILES) {
   const id = String(input.id || ''), name = String(input.name ?? '').trim().slice(0, 60), profile = String(input.profile || '');
   if (!ROAD_ID.test(id)) return new Error('A road id is 1–48 lowercase letters, digits or dashes');
   if (isCityRoad(id)) return new Error("That id belongs to one of the city's streets");
-  if (!profiles[profile]) return new Error(`Unknown road type "${profile}"`);
+  if (!Object.hasOwn(profiles, profile)) return new Error(`Unknown road type "${profile}"`);
   if (!Array.isArray(input.pts) || input.pts.length < 2 || input.pts.length > MAX_POINTS) return new Error(`A road has 2 to ${MAX_POINTS} points`);
   const pts = [];
   for (const p of input.pts) {
@@ -34,6 +34,15 @@ export function normalizeRoad(input, profiles = DEFAULT_ROAD_PROFILES) {
     pts.push(r ? { x, z, r } : { x, z });
   }
   const out = { id, profile, name, closed: !!input.closed, pts };
+  if (input.speedMph != null) {
+    if (!Number.isInteger(input.speedMph) || input.speedMph < 10 || input.speedMph > 80) return new Error('Choose a speed between 10 and 80 mph.');
+    out.speedMph = input.speedMph;
+  }
+  if (input.reverse === true && profiles[profile].oneWay) out.reverse = true;
+  if (input.flyover === true) {
+    if (!profiles[profile].highway || out.closed || input.level != null) return new Error('A flyover needs an open highway or ramp outside a flat grid.');
+    out.flyover = true;
+  }
   // A grid's roads (the grid layout tool): one flat level for all of them (m) and the grid they belong to — the land
   // across the whole grid is levelled to it (shared/island-build.js gridPads), so its lots are level too.
   if (input.level !== undefined && input.level !== null) {
@@ -64,6 +73,13 @@ export function roadProblems(world, rec, { island = null, lots = [], profiles = 
   if (world.grid) for (const r of cityRoads(world.grid)) net.set(r);
   for (const r of world.roads || []) if (r.id !== rec.id && !isCityRoad(r.id)) { try { net.set(r); } catch { /* an older invalid road is left out */ } }
   try { net.set(rec); } catch (e) { return [e.message]; }
+  if (protectedStreets(world.grid)) {
+    for (const j of net.junctions()) {
+      if (!j.arms.some(a => a.id === rec.id)) continue;
+      const grid = new Set(j.arms.filter(a => isCityRoad(a.id)).map(a => a.id));
+      if (grid.size === 1) out.push('Use an existing junction at the city edge, not the middle of a block.');
+    }
+  }
   for (const p of net.validate()) if ((p.roads || []).includes(rec.id) || (p.junctions || []).some(k => k.split('@')[0].split('+').includes(rec.id))) out.push(p.message);
   const G = net.geometry(rec.id), pts = samplePolyline(G, 0, { maxChord: 4 }), g = makeGrid(world.grid), T = world.terrain;
   // The city's own streets serve the inside of the city; a road may start or end on its edge.
@@ -104,6 +120,16 @@ export function roadProblems(world, rec, { island = null, lots = [], profiles = 
     }
     if (deep > MAX_BRIDGE_DEPTH) out.push(`The water is ${deep.toFixed(0)} m deep there; bridges stand in water up to ${MAX_BRIDGE_DEPTH} m deep`);
     if (longest > MAX_BRIDGE_LENGTH) out.push(`That bridge would be ${(longest / 1609.34).toFixed(1)} miles long; bridges are at most ${(MAX_BRIDGE_LENGTH / 1609.34).toFixed(1)} miles`);
+  }
+  if (!out.length && net.all().some(r => r.flyover)) {
+    const crossings = net.crossings || [];
+    if (rec.flyover && !crossings.some(c => c.id === rec.id)) out.push('Draw a flyover across another road, or choose Ground.');
+    if (crossings.some(c => isCityRoad(c.below))) out.push('Keep flyovers outside the original city grid.');
+    if (!out.length && island?.dryGround) {
+      const built = new IslandRoads(net.all().filter(r => !isCityRoad(r.id)), (x, z) => island.dryGround(x, z),
+        { profiles, cityRect: T.cityStreets || T.city, seaLevel: T.seaLevel });
+      if (built.flyoverIssues.length) out.push(built.flyoverIssues[0].message);
+    }
   }
   // Buildings and lots in the road's way (its full width, sidewalks included).
   for (const B of world.buildings || []) {

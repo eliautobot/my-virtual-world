@@ -12,6 +12,7 @@ import { fitMouth } from './oral-cavity.js';
 import { crowdGroom } from './crowd-hair.js';
 import { finishHair } from '../builder/portrait-fibres.js';
 import { finishSkin, portraitSurface } from './portrait-skin.js';
+import { shoulderFit } from './shoulder-fit.js';
 import { packAppearance, defaultChar, isCustomChar } from '/shared/appearance.js';
 import { RIG_BATCHES, RIG_BODIES, normalizeRigSettings, rigBatchForKind } from '/shared/rigProfiles.js';
 import { crowdFitPlan, fitCrowdBuffer } from '/shared/crowd-fit.js';
@@ -22,8 +23,9 @@ import { crowdSplit } from '/shared/crowd-split.js';
 import { normalizeTuning, allowedParts, nextAllowed, pushOf, applyRig, FACE, TALK_CLIPS, SMILE_CLIPS, plantClips, IDLES, withClipFix } from '/shared/crowd-tuning.js';
 import { facePalette, previewExpression } from './face-director.js';
 import { marine, caustics } from './reef-light.js';
-import { swimRow } from './swim-poses.js';
-import { DiveSuits } from './char-dive.js';
+import { swimRow, DOCK_STAND } from './swim-poses.js';
+import { bareWaist, suitWaist } from './swim-waist.js';
+import { DiveSuits, hiddenChest } from './char-dive.js';
 import { CLIP_NAMES } from './anim.js';
 import { TRIPO_CLIPS, T, OLD_TO_TRIPO, TRIPO_FALLBACK, TRIPO_EXACT, speechTrack } from './charClips.js';
 import { COMMON, SKIN_GLSL, packClips } from './char-glsl.js';
@@ -328,11 +330,11 @@ function loadBase(kind) {
     // a clip this character lacks (its added frames missing or not yet made) plays as another, never as no frames at all
     TRIPO_CLIPS.forEach((n, k) => { if (len[k]) return; const f = T[TRIPO_FALLBACK[n]] ?? T.idle; off[k] = off[f]; len[k] = len[f] || len[T.idle]; });
     // the clips placed exactly against the body (charClips.js TRIPO_EXACT) play without the arm calibration: their length
-    // goes negative (char-glsl.js chRigK) — only when the character has them, not a stand-in
+    // goes negative (char-glsl.js chArmFit) — only when the character has them, not a stand-in
     for (const n of TRIPO_EXACT) if (clips.some(c => c.name === n)) len[T[n]] = -Math.abs(len[T[n]]);
     // where it holds things (tools/chars/extra-clips.mjs grips): only with its added frames, which the hold clips are
     const g0 = held || null, grips = g0 && head ? { ...g0, H: head } : g0;
-    return { man, lods, tex, anim: anim || (motion.motionBase ? motion : null), off, len, clip: packClips(off, len), grips };
+    return { man, lods, tex, fit: shoulderFit(motion), anim: anim || (motion.motionBase ? motion : null), off, len, clip: packClips(off, len), grips };
   })();
   return cache[kind];
 }
@@ -446,7 +448,7 @@ function loadCrowd(sex) {
     const grips = man.grips ? (man.head ? { ...man.grips, H: man.head } : man.grips) : null;
     // (the tints' references, linear: a part's vertex of key k is drawn × the resident's colour ÷ this)
     const tint = [new THREE.Vector3(1, 1, 1), ...man.keys.map(k => new THREE.Vector3(...man.tints[k]))];
-    const shared = { man, tex, anim, off, len, clip: packClips(off, len), grips, tint, feet: man.feet || null };
+    const shared = { man, tex, anim, fit: shoulderFit(anim), off, len, clip: packClips(off, len), grips, tint, feet: man.feet || null };
     const kinds = { [`crowd_${sex}`]: { ...shared, ...levels(man.parts.body[0].lods) } };
     for (const cat of CROWD_PARTS) (man.parts[cat] || []).forEach((p, n) => { kinds[`crowd_${sex}|${cat}|${n}`] = { ...shared, ...levels(p.lods), part: cat }; });
     return kinds;
@@ -543,6 +545,7 @@ varying vec4 vCol;
 mat4 charM;
 vec3 charRig;
 uniform vec3 uRig;
+uniform vec4 uArmL, uArmR;  // bind shoulder xyz, distance to wrist
 float charHide;
 float charLid;
 float charShrink;
@@ -777,9 +780,9 @@ void charCompute() {
     if (iMisc.x > 0.003) charM = charM * (1.0 - iMisc.x) + chSkin(int(iAnim.z + 0.5), iAnim.w) * iMisc.x;
   }
   charRig = vec3(0.0);
-  float rigK = chRigK(int(iAnim.x + 0.5));
-  if (iMisc.x > 0.003) rigK = mix(rigK, chRigK(int(iAnim.z + 0.5)), iMisc.x);
-  if (iMisc.z != -0.5 && charHide < 0.5 && rigK > 0.001 && dot(uRig, uRig) > 1e-9) {
+  vec4 fit = chFit(iAnim, iMisc.x, uRig);
+  // Live station / swimming rows have already solved the arms.
+  if (iMisc.z != -0.5 && charHide < 0.5 && dot(fit, fit) > 1e-12) {
     float wl = 0.0, wr = 0.0;
     for (int k = 0; k < 4; k++) {
       float jj = aJ[k], ww = aW[k];
@@ -789,7 +792,13 @@ void charCompute() {
     if (abs(sd) > 0.002) {
       mat4 cm = chBoneAt(int(iAnim.x + 0.5), iAnim.y, 13);
       if (iMisc.x > 0.003) cm = cm * (1.0 - iMisc.x) + chBoneAt(int(iAnim.z + 0.5), iAnim.w, 13) * iMisc.x;
-      charRig = mat3(cm) * vec3(sd * uRig.x, abs(sd) * uRig.y, abs(sd) * uRig.z) * rigK;
+      // A contact pose keeps its wrist fixed. Spread the small correction
+      // along the arm, not across a narrow strip of vertices at the elbow.
+      if (abs(fit.w) > 1e-7) {
+        vec4 arm = sd > 0.0 ? uArmL : uArmR;
+        fit.x += fit.w * (1.0 - smoothstep(0.18, 0.84, distance(position, arm.xyz) / arm.w));
+      }
+      charRig = mat3(cm) * vec3(sd * fit.x, abs(sd) * fit.yz);
     }
   }
 #ifndef CHAR_DEPTH
@@ -962,7 +971,8 @@ export class Characters {
     this.lidForce = { value: -1 };
     // Separate original A-pose and newer T-pose calibrations. Legacy aliases
     // still address Batch1 only; saved production profiles control each group.
-    const pair = () => ({ male: { value: new THREE.Vector3() }, female: { value: new THREE.Vector3() } });
+    const slot = () => ({ value: new THREE.Vector3(), baseX: { value: 0 } });
+    const pair = () => ({ male: slot(), female: slot() });
     this.rigBatchU = { batch1: pair(), batch2: pair() };
     this.rigU = this.rigBatchU.batch1;
     this.rigReady = this.loadRig();
@@ -1091,6 +1101,8 @@ export class Characters {
       const settings = normalizeRigSettings(j);
       for (const batch of RIG_BATCHES) for (const body of RIG_BODIES) {
         const p = settings.batches[batch][body];
+        // Replace the initial batch width, but keep any later slider delta.
+        this.rigBatchU[batch][body].baseX.value = p.width;
         this.setRig(body, p.width, p.height, p.forward, batch);
       }
       return settings;
@@ -1101,9 +1113,13 @@ export class Characters {
     const vc = !!d.man.vcol, tx = !!d.colorMap && !vc, cover = !depth && !mask && hidesSkin(kind);
     // Reuse the two free landmark channels; no new shader or instance data.
     const joints = cover && !d.part && d.anim?.bindPoints;
+    const rig = this.rigFor(kind, d);
     const U = {
       uAnim: { value: d.tex }, uClip: { value: d.clip }, uCabin: this.cabinRows?.uniform || { value: null },
-      uApp: this.appUniform, uIndoor: this.indoor, uNight: this.night, uRoom: this.roomU, uRoomMap: this.roomMap, uRoomXf: this.roomXf, uRoomBox: this.roomBox, uLightMap: this.lampMap, uLightRect: this.lampRect, uLightMap2: this.lampMap2, uLightRect2: this.lampRect2, uTime: this.uTime, uLidForce: this.lidForce, uRig: this.rigFor(kind, d),
+      uApp: this.appUniform, uIndoor: this.indoor, uNight: this.night, uRoom: this.roomU, uRoomMap: this.roomMap, uRoomXf: this.roomXf, uRoomBox: this.roomBox, uLightMap: this.lampMap, uLightRect: this.lampRect, uLightMap2: this.lampMap2, uLightRect2: this.lampRect2, uTime: this.uTime, uLidForce: this.lidForce, uRig: rig,
+      uBaseX: (d.fit && rig.baseX) || { value: 0 },
+      uWidths: { value: d.fit?.widths || new Float32Array(Math.ceil(d.len.length / 4) * 4) },
+      uArmL: { value: d.fit?.left || [0, 0, 0, 1] }, uArmR: { value: d.fit?.right || [0, 0, 0, 1] },
       uLand: { value: new THREE.Vector4(d.man.land.waist, d.man.land.neckY ?? d.man.land.neck,
         joints ? (joints[15][0] - joints[42][0]) * 0.315 : 0, joints ? joints[15][1] - 0.123 : 0) },
       uPush: this.pushUniform(kind, d), uTuck: this.tuckU, uHideCov: this.hideU, uSeatClips: this.seatClipsU, uSeatFix: { value: typeof seatFix === 'function' ? seatFix(d.man) : [0, 0, 0, 0] }, ...this.faceUniforms(), uEyeL: this.eyeUniform(kind, d, 0), uEyeR: this.eyeUniform(kind, d, 1),
@@ -1151,9 +1167,9 @@ export class Characters {
             float depth=uDiveSurface.x-diveP.y;
             if (depth>0.) {
               float sun=uWetSun.w*openWater(diveP);
-              float focus=reefSun(surfacePoint(diveP,depth),uDiveSurface.y);
+              float focus=reefSun(diveP);
               vec3 falloff=exp(-vec3(.082,.032,.014)*min(depth,26.));
-              outgoingLight *= mix(vec3(.19,.34,.42),falloff,.72)*(.57+sun*(.49+1.84*focus));
+              outgoingLight *= mix(vec3(.19,.34,.42),falloff,.72)*(.57+sun*(.56+1.34*focus));
             }
           }
           #include <opaque_fragment>`);
@@ -1621,6 +1637,8 @@ export class Characters {
       if (anim.bindPoints) poseCrowd(anim, sex, t);
       else applyRig(anim, t.rig?.[sex], withClipFix(sex, t.clips?.[sex]));
       installMotion(anim, d.man, d.grips, t, sex);
+      // Every garment, including the close pass, shares the body's table.
+      if (d.fit) shoulderFit(anim, d.fit);
       d.tex.needsUpdate = true;
     }
     return t;
@@ -1655,10 +1673,10 @@ export class Characters {
    * the palm, on the palm) where character `app` has it in MVW clip c at phase u — worked out on the CPU from the same
    * baked frames the shader skins with (the fishing line hangs off the rod's tip, the catch lies in the hands). side:
    * 'R' or 'L'. → [x, y, z] in the body's own frame (before its height, build and turn: bodyToWorld), or null while its
-   * model loads. (For the clips that play without the arm calibration — charClips.js TRIPO_EXACT — this is exact.)
+   * model loads. Include the same free-hand correction as the prop shader.
    */
   gripPoint(app, c, u, side, p = [0, 0, 0], out = [0, 0, 0]) {
-    const kd = this.kinds[app < this.kindOf.length ? this.kindOf[app] : 0], d = kd?.d, gr = d?.grips?.[side];
+    const kind = this.kindOf[app] ?? 0, d = this.kinds[kind]?.d, gr = d?.grips?.[side];
     if (!d || !gr || !d.tex?.image?.data) return null;
     const bone = (d._hand ??= (() => { const names = d.man.names.map(n => n.replace(/^mixamorig:/, '')); return { R: names.indexOf('RightHand'), L: names.indexOf('LeftHand') }; })())[side];
     const k = OLD2T[c] ?? 0, L = Math.abs(d.len[k]), n = Math.round(L), o = Math.round(d.off[k]);
@@ -1667,14 +1685,77 @@ export class Characters {
     // the grip point in the hand's bind space, then the hand's bone at the two frames either side, blended
     const gx = gr[0] * p[0] + gr[1] * p[1] + gr[2] * p[2] + gr[3], gy = gr[4] * p[0] + gr[5] * p[1] + gr[6] * p[2] + gr[7], gz = gr[8] * p[0] + gr[9] * p[1] + gr[10] * p[2] + gr[11];
     const data = d.tex.image.data, half = THREE.DataUtils.fromHalfFloat;
+    const rig = d.len[k] > 0 ? this.rigFor(KINDS[kind], d) : null;
+    const dx = rig ? (side === 'L' ? 1 : -1) * (rig.value.x + (d.fit ? d.fit.widths[k] - (rig.baseX?.value || 0) : 0)) : 0;
     out[0] = out[1] = out[2] = 0;
     for (const [fr, w] of [[o + (f0 % n), 1 - t], [o + ((f0 + 1) % n), t]]) {
+      if (rig) for (let r = 0; r < 3; r++) {
+        const j = (fr * 65 + 13) * 12 + r * 4;
+        out[r] += w * (half(data[j]) * dx + half(data[j + 1]) * rig.value.y + half(data[j + 2]) * rig.value.z);
+      }
       const i = (fr * 65 + bone) * 3;
       for (let r = 0; r < 3; r++) { const q = (i + r) * 4; out[r] += w * (half(data[q]) * gx + half(data[q + 1]) * gy + half(data[q + 2]) * gz + half(data[q + 3])); }
     }
     return out;
   }
+  // Carry the wearer's selected idle and its chest-space calibration
+  // through the last step, including the loaner suit and first person.
+  dockFrame(kind, app, pitch, clock) {
+    const [clip, rate] = this.idleFor(kind, app) || [T_IDLE, 1];
+    const d = this.kinds[kind].d;
+    if (!(d.len[clip] > 0)) return pitch;
+    const r = this.rigFor(KINDS[kind], d);
+    const dx = r.value.x + (d.fit ? d.fit.widths[clip] - (r.baseX?.value || 0) : 0);
+    const standing = { clip, phase: clock * rate, fit: [dx, r.value.y, r.value.z] };
+    return { ...pitch, standing };
+  }
+  /** Chest frame of the local diver, including a hidden first-person pose.
+   * Return the socket X of the wearer's right harness web in bind metres. */
+  diveChest(e,out) {
+    if(!e || (e.diveKit!=='scout' && e.diveKit!=='deep'))return null;
+    let kind=this.kindOf[e.app]??0;
+    if(!this.kinds[kind])kind=this.standInFor(kind);
+    const model=this.kinds[kind]?.d;
+    if(!model)return null;
+    const x=sexOf(KINDS[kind],model.man)==='f'?-.089:-.101;
+    for(let i=0;i<(this.suits?.n??0);i++){
+      const slot=this.suits.pool[i];
+      if(slot.app===e.app){
+        out.copy(slot.mesh.skeleton.bones[13].matrixWorld);
+        return x;
+      }
+    }
+    const prev=e.pclip??e.clip;
+    const pitch=e.swimTilt?.dock ? this.dockFrame(kind,e.app,e.swimTilt,e.pph??0) : e.swimTilt;
+    const ready=hiddenChest({
+      model,size:this.bodyScale(e.app),x:e.x,y:e.y,z:e.z,yaw:e.yaw,pitch,
+      name:CLIP_NAMES[e.clip],clip:OLD2T[e.clip],phase:e.ph,
+      previous:CLIP_NAMES[prev],prevClip:OLD2T[prev],prevPhase:e.pph??0,weight:pitch?.standing ? 0 : e.w??0
+    },out);
+    return ready?x:null;
+  }
+  /** The visible waist only. A culled first-person swimmer has no body to wrap. */
+  diveWaist(id) {
+    for (let i = 0; i < (this.suits?.n ?? 0); i++) {
+      const slot = this.suits.pool[i];
+      if (slot.app === id) return suitWaist(slot.mesh.skeleton.bones[13].matrixWorld, slot.kit);
+    }
+    const g = this.swimGrips?.get(id);
+    return g?.lumbar ? bareWaist(g, ...this.bodyScale(id)) : null;
+  }
   /** The visible palm this frame, from either the suit or a free diver's live row. */
+  // Unsuited swimmers use the same grip coordinates as a diver. Apply
+  // build to the hand position, never stretch the prop with the body.
+  meleeMount(id, side, out) {
+    const g = this.swimGrips?.get(id), mount = g?.['mount'+side];
+    if (!mount) return false;
+    const { base, thumb, forward } = mount;
+    const up = bodyToWorld(thumb, 1, 1, g.yaw, 0, 0, 0);
+    const normal = bodyToWorld(forward, 1, 1, g.yaw, 0, 0, 0);
+    const right = new THREE.Vector3().crossVectors(up, normal).normalize();
+    out.makeBasis(right, up, normal).setPosition(bodyToWorld(base, ...this.bodyScale(id), g.yaw, g.x, g.y, g.z));
+    return true;
+  }
   diveHand(app, out = new THREE.Vector3(), side = 'R') {
     const g = this.swimGrips?.get(app);
     if (g?.[side]) return bodyToWorld(g[side], ...this.bodyScale(app), g.yaw, g.x, g.y, g.z, out);
@@ -1698,6 +1779,7 @@ export class Characters {
       kind = this.standInFor(kind);
       if (kind < 0) return;
     }
+    if (swimTilt?.dock && CLIP_NAMES[cB] === 'idle') swimTilt = this.dockFrame(kind, app, swimTilt, pB);
     // A hooded diver takes the whole slot, even for a pre-dressed Studio
     // model. Do this before choosing crowd parts or submitting normal props.
     if (!ghost && !seatAngles && (diveKit === 'scout' || diveKit === 'deep')) {
@@ -1707,7 +1789,7 @@ export class Characters {
         model, kit: diveKit, female: sexOf(KINDS[kind], model.man) === 'f', app, lod: k, flags,
         shadows: this.shadows, size: this.bodyScale(app), x, y, z, yaw, pitch: swimTilt,
         name: CLIP_NAMES[cA], clip: OLD2T[cA], phase: pA,
-        previous: CLIP_NAMES[cB], prevClip: OLD2T[cB], prevPhase: pB, weight: w,
+        previous: CLIP_NAMES[cB], prevClip: OLD2T[cB], prevPhase: pB, weight: swimTilt?.standing ? 0 : w,
       })) return true;
     }
     // a crowd resident: drawn once all its parts are here (never a body without its clothes)
@@ -1736,7 +1818,9 @@ export class Characters {
     if (b === DANCE) b += app % 6;
     // standing idle: each builder body's own idles, one per resident (shared/crowd-tuning.js IDLES), played whole cycles
     // in the idle's time (its phase times as many of them as fit)
-    if (a === T_IDLE || b === T_IDLE) {
+    if (swimTilt?.standing) {
+      b = swimTilt.standing.clip; pB = swimTilt.standing.phase;
+    } else if (a === T_IDLE || b === T_IDLE) {
       const iv = this.idleFor(kind, app);
       if (iv) { if (a === T_IDLE) { a = iv[0]; pA *= iv[1]; } if (b === T_IDLE) { b = iv[0]; pB *= iv[1]; } }
     }
@@ -1753,13 +1837,20 @@ export class Characters {
     // swimming side of the crossfade is replaced; keep the other clip.
     if (!ghost && !seatAngles && !gesture && k < 2) {
       const first = CLIP_NAMES[cA], second = CLIP_NAMES[cB];
-      if (first?.startsWith('swim') || swimTilt?.boarding) {
-        const hands = swimTilt?.reload != null ? { x, y: y - .016, z, yaw } : null;
+      const dock = swimTilt?.standing;
+      if (dock && swimTilt.u >= DOCK_STAND) {
+        // Already standing: carry the selected idle and its uninterrupted
+        // phase through the end of the pull, even if movement is held.
+        a = b; pA = pB; w = 0;
+      } else if (first?.startsWith('swim') || swimTilt?.boarding) {
+        const waistOnly = swimTilt?.reload == null && !swimTilt?.melee;
+        const hands = !waistOnly || diveKit === 'free'
+          ? { x, y: y - .016, z, yaw, waistOnly, rootY: y, model: this.kinds[holder].d } : null;
         pA = swimRow(this.cabinRows, this.kinds[holder].d, first, pA, swimTilt, second, pB, w, hands);
-        if (pA < 0 && hands?.L) (this.swimGrips ??= new Map()).set(app, hands);
+        if (pA < 0 && hands?.lumbar) (this.swimGrips ??= new Map()).set(app, hands);
         if (pA < 0) {
           seatAngles = -.5;
-          if (second?.startsWith('swim') && pB >= 0) w = 0; // already blended in joint space
+          if (dock || (second?.startsWith('swim') && pB >= 0)) w = 0; // already blended in joint space
         }
       } else if (w > .003 && second?.startsWith('swim')) {
         pB = swimRow(this.cabinRows, this.kinds[holder].d, second, pB);

@@ -1,6 +1,7 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
 // Repair the sampled poses, not each visible instance. This runs once per animation
 // texture (and on a Studio re-pose); body parts, props and all LODs share the result.
+import { GAITS, GAIT_FRAMES, gaitRig, LEAPS, LEAP_FRAMES, leapFrame } from './foot-motion.js';
 import { SPEECH, SPEECH_SECONDS, STANDING_SPEECH, applyRig, pivot, halfValues, toHalf } from './crowd-tuning.js';
 import { BITE_TIP, BOTH_CENTER, BOTH_R, BOTH_LIFT, toolTip, TABLE_TOP, DISH_AHEAD, WRIST_MAX } from './eating.js';
 import { BOOK_HANDS, PHONE_HAND, thingFrame, pointOf, dirOf } from './held.js';
@@ -260,6 +261,60 @@ function soften(data, J, c, rest) {
   }
 }
 
+// Three fast 12 Hz dances swing through nearly 90° in one sample.
+// A straight shader blend contracts a rotating link by 1-cos(angle/2).
+// Add its rigid halfway pose at load time, keeping the beat and every
+// original key. Reuse the first pair of slots; nothing else moves.
+function dancePlan(anim, original, J) {
+  const clips = ['dance_01', 'dance_02', 'dance_03'].map(n => original.get(n));
+  if (!clips.every((c, i) => c?.len === 144 && c.off === clips[0].off + i * c.len)) return null;
+  const start = clips[0].off, end = start + 2 * clips[0].len;
+  if (anim.clips.some(c => !clips.includes(c) && c.off < end && c.off + c.len > start)) return null;
+  const joints = J.slice();
+  for (const [j, parent] of danceLinks) {
+    if (j === 0) continue;
+    joints[j] ??= pivot(anim.data, anim.frames, 65, j, parent);
+    if (!(len(joints[j]) < 4 && len(joints[j]) > .01)) return null;
+  }
+  joints[0] ??= scale(add(joints[1], joints[6]), .5);
+  return { clips, joints, extra: 4 * clips[0].len };
+}
+const danceLinks = [
+  [0], [1,0], [2,1], [3,2,5], [6,0], [7,6], [8,7,10],
+  [11,0], [12,11], [13,12], [14,13], [15,14], [16,15], [17,16,37],
+  [38,13], [39,38,40], [41,13], [42,41], [43,42], [44,43,64],
+];
+function fillDances(data, plan, tail, clips) {
+  const { clips: dances, joints } = plan;
+  const mid = [];
+  // Copy back to front: the first dance grows into the second one's
+  // old space only after that dance's samples have been copied out.
+  for (let k = dances.length - 1; k >= 0; k--) {
+    const c = dances[k], off = k ? tail + (k - 1) * 2 * c.len : c.off;
+    for (let i = c.len - 1; i >= 0; i--) {
+      const src = (c.off + i) * STRIDE;
+      data.copyWithin((off + 2 * i) * STRIDE, src, src + STRIDE);
+    }
+    for (let i = 0; i < c.len; i++) {
+      const a = pose(data, joints, off + 2 * i), b = pose(data, joints, off + 2 * ((i + 1) % c.len));
+      const out = pose(data, joints, off + 2 * i + 1);
+      for (const [j, parent, last] of danceLinks) {
+        const A = a.read(j), B = b.read(j), point = joints[j];
+        const at = j ? app(mid[parent], point) : mix(app(A, point), app(B, point), .5);
+        const rotation = mixFrame(A, B, .5);
+        const M = mid[j] = pin(rotation === A ? A.slice() : rotation, point, at);
+        out.put(j, M);
+        // Carry the already softened fingers and terminal joints rigidly.
+        if (last) {
+          const delta = mul(M, inv(A));
+          for (let h = j + 1; h <= last; h++) out.put(h, mul(delta, a.read(h)));
+        }
+      }
+    }
+    clips[clips.indexOf(c)] = { ...c, off, len: c.len * 2 };
+  }
+}
+
 function landmarks(anim) {
   const { names, bones, bindPoints, data, frames } = anim;
   const expected = { 13: 'Spine2', 15: 'LeftArm', 16: 'LeftForeArm', 17: 'LeftHand',
@@ -283,7 +338,19 @@ export function installMotion(anim, man, grips, tuning, sex) {
   if (!J || [16, 17, 43, 44].some(i => !(len(sub(J[i], J[i - 1])) > .05))) return false;
   const lips = mouth(man, J, sex), base = anim.frames, w = man.anim.w;
   const clips = SPEECH.map((name, i) => ({ name, dur: SPEECH_SECONDS, off: i * SAMPLES, len: SAMPLES }));
-  const frames = base + clips.length * SAMPLES, size = Math.ceil(frames * 65 * 3 / w) * w * 4;
+  const rest = pose(anim.data, J, stand.off);
+  const gait = gaitRig(anim, J, rest, original.get('run'), f => pose(anim.data, J, f), man);
+  const tracks = gait ? Object.entries(GAITS).map(([name, g], i) => ({
+    name, dur: g.dur, stride: g.stride, off: base + clips.length * SAMPLES + i * GAIT_FRAMES, len: GAIT_FRAMES,
+  })) : [];
+  const plan = dancePlan(anim, original, J);
+  const tail = base + clips.length * SAMPLES + tracks.length * GAIT_FRAMES;
+  // Keep the old bake on unusual packs near the WebGL 2 minimum height limit.
+  const dances = plan && (tail + plan.extra) * 65 * 3 <= w * 2048 ? plan : null;
+  const start = tail + (dances?.extra || 0);
+  const jumps = gait && (start + LEAPS.length * LEAP_FRAMES) * 65 * 3 <= w * 2048
+    ? LEAPS.map((name, i) => ({ name, off: start + i * LEAP_FRAMES, len: LEAP_FRAMES })) : [];
+  const frames = start + jumps.length * LEAP_FRAMES, size = Math.ceil(frames * 65 * 3 / w) * w * 4;
   if (anim.data.length !== size) {
     const data = new Uint16Array(size);
     data.set(anim.data.subarray(0, base * STRIDE)); anim.data = data;
@@ -307,7 +374,24 @@ export function installMotion(anim, man, grips, tuning, sex) {
       }
     }
   }
-  const rest = pose(data, J, stand.off);
+  // Only the repaired four-footfall walks have this contact timing.
+  if (gait && original.get('walk')?.mended) {
+    for (const name of ['walk', 'hold_walk', 'hold_walk_phone']) {
+      const c = original.get(name);
+      if (c?.len !== 56) continue;
+      for (let i = 0; i < c.len; i++) gait.walk(pose(data, J, c.off + i), i / c.len);
+    }
+  }
+  // The walk and the distance/footstep clocks cover four footfalls.
+  // Solve a left/right pair once and repeat it in the same allocation.
+  for (const c of tracks) {
+    const half = c.len / 2;
+    for (let i = 0; i < half; i++) gait.solve(pose(data, J, c.off + i), GAITS[c.name], i / c.len);
+    data.copyWithin((c.off + half) * STRIDE, c.off * STRIDE, (c.off + half) * STRIDE);
+  }
+  for (const [k, c] of jumps.entries()) {
+    for (let i = 0; i < c.len; i++) leapFrame(gait.solve, pose(data, J, c.off + i), k ? -1 : 1, i);
+  }
   for (const n of ['jump', 'dance_01', 'dance_02', 'dance_03']) {
     const c = original.get(n);
     if (c) soften(data, J, c, rest);
@@ -329,10 +413,11 @@ export function installMotion(anim, man, grips, tuning, sex) {
   // The source stance already includes the global turns. Apply only the
   // Studio edits to each newly generated track, never the posture twice.
   const edits = tuning?.clips?.[sex];
-  if (edits && SPEECH.some(n => edits[n])) applyRig({ ...anim, data: data.subarray(base * STRIDE), frames: frames - base, clips }, null, edits);
+  if (edits && SPEECH.some(n => edits[n])) applyRig({ ...anim, data: data.subarray(base * STRIDE), frames: clips.length * SAMPLES, clips }, null, edits);
   anim.motionBase = { frames: base, clips: anim.clips };
   anim.frames = frames;
-  anim.clips = [...anim.clips, ...clips.map(c => ({ ...c, off: c.off + base }))];
+  anim.clips = [...anim.clips, ...clips.map(c => ({ ...c, off: c.off + base })), ...tracks, ...jumps];
+  if (dances) fillDances(data, dances, tail, anim.clips);
   return true;
 }
 

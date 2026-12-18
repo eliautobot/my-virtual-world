@@ -3,9 +3,10 @@
 // gallery inexpensive; inspection uses smooth castings and much finer tooling.
 import * as T from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
-import { stock, glows, carSpec } from '../../../shared/garage.js';
+import { stock, glows, carSpec, brakeColour, castingSize } from '../../../shared/garage.js';
 import { foundation } from './garage-car.js';
 import { bodyKit, hasOutlet } from './garage-kits.js';
+import { castingGeometry } from './race-brakes.js';
 import { wheelFor } from './garage-wheels.js';
 const tau = 2 * Math.PI,
   pi = Math.PI,
@@ -30,6 +31,8 @@ export function partGeometry(row, close = true, spec = carSpec('z32'), build = s
     idx = [],
     rgb = [];
   const C = new T.Color();
+  // Anodised hardware and machined reliefs identify the alternate sets.
+  const hardware = [steel, alloy, brass, 0x477792, 0x9e5140, 0x94744a, 0x45424f][n];
   const N = k === 'turbo' ? (close ? 56 : 19) : close ? 64 : 22;
 
   function add(g, c, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) {
@@ -170,7 +173,7 @@ export function partGeometry(row, close = true, spec = carSpec('z32'), build = s
     add(single.clone(), steel, -0.565, 0, 0.01, 0, 0.12);
     add(single, steel, 0.565, 0, -0.01, 0, -0.12);
   } else if (k === 'turbo') {
-    volute(0.22, steel, 1, 1);
+    volute(0.22, n > 2 ? hardware : steel, 1, 1);
     volute(-0.716, 0x805847, 0.89, -1);
     axis(iron, 0, 0, -0.206, 0.572, 0.69);
     axis(steel, 0, 0, -0.148, 0.614, 0.083);
@@ -214,7 +217,7 @@ export function partGeometry(row, close = true, spec = carSpec('z32'), build = s
     ring(steel, 0, 0, 0.682, 0.594, 0.014);
     axis(black, 0, 0, 0.334, 0.469, 0.034);
     bolts(0, 0, 0.393, 0.738, 10, 0.036);
-    radial(n === 2 ? 18 : 14, (_, __, angle, i) => {
+    radial([14, 14, 18, 16, 12, 17, 15][n], (_, __, angle, i) => {
       surface(i % 2 ? steel : chrome, close ? 19 : 6, close ? 8 : 3, (u, v) => {
         const t = (i % 2 ? 0.24 : 0) + (i % 2 ? 0.76 : 1) * u;
         const r = 0.089 + t * 0.365,
@@ -289,7 +292,7 @@ export function partGeometry(row, close = true, spec = carSpec('z32'), build = s
       axis(brass, 0.584, 0.29, -0.255, 0.047, 0.065, 6, 0, -X);
     }
   } else if (k === 'supercharger') {
-    block(steel, 0, 0, -0.11, 1.86, 1.175, 1.91, 0.286);
+    block(n === 6 ? hardware : steel, 0, 0, -0.11, 1.86, 1.175, 1.91, 0.286);
     for (const j of sides) {
       axis(alloy, j * 0.417, 0, 0.824, 0.534, 0.22);
       axis(iron, j * 0.417, 0, 0.943, 0.472, 0.046);
@@ -327,8 +330,10 @@ export function partGeometry(row, close = true, spec = carSpec('z32'), build = s
       axis(steel, side * 0.411, 0, -1.131, 0.219, 0.057);
     }
     for (let i = 0; i < 6; i++) ring(steel, -0.417, 0, 1.37 + 0.037 * i, 0.345, 0.006);
-  } else if (k === 'brakes') {
-    const rotor = n === 2 ? 0x626871 : 0xb7bfc4;
+  } else if (k === 'brakes' || k === 'caliper' || k === 'caliperPaint') {
+    const setup = { ...build, [k]: n };
+    const kit = setup.brakes || 0;
+    const rotor = kit === 2 ? 0x626871 : 0xb7bfc4;
     axis(graphite, 0, 0, 0, 0.959, 0.165);
     radial(close ? 64 : 32, (_, __, a) =>
       block(steel, 0.931 * Math.cos(a), 0.931 * Math.sin(a), 0, 0.121, 0.032, 0.127, 0, a + 0.262)
@@ -346,7 +351,7 @@ export function partGeometry(row, close = true, spec = carSpec('z32'), build = s
       });
     }
     function inkColor() {
-      return n === 2 ? black : iron;
+      return kit === 2 ? black : iron;
     }
     axis(iron, 0, 0, -0.136, 0.5, 0.078);
     axis(steel, 0, 0, -0.172, 0.391, 0.039);
@@ -363,16 +368,10 @@ export function partGeometry(row, close = true, spec = carSpec('z32'), build = s
     ring(chrome, 0, 0, 0.286, 0.186, 0.012);
     axis(iron, 0, 0, 0.251, 0.176, 0.078);
     axis(black, 0, 0, 0.295, 0.145, 0.013);
-    const cal = n === 2 ? 0xe19821 : red;
-    for (const j of sides) {
-      block(cal, 0.82, 0, j * 0.213, 0.426, 1.135, 0.23, 0.104);
-      for (const y of [-0.329, 0, 0.329]) axis(cal, 0.771, y, j * 0.229, 0.187, 0.224, 18);
-    }
-    for (const j of sides) block(cal, 0.988, j * 0.42, 0, 0.23, 0.279, 0.595, 0.071, -j * 0.306);
-    block(cal, 1.023, 0, 0, 0.168, 0.302, 0.626, 0.064);
-    block(black, 0.855, 0, 0.349, 0.15, 0.58, 0.034, 0.019);
-    for (let i = 0; i < 3; i++) block(chrome, 0.855, -0.155 + i * 0.136, 0.37, 0.124, 0.056, 0.017, 0, 0.37);
-    for (const j of sides) axis(iron, 0.856, j * 0.464, 0.33, 0.038, 0.048, 6);
+    // The parts counter shows both banks straddling the full-size ventilated disc.
+    const casting = castingGeometry(castingSize(setup), brakeColour(spec.model, setup));
+    casting.scale(1 / 0.18, 1 / 0.18, 1 / 0.18);
+    add(casting, steel, 0, 0, 0, 0, -X);
   } else if (k === 'suspension') {
     axis(iron, 0, 0, 0, 0.142, 2.36, 32, 0, -X);
     axis(chrome, 0, 0.836, 0, 0.093, 0.87, 32, 0, -X);
@@ -384,21 +383,21 @@ export function partGeometry(row, close = true, spec = carSpec('z32'), build = s
     }
     for (let j = 0; j < 4; j++) axis(rubber, 0, 0.764 - j * 0.081, 0, 0.192, 0.067, 24, 0, X);
     const helix = [],
-      coils = n === 3 ? 6.36 : 7.8;
+      coils = [7.8, 7.8, 7.8, 6.36, 6.95, 7.39, 8.34][n];
     for (let i = 0; i <= 113; i++)
       helix.push([
         0.266 * Math.cos((i * tau * coils) / 113),
         -0.302 + (i * 1.171) / 113,
         0.266 * Math.sin((i * tau * coils) / 113),
       ]);
-    pipe(n === 2 ? red : n === 3 ? blue : brass, helix, 0.043, 238);
+    pipe([brass, brass, red, blue, steel, copper, graphite][n], helix, 0.043, 238);
     axis(steel, 0, 1.143, 0, 0.218, 0.088, 24, 0, X);
     axis(brass, 0, 1.224, 0, 0.081, 0.089, 6, 0, X);
     block(iron, 0, -1.187, 0, 0.282, 0.239, 0.228, 0.041);
     ring(graphite, 0, -1.358, 0, 0.174, 0.076);
     ring(chrome, 0, -1.358, 0.041, 0.106, 0.029);
     ring(steel, 0, -1.358, -0.041, 0.106, 0.029);
-  } else if (k === 'engine' && n === 1) {
+  } else if (k === 'engine' && (n === 1 || n === 4)) {
     // Paired cams with phased eccentric lobes, journals and toothed drive gears.
     for (const side of sides) {
       const y = side * 0.421;
@@ -412,14 +411,14 @@ export function partGeometry(row, close = true, spec = carSpec('z32'), build = s
         // Polished cam surface with a rounded nose, one lobe per valve.
         surface(steel, close ? 48 : 16, 1, (u, v) => {
           const t = tau * u,
-            r = 0.205 + 0.108 * Math.pow(Math.max(0, Math.cos(t - a)), 3);
+            r = 0.205 + (n === 4 ? 0.14 : 0.108) * Math.pow(Math.max(0, Math.cos(t - a)), 3);
           return [x + (v - 0.5) * 0.133, y + r * Math.cos(t), r * Math.sin(t)];
         });
         ring(iron, x - 0.126, y, 0, 0.191, 0.008, X);
       }
       const x = 1.371;
       axis(iron, x, y, 0, 0.345, 0.208, N, X);
-      axis(brass, x + 0.112, y, 0, 0.311, 0.041, 32, X);
+      axis(n === 4 ? hardware : brass, x + 0.112, y, 0, 0.311, 0.041, 32, X);
       axis(steel, x + 0.174, y, 0, 0.154, 0.134, 6, X);
       radial(26, (a, b, t) => block(steel, x, y + a * 0.352, b * 0.352, 0.17, 0.058, 0.058));
       radial(6, (a, b) => axis(black, x + 0.136, y + a * 0.22, b * 0.22, 0.054, 0.02, 16, X));
@@ -428,7 +427,7 @@ export function partGeometry(row, close = true, spec = carSpec('z32'), build = s
   } else if (k === 'engine') {
     // Forged piston and connecting rod, cut rings and visible wrist pin.
     const cyl = (c, y, r, l) => axis(c, 0, y, 0, r, l, N, 0, -X);
-    cyl(steel, 0.692, 0.598, 0.995);
+    cyl(n > 2 ? hardware : steel, 0.692, 0.598, 0.995);
     cyl(iron, 0.213, 0.522, 0.093);
     cyl(steel, 1.177, 0.58, 0.067);
     cyl(iron, 1.211, 0.413, 0.012);
@@ -450,13 +449,21 @@ export function partGeometry(row, close = true, spec = carSpec('z32'), build = s
       block(steel, j * 0.339, -1, 0, 0.153, 0.182, 0.226, 0.022);
       axis(graphite, j * 0.352, -1.124, 0, 0.071, 0.082, 6, 0, -X);
     }
-  } else if (k === 'intake' && n === 2) {
+  } else if (k === 'intake' && n === 3) {
+    // Replaceable panel, moulded perimeter seal and pleated filter media.
+    block(rubber, 0, 0, 0, 2.54, 1.61, 0.24, 0.107);
+    block(0x965232, 0, 0, 0.104, 2.36, 1.43, 0.086, 0.042);
+    for (let j = -13; j <= 13; j++)
+      block(0xe9bf79, j * 0.082, 0, 0.154, 0.06, 1.33, 0.183, 0.027);
+    for (const sign of sides) block(iron, 0, sign * 0.31, 0.239, 2.34, 0.037, 0.028);
+  } else if (k === 'intake' && (n === 2 || n === 5 || n === 6)) {
+    if (n === 6) block(hardware, 0, -0.371, -0.17, 3.1, 0.52, 0.74, 0.15);
     // Four radiused trumpets with machined bellmouths and a common throttle shaft.
     block(iron, 0, -0.406, 0, 2.984, 0.11, 0.866, 0.049);
     axis(chrome, 0, -0.127, 0.311, 0.024, 3.16, 16, X);
     for (let i = 0; i < 4; i++) {
       const x = (i - 1.5) * 0.733;
-      axis(steel, x, -0.19, 0, 0.296, 0.405, N, 0, -X);
+      axis(n > 2 ? hardware : steel, x, -0.19, 0, 0.296, 0.405, N, 0, -X);
       axis(iron, x, 0.006, 0, 0.277, 0.123, N, 0, -X);
       ring(brass, x, 0.052, 0, 0.272, 0.021, 0, X);
       profile(
@@ -490,7 +497,7 @@ export function partGeometry(row, close = true, spec = carSpec('z32'), build = s
   } else if (k === 'intake') {
     const pleats = close ? 72 : 30;
     radial(pleats, (c, s, a, i) => {
-      surface(i % 2 ? red : 0x8c2330, 2, 1, (u, v) => {
+      surface(i % 2 ? (n === 4 ? blue : red) : (n === 4 ? 0x172c40 : 0x8c2330), 2, 1, (u, v) => {
         const r = 0.684 - v * 0.216 - 0.053 * (u === 0.5 ? 0 : 1),
           angle = a + (u * tau) / pleats;
         return [Math.cos(angle) * r, v * 1.26, Math.sin(angle) * r];
@@ -513,7 +520,7 @@ export function partGeometry(row, close = true, spec = carSpec('z32'), build = s
     // Show the complete matching set, not a universal twin silencer.
     add(bodyKit(spec, { ...stock(spec), exhaust: n }), steel);
   } else if (k === 'exhaust') {
-    const m = n === 1 ? steel : n === 2 ? chrome : iron;
+    const m = [steel, steel, chrome, iron, graphite, copper, alloy][n];
     block(steel, 0, 0, -0.33, 1.857, 0.754, 1.354, 0.293);
     for (const j of sides) {
       block(alloy, 0, 0, -0.33 + j * 0.588, 1.864, 0.784, 0.096, 0.046);
@@ -565,7 +572,7 @@ export function partGeometry(row, close = true, spec = carSpec('z32'), build = s
   } else if (['gearbox', 'diff', 'bias'].includes(k)) {
     const gear = (x, y, z, r, count) => {
       axis(iron, x, y, z, r, 0.31, N);
-      ring(steel, x, y, z + 0.143, r * 0.86, 0.046);
+      ring(n >= 3 ? hardware : steel, x, y, z + 0.143, r * 0.86, 0.046);
       radial(count, (u, v, a) =>
         block(alloy, x + u * r, y + v * r, z, r * 0.16, (r * 3.77) / count, 0.349, 0, a, 0.19)
       );
@@ -573,7 +580,7 @@ export function partGeometry(row, close = true, spec = carSpec('z32'), build = s
         axis(steel, x, y, z + 0.194 * j, 0.273, 0.131);
         ring(brass, x, y, z + 0.25 * j, 0.234, 0.022);
         axis(graphite, x, y, z + 0.258 * j, 0.184, 0.026, 16);
-        radial(7, (a, b) => {
+        radial([7, 7, 7, 5, 6, 8, 9][n], (a, b) => {
           axis(black, x + r * 0.61 * a, y + r * 0.61 * b, z + 0.158 * j, r * 0.108, 0.013, 16);
         });
       }
@@ -593,7 +600,7 @@ export function partGeometry(row, close = true, spec = carSpec('z32'), build = s
     }
   } else if (k === 'handling' && close) {
     // Rack housing, pinion input, accordion boots and ball joints.
-    axis(steel, 0, 0, 0, 0.142, 1.859, N, X);
+    axis(n > 2 ? hardware : steel, 0, 0, 0, 0.142, 1.859, N, X);
     for (let i = -4; i <= 4; i++) ring(alloy, i * 0.164, 0, 0, 0.141, 0.009, X);
     for (const j of sides) {
       axis(iron, j * 0.598, 0, 0, 0.19, 0.122, N, X);
@@ -624,7 +631,7 @@ export function partGeometry(row, close = true, spec = carSpec('z32'), build = s
   } else if (k === 'handling') {
     ring(rubber, 0, 0, 0, 1, 0.102);
     ring(iron, 0, 0, -0.067, 1, 0.044);
-    block(red, 0, 1, 0, 0.09, 0.218, 0.196, 0.07);
+    block(n > 2 ? hardware : red, 0, 1, 0, 0.09, 0.218, 0.196, 0.07);
     for (const j of sides) {
       block(iron, 0.573 * j, 0, -0.042, 0.806, 0.196, 0.116, 0.04, 0.07 * j);
       block(steel, 0.533 * j, -0.049, 0.021, 0.54, 0.043, 0.029, 0.011, 0.07 * j);
@@ -636,7 +643,7 @@ export function partGeometry(row, close = true, spec = carSpec('z32'), build = s
     for (let i = -1; i <= 1; i++) block(alloy, i * 0.088, 0, 0.192, 0.042, 0.161, 0.022, 0, -0.324);
   } else if (k === 'motor') {
     ring(iron, 0, 0, 0, 0.836, 0.197);
-    ring(alloy, 0, 0, 0.124, 0.945, 0.059);
+    ring(n >= 3 ? hardware : alloy, 0, 0, 0.124, 0.945, 0.059);
     radial(24, (a, b, t) => {
       block(steel, a * 0.666, b * 0.666, 0, 0.292, 0.136, 0.669, 0.027, t);
       for (let l = -1; l <= 1; l++) {
@@ -659,8 +666,8 @@ export function partGeometry(row, close = true, spec = carSpec('z32'), build = s
     for (let i = 0; i < (pack ? 12 : 15); i++) {
       if (pack) {
         for (let j = -1; j <= 1; j++)
-          block(i % 2 ? 0x315480 : 0x406494, (i - 5.5) * 0.211, j * 0.339, 0.416, 0.197, 0.321, 0.114, 0.027);
-      } else block(alloy, (i - 7) * 0.101, 0.056, 0.453, 0.051, 0.853, 0.21, 0.012);
+          block(i % 2 ? 0x315480 : n >= 3 ? hardware : 0x406494, (i - 5.5) * 0.211, j * 0.339, 0.416, 0.197, 0.321, 0.114, 0.027);
+      } else block(n >= 3 ? hardware : alloy, (i - 7) * 0.101, 0.056, 0.453, 0.051, 0.853, 0.21, 0.012);
     }
     for (let j of sides) {
       for (const t of sides) axis(chrome, j * (w / 2 - 0.075), t * 0.532, 0.363, 0.041, 0.061, 6);
@@ -677,7 +684,7 @@ export function partGeometry(row, close = true, spec = carSpec('z32'), build = s
       const t = close ? 18 : 8;
       for (let i = 0; i < 1.56 * t; i++) {
         block(
-          (i + j) % 4 < 2 ? iron : graphite,
+          (i + j) % 4 < 2 ? [iron, iron, iron, 0x5b7888, 0x969fa8, 0x42434b, 0x443c36][n] : graphite,
           -0.916 + (i * 1.16) / t,
           -0.557 + (j * 1.16) / t,
           0.047,
@@ -738,7 +745,7 @@ export function partGeometry(row, close = true, spec = carSpec('z32'), build = s
       ring(iron, 0, 0, j * 0.328, 0.751, 0.007);
       ring(graphite, 0, 0, j * 0.317, 0.685, 0.012);
     }
-    const t = close ? 56 : 31;
+    const t = close ? [56, 56, 56, 56, 45, 52, 40][n] : [31, 31, 31, 31, 24, 29, 21][n];
     radial(t, (a, b, h) => {
       for (let j = -2; j <= 2; j++)
         block(
@@ -746,7 +753,7 @@ export function partGeometry(row, close = true, spec = carSpec('z32'), build = s
           a * 0.945,
           b * 0.945,
           j * 0.101,
-          n === 3 ? 0.082 : 0.039,
+          [0.039, 0.039, 0.039, 0.082, 0.033, 0.044, 0.022][n],
           5.45 / t,
           0.087,
           0,
@@ -795,7 +802,7 @@ export function makePart(row, close = true, spec, build) {
   const m = close
     ? new T.MeshStandardMaterial({
         metalness: ['tires', 'light', 'handling'].includes(row.asset) ? 0.1 : 0.56,
-        roughness: row.asset === 'finish' ? [0.72, 0.19][row.n - 1] : 0.307,
+        roughness: row.asset === 'finish' ? [0.72, 0.19, 0.94, 0.40, 0.135, 0.245][row.n - 1] : 0.307,
       })
     : new T.MeshPhongMaterial({ shininess: 42 });
   m.vertexColors = true;

@@ -4,7 +4,8 @@ import * as THREE from 'three';
 import { speciesOf } from '/shared/fish-species.js';
 import { fishAsset, fishGeometry, fishMaterial } from './fish-models.js';
 import { skinnedPack, coatsOf, motion } from './fauna-skinned.js';
-import { marine } from './reef-light.js';
+import { fitSwimmer, pelagicStroke } from './pelagic-strokes.js';
+import { wetSkin } from './animal-light.js';
 import { GU, uploadUsed } from './scene.js';
 
 const CAP = 12, LOADS = 2;
@@ -26,12 +27,14 @@ function usable(A) {
 function drawFor(id, A, parent) {
   const name = `pelagic-${id}`;
   if (usable(A)) {
-    const pack = skinnedPack(A, CAP, parent, name, coatsOf({}, A));
+    const code=pelagicStroke(id);
+    const pack = skinnedPack(A, CAP, parent, name, coatsOf({}, A),code?{code,fit:fitSwimmer}:null);
+    wetSkin(pack.meshes[0].material); // shared across all three LODs
     pack.end(); // a load can finish between frames, before any fish has been placed
     return { pack, meshes: pack.meshes, clips: A.man.clips, length: A.man.length, count: 0 };
   }
   // The game's built model already faces +Z. Keep its cached geometry and texture shared.
-  const mesh = new THREE.InstancedMesh(fishGeometry(id), fishMaterial(id).clone(), CAP);
+  const mesh = new THREE.InstancedMesh(fishGeometry(id), wetSkin(fishMaterial(id).clone()), CAP);
   mesh.name = name;
   mesh.count = 0;
   mesh.frustumCulled = mesh.visible = false;
@@ -87,7 +90,7 @@ export class PelagicModels {
     matrix.compose(pos.set(x, y, z), rotation, scale.setScalar(length / draw.length));
     if (draw.pack) {
       const clip = fast ? draw.clips.run : draw.clips.swim;
-      // The caller advances time. Pass absolute cycles with zero additional scene-clock rate.
+      // The caller supplies a phase even for the first frame after streaming.
       const duration = clip.frames / clip.fps;
       const cycles = (phaseSeconds % duration) / duration;
       const distance = pos.distanceTo(GU.uCamP.value) / length;
@@ -95,9 +98,18 @@ export class PelagicModels {
         // Keep the same point in the tailbeat on transitions. Never attach
         // animation state to a draw slot: a neighbour may take it next frame.
         const st=fish.poseState??={},now=GU.uTime.value;
-        const hz=fish.tempo/duration*THREE.MathUtils.clamp(1.18/length**.36,.49,1.43);
+        // A fade changes draw size, not the animal's stroke frequency.
+        // Carry the tempo through the crossfade: switching clips changes
+        // stroke amplitude, not the speed of the beat in a single frame.
+        const {swim,run}=draw.clips;
+        const burst=THREE.MathUtils.smoothstep(fish.effort,.38,.82);
+        const rate=THREE.MathUtils.lerp(swim.fps/swim.frames,run.fps/run.frames,burst);
+        const hz=fish.tempo*rate*THREE.MathUtils.clamp(1.18/(fish.span||length)**.36,.49,1.43);
         const phase=st.init?st.off+now*st.rate:cycles;
-        motion(st,fast?2:6,hz,now,phase,.16);
+        // Freeze the actual clip, including the outgoing half of a blend.
+        const dead=fish.battle?.dead;
+        motion(st,dead && st.init?st.mode:fast?2:6,dead?0:hz,now,phase,.16);
+        if(dead)st.prev=null;
         st.fish=fish;
         draw.pack.put(matrix,0,st.off,st.rate,st.mode,distance,st.prev,true,null,st);
         st.fish=null;
@@ -108,15 +120,11 @@ export class PelagicModels {
   }
 
   end() {
-    // Leave scene fog and the skinning shader intact. Tint only our material, not the shared painting.
-    const depth = Math.max(0, marine.uDiveSurface.value.x - GU.uCamP.value.y);
-    const light = Math.exp(-depth / 18);
     for (const draw of this.draws.values()) {
       if (!draw) continue;
-      const mesh = draw.meshes[0];
-      if (draw.count) mesh.material.color.setRGB(.22 + .78 * light, .56 + .44 * light, .76 + .24 * light);
       if (draw.pack) draw.pack.end();
       else {
+        const mesh = draw.meshes[0];
         mesh.count = draw.count;
         mesh.visible = mesh.count > 0;
         if (mesh.visible) uploadUsed(mesh.instanceMatrix, mesh.count);

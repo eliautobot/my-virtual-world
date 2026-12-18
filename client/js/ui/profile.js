@@ -23,7 +23,7 @@ async function load() {
   if (!catalog) catalog = await getJSON('/api/play');
   return catalog;
 }
-function close() { if (!M) return; M.el.remove(); M = null; if (app.cam) app.cam.keysEnabled = true; }
+function close() { if (!M) return; M.el.remove(); if (app.cam) app.cam.keysEnabled = M.camKeys; M = null; }
 
 /** Opens a player's profile (the own one without an id). */
 export async function open(id = null, tab = 'badges') {
@@ -31,7 +31,7 @@ export async function open(id = null, tab = 'badges') {
   close();
   const el = document.body.appendChild(h(`<div class="modal-back pf-scrim"><div class="panel pf" role="dialog" aria-modal="true" aria-label="Player profile">
     <button class="btn small pf-x" title="Close (Esc)">✕</button><div class="pf-body"><p class="hint">Loading…</p></div></div></div>`));
-  M = { el, id, tab, view: 'profile', reload: () => render() };
+  M = { el, id, tab, camKeys: app.cam?.keysEnabled, view: 'profile', reload: () => render() };
   if (app.cam) app.cam.keysEnabled = false;
   el.addEventListener('pointerdown', e => { if (e.target === el) close(); });
   el.addEventListener('keydown', e => { if (e.key !== 'Escape') e.stopPropagation(); });

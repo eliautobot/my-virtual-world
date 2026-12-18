@@ -2,17 +2,83 @@
 import * as THREE from 'three';
 import { GU } from './scene.js';
 import { caustics, marine } from './reef-light.js';
+import { animalLight } from './animal-light.js';
 
-// One program across all batches. Instance colour carries rhythm, rate and tint.
+import { bend, bladeRelief, meadowFlow, ribbonRelief, quartz, tissue } from './biome-light.js';
+import { microRelief } from './reef-relief.js';
+import { geology } from './seabed.js';
+import { bedForm } from './bed-form.js';
+import { groundNoise } from './ground-detail.js';
+
+// Instance colour carries rhythm, rate and tint.
 import { strokes, pearlescence } from './reef-strokes.js';
 
+// Atlas and procedural LODs have the same optical response. Keep the
+// bell's translucent rim and the scale pattern out of the habitat shader.
+function swimmerFragment(atlas){
+  return /* glsl */`
+    uniform float day, sea, immersed;
+    uniform vec3 waterColor;
+    uniform int style;
+    varying vec3 pigment, P, N;
+    varying float glow;
+    varying vec2 uvR;
+    ${atlas?'uniform sampler2D ink; varying vec2 inkUV; varying float surfaceGloss;':''}
+    ${animalLight}
+    void main(){
+      float depth=sea-P.y;
+      if(depth<.14)discard;
+      vec3 v=cameraPosition-P;
+      float d=length(v);
+      vec3 eye=v/max(.001,d);
+      vec3 n=normalize(N);
+      if(dot(n,eye)<0.)n=-n;
+      float edge=clamp(1.-dot(eye,n),0.,1.);
+      ${atlas?`
+        vec3 coat=texture2D(ink,inkUV,.31).rgb;
+        vec3 paint=pigment*coat;
+        ${pearlescence}
+      `:`
+        vec3 paint=pigment;
+        vec3 c=animalSkin(P,n,eye,depth,d,paint,.24,vec3(.83,.96,1.));
+        // Write a continuous bell into depth; simulate its translucent rim.
+        if(style==5){
+          float flutes=.5+.5*cos(12.*atan(uvR.y,uvR.x+.00001));
+          c=mix(c,waterColor,.19*(1.-edge))+.21*vec3(.21,.73,1.)*(flutes+edge*edge);
+        }
+      `}
+      c+=paint*glow;
+      if(immersed>.5){
+        c*=animalReturn(depth,d);
+        c=mix(c,waterColor,smoothstep(1.,mix(32.,52.,day),d));
+      }else{
+        vec3 trans=exp(-vec3(.20,.046,.023)*depth/max(.18,eye.y));
+        c=mix(vec3(.002,.07,.085)*(.12+.88*day),c,trans);
+      }
+      gl_FragColor=vec4(c,1.);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }`;
+}
+
 export function reefMaterial(sea, kind, diver, atlas=null) {
+  const swimmer=kind>=3 && kind<=8;
+  // The rock variant shares terrain noise. Its only other texture is
+  // the projected sunlight; animal, coral and particle batches don't pay.
+  const mineral=kind===0 || kind===11 || kind===14;
+  const garden=!atlas && [1,2,12,15,16,17].includes(kind);
+  const ribbon=kind===17,leaf=garden && (kind===1 || kind===12 || ribbon);
+  const varying=kind===14?'varying vec2 habit;':garden?'varying vec3 tissueP;':'';
   return new THREE.ShaderMaterial({
-    uniforms:{...marine,...(atlas?{ink:{value:atlas}}:{}),sea:{value:sea},style:{value:kind},diver, clock:GU.uTime,day:GU.uDay, immersed:GU.uUnder, waterColor:GU.uUnderCol},
-    side:THREE.DoubleSide, transparent:kind===9 || kind===10, depthWrite:kind!==9 && kind!==10,
+    uniforms:{...marine,...(mineral?{uCarveEye:{value:new THREE.Vector3()}}:{}),...(garden?{uBreeze:GU.uWind}:{}),...(mineral?{uGNoise:{value:groundNoise()}}:{}),...(atlas?{ink:{value:atlas}}:{}),sea:{value:sea},style:{value:kind},diver, clock:GU.uTime,day:GU.uDay, immersed:GU.uUnder, waterColor:GU.uUnderCol},
+    side:THREE.DoubleSide, transparent:kind===9, depthWrite:kind!==9,
     forceSinglePass:true,
     vertexShader:/* glsl */`
       uniform float clock;
+      ${kind===0||kind===11?bedForm+'uniform vec3 uCarveEye; varying vec3 vRockRest;':''}
+      ${varying}
+      ${garden?meadowFlow+'uniform vec4 uBreeze; uniform float sea;':''}
+      ${ribbon?'attribute vec3 aRibbon;':''}
       uniform vec3 diver;
       uniform int style;
       attribute vec3 color;
@@ -31,19 +97,11 @@ export function reefMaterial(sea, kind, diver, atlas=null) {
         float a=clock*rhythm.y+rhythm.x;
         ${atlas?strokes:`
         float w=shape.x;
-        float sway=sin(1.3*clock+rhythm.x+position.y*2.);
+        vec3 bentNormal=normal;
         float toucher=1.-smoothstep(.45,2.35,distance(m[3].xyz,diver));
-        if(style==12){
-          p.x+=w*(1.34*sway+.61*cos(.4*a));
-          p.z+=w*.85*sin(.76*clock+rhythm.x+p.y*4.);
-        } else if(style==1){ // rooted blades
-          p.x+=w*(.093*sway+.054*cos(.47*clock+rhythm.x));
-          p.z+=w*.051*sin(1.2*a+position.x*5.);
-        } else if(style==2){ // anemone retracts as a diver brushes past
-          p.x+=w*.095*sin(1.73*a+p.z*3.);
-          p.z+=w*.081*sin(2.*a+p.x*6.);
-          p.y*=1.-.61*toucher*w;
-        } else if(style==3 || style==8){
+        ${garden?(ribbon?'tissueP=aRibbon;':'tissueP=position*vec3(length(m[0].xyz),length(m[1].xyz),length(m[2].xyz));')+bend:''}
+        ${kind===14?'habit=vec2(w,smoothstep(.7,5.5,rhythm.x));':''}
+        if(style==3 || style==8){
           float tail=smoothstep(-.12,.59,-p.z);
           p.x+=style==8 ? .069*sin(a+p.z*10.)*(.59+tail) : (.017+.14*tail)*sin(a+p.z*4.8);
           p.y+=.053*w*cos(1.27*a);
@@ -62,24 +120,47 @@ export function reefMaterial(sea, kind, diver, atlas=null) {
           p.xz*=1.+w*.27*sin(a+p.y*6.);
           p.z+=p.y<0.?w*.07*sin(a+p.y*5.):w*.12*sin(a);
         }
-        vec3 bentNormal=normal;
         pigment=color*rhythm.z;
-        glow=shape.y*(.82+.25*sin(a*1.42+p.y*3.)+toucher*.61);
+        if(style==13){
+          // Separate colonies range from salmon to raspberry, retaining
+          // the ivory growth margins. Stony corals don't pulse or sway.
+          float pink=smoothstep(3.24,5.1,rhythm.x);
+          float tissue=smoothstep(.09,.48,color.r-color.b);
+          pigment=mix(pigment,pigment.rbg*vec3(.93,.91,.96),pink*tissue);
+        }
+        if(style==0 || style>=11 || style==1 || style==2){
+          // Rocks, ledges and plates are squeezed vertically at placement.
+          bentNormal/=max(vec3(.00001),vec3(dot(m[0].xyz,m[0].xyz),
+            dot(m[1].xyz,m[1].xyz),dot(m[2].xyz,m[2].xyz)));
+        }
+        glow=shape.y*${mineral?'1.':garden?'(.64+.13*sin(.83*a+p.y*2.)+.41*toucher)':'(.82+.25*sin(a*1.42+p.y*3.)+toucher*.61)'};
+        ${swimmer?'glow*=smoothstep(.24,.35,shape.y);':''}
         `}
         P=(m*vec4(p,1.)).xyz;
         N=normalize(mat3(m)*bentNormal);
+        ${kind===0||kind===11?`
+        vRockRest=P-cameraPosition;
+        float width=min(length(m[0].xyz),min(length(m[1].xyz),length(m[2].xyz)));
+        P+=N*(wallOffset(P,uCarveEye,width)*${kind===11?'.37':'1.'});`:''}
         uvR=position.xz;
         gl_Position=projectionMatrix*viewMatrix*vec4(P,1.);
       }`,
-    fragmentShader:/* glsl */`
+    fragmentShader:swimmer?swimmerFragment(atlas):/* glsl */`
       uniform float clock, day, sea, immersed;
+      ${kind===0||kind===11?'varying vec3 vRockRest;':''}
+      ${varying}
       uniform vec3 waterColor;
-      ${atlas?'uniform sampler2D ink; varying vec2 inkUV; varying float surfaceGloss;':''}
       uniform int style;
       varying vec3 pigment, P, N;
       varying float glow;
       varying vec2 uvR;
       ${caustics}
+      ${kind===13 || garden?microRelief:''}
+      ${ribbon?ribbonRelief:leaf?bladeRelief:''}
+      ${mineral?`
+      #define GD_NTEX
+      uniform sampler2D uGNoise;
+      ${geology}`:''}
       void main(){
         float depth=sea-P.y;
         if(depth<.14)discard;
@@ -88,58 +169,82 @@ export function reefMaterial(sea, kind, diver, atlas=null) {
         vec3 eye=v/max(.001,d);
         vec3 n=normalize(N);
         if(dot(n,eye)<0.)n=-n;
-        float edge=1.-max(0.,dot(eye,n)), sun=uWetSun.w*openWater(P)*exp(-depth*.053);
-        float sky=.26+.74*max(0.,dot(n,uWetSun.xyz));
-        float beam=1.-smoothstep(2.,11.,d);
-        float lace=d>22. ? 0. : reefSun(surfacePoint(P,depth),clock)*(1.-smoothstep(8.,22.,d));
-        vec3 paint=pigment${atlas?'*texture2D(ink,inkUV).rgb':''};
-        vec3 c=paint*(.067+.15*day+sky*sun*(1.18+1.32*lace)+(.17+sky*.36)*beam);
-        if(style==0 || style==11) {
-          float cracks=sin(13.*P.y+1.8*sin(P.x*2.7)+2.3*cos(P.z*1.7));
-          c*=.87+.11*cracks+.12*cos(P.x*19.+P.y*21.)*sin(P.z*29.+P.x*17.);
-        }
-        float deep=smoothstep(15.,53.,depth);
-        if(deep>0.) {
-          float lamp=headlamp(P);
-          c=mix(c,c*vec3(.18,.27,.48)+paint*lamp*(.28+.63*sky),deep);
-          if(style==0 || style==11) {
-            // Folded, mineral-streaked walls catch the diver's light. A tiny
-            // amount of reflected glow makes the far opening legible.
-            float veins=sin(.83*P.x+.9*P.z+2.2*P.y+1.46*sin(.78*P.z+P.y));
-            float ridge=sin(3.05*P.y+P.x+3.6*sin(.43*P.x+P.z));
-            float frost=smoothstep(.8,1.,veins)*smoothstep(.21,.89,ridge);
-            float heat=smoothstep(72.,94.,depth)*smoothstep(-.3,.44,cos(P.x*.031+P.z*.03));
-            vec3 bounce=mix(vec3(.08,.38,.51),vec3(.52,.109,.055),heat);
-            c+=deep*bounce*(.08+.10*sky+.058*veins+.026*ridge+.12*frost)*
-              (.33+lamp+.27*edge);
-            c+=pigment*lamp*(.74+.24*ridge);
-            if(style==11)c+=pigment*vec3(.23,.105,.046);
-          }
-        }
-        c+=paint*glow*(1.5-.72*sun);
-        c+=vec3(.02,.12,.15)*edge*edge*(.25+sun+glow);
-        float alpha=1.;
-        ${atlas?pearlescence:`
-        // The water underside is drawn in the transparent pass. Write a
-        // continuous bell into depth first and simulate its translucent rim.
-        if(style==5) {
-          float flutes=.5+.5*cos(12.*atan(uvR.y,uvR.x+.00001));
-          c=mix(c,waterColor,.19*(1.-edge))+.21*vec3(.21,.73,1.)*(flutes+edge*edge);
-        }
+        float exposure=openWater(P);
+        ${mineral?`
+        float heat=style==11?1.:caldera(P,depth);
+        Bed rock=outcrop(${kind===14?'P':'cameraPosition+vRockRest'},n,depth,length(fwidth(${kind===14?'P':'vRockRest'})),heat,exposure*(1.-smoothstep(13.,48.,depth)),clock);
+        n=bedNormal(n,rock.slope${kind===14?'*(1.-habit.x)':''});
+        `:''}
+        ${kind===13||garden?`
+        vec2 bumps=${leaf?'blade(tissueP)':`calyx(${garden?'tissueP':'P'},smoothstep(.054,.19,pigment.g-pigment.b),${kind===13?'true':'false'})`};
+        n=reliefNormal(n,P,bumps.x*${kind===13?'1.':kind===16||leaf?'.84':'.29'});
+        `:''}
+        if(dot(n,eye)<0.)n=normalize(n+(.015-dot(n,eye))*eye);
+        float edge=clamp(1.-dot(eye,n),0.,1.), sun=uWetSun.w*exposure*exp(-depth*.058);
+        float sky=.17+.83*max(0.,dot(n,uWetSun.xyz));
+        float lampLight=headlamp(P);
+        float beam=(1.-smoothstep(2.,11.,d))*(.35+.65*day)*
+          mix(1.,.11*uLamp, smoothstep(37.,105.,depth));
+        float bounce=mix(1.,.17,smoothstep(56.,246.,depth))*(.48+.52*exposure);
+        float lace=d>22. ? 0. : reefSun(P)*(1.-smoothstep(8.,22.,d));
+        vec3 paint=pigment;
+        ${mineral?`
+        // Keep contact shadows, exposed ledge lips and glassy growth
+        // tips from the vertex pigments; carry the joints through them.
+        vec3 deposit=rock.colour*(.51+1.58*sqrt(max(paint,vec3(0.))));
+        paint=mix(deposit,paint,${kind===14?'habit.x':'smoothstep(.08,.71,glow)'});
+        if(style==11)paint=mix(paint,pigment,.24);
+        `:''}
+        ${kind===13||garden?'paint*=bumps.y;':''}
+        float deep=smoothstep(14.,51.,depth);
+        float up=.49+.49*n.y;
+        vec3 scatter=mix(vec3(.27,.69,1.),vec3(.34,1.,.72),uProvince.x);
+        vec3 ambient=mix(vec3(.087,.071,.043),scatter*.39,up)*(.17+.83*day);
+        ambient*=mix(.23,1.,exposure);
+        ambient=mix(ambient,vec3(.013,.028,.076)*(.43+up)+
+          vec3(.12,.022,.005)*uProvince.w*(1.-up),deep);
+        ambient*=bounce;
+        ambient+=lampScatter(P,n)*smoothstep(48.,140.,depth);
+        vec3 daylight=mix(vec3(1.,.98,.83),scatter,smoothstep(2.,27.,depth));
+        vec3 direct=daylight*sun*sky*max(.12,1.54+1.59*lace);
+        // A broad overhead source, a soft low bounce and a warm, offset
+        // diver light reveal opposing faces instead of washing them flat.
+        vec3 incident=normalize(uLampOrigin-P+.00001);
+        float face=max(0.,dot(n,incident));
+        float lampGlint=max(0.,dot(n,normalize(incident+eye+.00001)));
+        float grazing=pow(edge,3.);
+        vec3 lampTone=vec3(1.,.91,.79)*lampLight;
+        vec3 emission=colonyLight(P,n);
+        vec3 c=paint*(ambient+direct+lampTone*(.14+1.18*face)+.31*beam*(.16+.84*day)+
+          emission*1.85);
+        c+=emission*(.045+.13*grazing);
+        // The same light reaches every surface but its reflected lobe
+        // depends on the finish. Resolve the highlight before emission.
+        float highlight=max(0.,dot(n,normalize(uWetSun.xyz+eye+.00001)));
+        ${mineral?`
+          float gloss=rock.polish;
+          float exponent=16.+49.*gloss;
+          float flash=pow(highlight,exponent);
+          c+=(.029+.27*gloss+.17*grazing)*(lampTone*pow(lampGlint,exponent)*face+daylight*flash*sun*sky);
+          // Local emission at the seams remains independent of the sun.
+          c+=incandescence(rock.ember)*(style==11?.14:.51);
+          c+=paint*(vec3(.06,.16,.24)*(.21+up)*bounce+vec3(.38,.073,.012)*heat*(1.-up));
+        `:`
+          c+=(.071+.21*grazing)*(lampTone*.64*pow(lampGlint,24.)+daylight*pow(highlight,29.)*sun);
         `}
+        c+=paint*glow*(1.61-.82*sun);
+        c+=vec3(.019,.092,.13)*grazing*(.12+sun+.75*lampLight+glow);
+        ${kind===14?'{'+quartz+'}':garden?tissue:''}
+        float alpha=1.;
         if(style==9) {
           alpha=(1.-smoothstep(.14,1.,length(uvR)))*.57;
           c=vec3(.003,.022,.04);
-        }
-        if(style==10) {
-          c=vec3(.23,.88,1.)*(.18+edge*edge*2.+1.64*pow(max(0.,n.y),8.));
-          alpha=.2+.61*edge;
         }
         if(immersed>.5){
           c*=exp(-mix(vec3(.076,.024,.009),vec3(.027,.024,.016),deep)*max(d-2.,0.));
           float fog=smoothstep(1.,mix(32.,52.,day),d);
           c=mix(c,waterColor,fog);
-          if(style==9 || style==10)alpha*=1.-fog;
+          if(style==9)alpha*=1.-fog;
         } else {
           vec3 trans=exp(-vec3(.20,.046,.023)*depth*(1.+1./max(.18,eye.y)));
           c=mix(vec3(.002,.07,.085)*(.12+.88*day),c,trans);

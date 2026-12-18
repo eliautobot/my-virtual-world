@@ -458,7 +458,7 @@ function frame(dt, t) {
   gpsFrame();
   app.waypoint?.update(M.waypoint);
   // the radar, ~20 times a second
-  if (!E.radar.classList.contains('hidden') && t - lastRadar > 0.05) {
+  if (!M.open && !E.radar.classList.contains('hidden') && t - lastRadar > 0.05) {
     lastRadar = t; needImage();
     const m = me(); if (!m) return;
     const r = E.radar.getBoundingClientRect(), W = r.width || 180, H = r.height || 180, dpr = Math.min(2, devicePixelRatio || 1);
@@ -473,8 +473,12 @@ function frame(dt, t) {
     if (M.waypoint) {
       const dx = (M.waypoint.x - m.x) * s, dz = (M.waypoint.z - m.z) * s, c = Math.cos(rot), sn = Math.sin(rot), px = dx * c - dz * sn, pz = dx * sn + dz * c;
       const lim = Math.min(W, H) / 2 - 8;
-      if (Math.max(Math.abs(px), Math.abs(pz)) > lim) {
-        const k = lim / Math.max(Math.abs(px), Math.abs(pz)), ctx = E.rctx;
+      // The dive compass has a circular edge, including at the diagonals.
+      const body = document.body.classList;
+      const radial = body.contains('underwater') && !body.contains('party-on-map');
+      const span = radial ? Math.hypot(px, pz) : Math.max(Math.abs(px), Math.abs(pz));
+      if (span > lim) {
+        const k = lim / span, ctx = E.rctx;
         ctx.save(); ctx.translate(W / 2 + px * k, H / 2 + pz * k); ctx.beginPath(); ctx.arc(0, 0, 6, 0, Math.PI * 2); ctx.fillStyle = PIN_COL; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = '#fff'; ctx.stroke(); ctx.restore();
       }
     }

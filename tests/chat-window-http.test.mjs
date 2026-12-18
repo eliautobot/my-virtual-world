@@ -205,8 +205,13 @@ test('attachments: a document read as text, an image as an image; private to the
   const r = await owner.post('/api/providers/runs', { agent: A, session: sess.id, input: 'Watch this', attachments: [vid.id] });
   assert.equal(r.status, 415, r.text); assert.match(r.json.error, /can't take videos or recordings — clip\.mp4/);
   const old = await up(owner, 'old.doc', Buffer.from('legacy'));
-  const bad = await ended(owner, await send(owner, sess.id, '', { attachments: [old.id] }));
-  assert.equal(bad.status, 'error'); assert.match(bad.error, /Save it as \.docx/);
+  // Unsupported files must never start a run or submit the rest of the prompt.
+  const calls = seen.length;
+  const bad = await owner.post('/api/providers/runs',{agent:A,session:sess.id,input:'',attachments:[old.id]});
+  assert.equal(bad.status,415); assert.match(bad.json.error, /Save it as \.docx/);
+  const zip = await up(owner,'scene.zip', Buffer.from('PK'));
+  const z = await owner.post('/api/providers/runs',{agent:A,session:sess.id,input:'Read that archive',attachments:[zip.id]});
+  assert.equal(z.status,415); assert.equal(z.json.code,'unsupported_file'); assert.equal(seen.length,calls);
   // the Library's Delete: only the account's own; its chat goes on without it
   assert.equal((await ann.post('/api/chat/attachments/delete', { id: doc.id })).status, 404, 'not someone else\'s');
   const used = (await owner.get('/api/chat/attachments')).json.used;

@@ -373,7 +373,7 @@ class Precision {
     }
     return this.pending;
   }
-  bind(parts, build) {
+  bind(parts, build, wheels, clearBrake) {
     const street = parts.map((im) => im.geometry);
     let close,
       active = false,
@@ -394,6 +394,7 @@ class Precision {
           g.boundingBox = source.boundingBox;
           g.boundingSphere = source.boundingSphere;
           if (build) fitWing(g, i, build, shell.wing);
+          if (i === 1) clearBrake?.(g);
           return g;
         });
       }

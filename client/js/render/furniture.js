@@ -7,6 +7,7 @@ import * as THREE from 'three';
 import { nativeBuilder } from './furniture-finish.js';
 import { addWorkplace, receptionUse } from './furniture-workplace.js';
 import { addHome } from './furniture-home.js';
+import { outfitFixture } from './tackle-fixtures.js';
 import { addRetail } from './furniture-retail.js';
 import { addCommons, arcadeControls } from './furniture-commons.js';
 import { AD_ASSETS, INDOOR_SIGNS, stylesOf, parseSignGeoKey } from '/shared/signs.js';
@@ -1322,7 +1323,9 @@ export function fillKey(t, cuts) {
 function buildFurniture(type, slots) {
   const at = type.indexOf('#fill:'), cuts = at > 0 ? type.slice(at + 6).split(';').map(c => c.split(',').map(v => +v / 100)) : null;
   if (cuts) type = type.slice(0, at);
-  const fn = FURN_DEF[type] || signBuilder(type);
+  // The fixture key is shared by the idle instance and the interactive mesh in the shopper's hands.
+  const display = type.startsWith('outfit:') ? type.split(':') : null;
+  const fn = display ? f => outfitFixture(f, display[1], display[2], +display[3]) : FURN_DEF[type] || signBuilder(type);
   const f = cuts ? new CutFB(type, cuts) : FURN_DEF[type] ? new NativeFB(type) : new FB();
   if (slots) {
     f.useSlots = slots.map(s => s.slot);

@@ -31,7 +31,7 @@
 // - Off: its owner leaves the boat — at a dock it walks back up the pier with them; on a shore it steps off beside them —
 //   the rod is put away and it follows again.
 // Nothing here draws a simulation random number (its dice are its own: RNG by agent and trip).
-import { DiveTeam, DIVE_ACTIONS } from './dive-team.js';
+import { DiveTeam, DIVE_ACTIONS, DIVE_BUYS } from './dive-team.js';
 import { evalPlan } from '../sim/plan.js';
 import { A } from '../../shared/anims.js';
 import { USE_ID, USES } from '../../shared/catalog.js';
@@ -40,10 +40,10 @@ import { BOATS } from '../../shared/boat-model.js';
 import { DOCKS, dockDecks, deckTop } from '../../shared/dock-layout.js';
 import { toWorldAt, toFrame } from '../../shared/airport-layout.js';
 import { modulesOf } from '../../shared/world-modules.js';
-import { TRIP_BY_ID, groundAt, biteEvery } from '../../shared/fishing-trip.js';
+import { TRIP_BY_ID, groundAt, biteEvery, catchValue } from '../../shared/fishing-trip.js';
 import { kitFor, hourAt, AFTER_DUSK_MIN } from '../../shared/fishing.js';
-import { luresFor, LURE_BY_ID, TIDEGLASS } from '../../shared/fishing-gear.js';
-import { speciesOf, findOf, RARITY, valueOf } from '../../shared/fish-species.js';
+import { luresFor, LURE_BY_ID } from '../../shared/fishing-gear.js';
+import { speciesOf, findOf, RARITY } from '../../shared/fish-species.js';
 import { fightSetup, fightStep, botInput, minFightSeconds, FIGHT_DT, MAX_FIGHT_S } from '../../shared/fishing-fight.js';
 import { moduleLevel } from '../../shared/play.js';
 import { RNG } from '../../shared/rng.js';
@@ -535,18 +535,18 @@ export class FishingCrew {
     return { run: S.run, crew, people, players: S.players.size, choice: solo && !S.decided && crew.some(x => x.items > 0) ? ['keep', 'take'] : null, decided: S.decided };
   }
   /** One companion's tallies now: { agent, i, name, owner, fishing, phase, lure, thinking, fish (landed), kept, kg, value
-   *  (hundredths: the fish's worth as the player's page counts its own, shared/fish-species.js valueOf), best }. */
+   *  (hundredths: the fish's worth as the player's page counts its own, shared/fishing-trip.js catchValue), best }. */
   liveOf(m) {
     const run = this.play.runs.get(m.run.id), caught = run?.state?.caught || [];
     const kept = caught.filter(c => c.kept && c.species), best = kept.reduce((b, c) => (!b || c.kg > b.kg ? c : b), null);
     return { agent: m.agent, i: m.i, name: m.name, owner: m.owner, fishing: !!m.fishing, phase: m.phase, lure: m.lure || null, thinking: !!m.thinking, fish: caught.filter(c => c.species).length, kept: kept.length,
-      kg: Math.round(kept.reduce((a, c) => a + (c.kg || 0), 0) * 100) / 100, value: Math.round(kept.reduce((a, c) => a + valueOf(speciesOf(c.species), c.kg, c.u), 0) * 100), best: best ? { what: best.species, kg: best.kg } : null };
+      kg: Math.round(kept.reduce((a, c) => a + (c.kg || 0), 0) * 100) / 100, value: Math.round(kept.reduce((a, c) => a + catchValue(c), 0) * 100), best: best ? { what: best.species, kg: best.kg } : null };
   }
   /** A player's tallies on their run now (the same counts). */
   livePlayer(run) {
     const caught = run?.state?.caught || [], kept = caught.filter(c => c.kept && c.species), best = kept.reduce((b, c) => (!b || c.kg > b.kg ? c : b), null);
     return { account: run.account, name: this.nameOf(run.account), fish: caught.filter(c => c.species).length, kept: kept.length, kg: Math.round(kept.reduce((a, c) => a + (c.kg || 0), 0) * 100) / 100,
-      value: Math.round(kept.reduce((a, c) => a + valueOf(speciesOf(c.species), c.kg, c.u), 0) * 100), best: best ? { what: best.species, kg: best.kg } : null };
+      value: Math.round(kept.reduce((a, c) => a + catchValue(c), 0) * 100), best: best ? { what: best.species, kg: best.kg } : null };
   }
   /** Everyone fishing in session `root` now: { crew: the companions' tallies, players: the players' (the skipper's first) }. */
   liveSession(root) {
@@ -960,7 +960,12 @@ export class FishingCrew {
     }
     // bait and lures at a dock store, with its own money (what it holds of each said: an honest choice)
     if (st && this.angler?.buyForAgent) {
-      if(!this.dives.has(rec.id))out.push({key:'buy_dive',kind:'buy_dive',label:DIVE_ACTIONS.buy_dive,where:{x:st.b.x,z:st.b.z,ctx:CTX_OUT,place:'Dock store'},cost:TIDEGLASS.price*100,effects:{},d:Math.round(st.d),withLeader:false});
+      const gear = this.angler.holds(-rec.id)?.gear;
+      for (const [kind, g] of Object.entries(DIVE_BUYS)) {
+        if (!a.ride && gear && !gear.has(g.id)) out.push({ key: kind, kind, label: DIVE_ACTIONS[kind],
+          where: { x: st.b.x, z: st.b.z, ctx: CTX_OUT, place: 'Dock store' },
+          cost: g.price * 100, effects: {}, d: Math.round(st.d), withLeader: false });
+      }
       for (const b of this.baitFor(rec.id, st.b)) out.push({ key: `buy:${b.id}`, kind: 'buy', label: `Buy ${b.pack} ${b.name} at ${clean(st.b.name || 'the Dock Store', 40)} for ${b.price} VC (${b.have ? `I have ${b.have}` : 'I have none of my own'})`, where: { x: st.b.x, z: st.b.z, ctx: CTX_OUT, place: st.b.name || 'Dock Store' }, cost: Math.round(b.price * 100), effects: {}, withLeader: false, d: Math.round(st.d) });
     }
     return out;
@@ -975,6 +980,8 @@ export class FishingCrew {
   /** Buys a pack of `lure` at store B for agent id (its money, its owner's rules): → { ok, bought, n, paid, text }. */
   buyBait(agentId, i, B, lure, packs = 1) {
     let r;
+    // A bait order must not be able to stand in for a dive equipment purchase.
+    if (!Object.hasOwn(LURE_BY_ID, lure)) return { ok: false, why: 'not_found', text: 'No such bait' };
     try { r = this.angler.buyForAgent(agentId, B, { id: lure, packs }); }
     catch (e) {
       const text = e.code === 'approval_required' ? 'its owner must agree to that first' : e.code === 'funds' || /funds|enough/i.test(e.message) ? 'not enough money' : e.message || 'it could not buy that';
@@ -1061,7 +1068,7 @@ export class FishingCrew {
       return { ok: true, action, text: `${name} will buy bait at the next dock store you go to`, brain: 'you said yes to buying bait: you are not at a dock store now — you buy some (with your own money) as soon as you are at one; you hold no bait you bought yet, so don\'t say you do' };
     }
     if(Object.hasOwn(DIVE_ACTIONS,action)){
-      if (P.account.id !== this.angler?.econ?.agentOwner(rec.id) && action === 'buy_dive')
+      if (Object.hasOwn(DIVE_BUYS, action) && P.account.id !== this.angler?.econ?.agentOwner(rec.id))
         return {ok:false,action,text:'Only the owner can request dive equipment purchases'};
       const r=this.dives.run(ctx,action);return {...r,action};
     }

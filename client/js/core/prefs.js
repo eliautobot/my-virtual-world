@@ -6,6 +6,7 @@
 // the device's current choice. Graphics quality stays with each device (ui.js). They are tier 0: no password entry.
 // Emits bus 'prefs' (names) when the account's values replace the device's.
 import { S, bus } from './state.js';
+import { applyBindings } from '../player/bindings.js';
 import { auth } from './auth.js';
 import { SOUND_DEFAULTS } from '/shared/sound-defaults.js';
 
@@ -63,6 +64,22 @@ const PREFS = {
   charDetail: { path: 'display.charDetail', get: () => local.get('mvw.charDetail') || 'auto', apply: v => { local.set('mvw.charDetail', v && v !== 'auto' ? v : null); bus.emit('display', 'charDetail'); } },
 };
 let syncedFor = null, syncing = null;
+let controlsFor = null;
+function adoptControls(id, raw) {
+  controlsFor = id;
+  applyBindings(raw);
+  bus.emit('controls');
+}
+export const controlsReady = () => !!auth.account && controlsFor === auth.account.id;
+// Save only a personal preference. Never inherit controls from the previous browser user.
+export async function saveControls(id, draft) {
+  if (!controlsReady() || auth.account.id !== id) throw Error('Account changed');
+  const raw = JSON.stringify(draft);
+  const result = await auth.call('/api/account/settings', {values:{'play.controls':raw}});
+  if (auth.account?.id !== id || result.settings?.find(x => x.path === 'play.controls')?.value !== raw)
+    throw Error('Could not verify controls');
+  adoptControls(id,raw);
+}
 const homeKey = () => (auth.account ? `mw.home.${auth.account.id}` : 'mw.home');
 
 /** A preference's current value on this device. */
@@ -93,6 +110,8 @@ async function sync() {
     const r = await fetch('/api/account/settings', { cache: 'no-store' });
     if (!r.ok || !auth.account || auth.account.id !== id) return;
     const rows = new Map((await r.json()).settings.map(x => [x.path, x]));
+    if (auth.account?.id !== id) return;
+    if (rows.has('play.controls')) adoptControls(id, rows.get('play.controls').value);
     const changed = [], missing = {};
     for (const [name, d] of Object.entries(PREFS)) {
       const row = rows.get(d.path);
@@ -113,6 +132,7 @@ const wanted = me => !!(me && me.account && me.caps && me.caps['account.self'] &
 
 export async function init() {
   bus.on('auth', me => {
+    if (controlsFor != null && me?.account?.id !== controlsFor) adoptControls(null,'');
     if (!me || !me.account) { syncedFor = null; return; }
     if (wanted(me)) sync();
   });

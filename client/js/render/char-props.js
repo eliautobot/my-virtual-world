@@ -434,7 +434,7 @@ export const onTable = sh => SHAPES[Math.floor(sh)]?.at === DESK;
 const TYPING = new Set([CLIP.sit_type, CLIP.stand_work].filter(c => c !== undefined));
 // hands busy or nothing held: talking at a table puts a drink down; lying, swimming, dancing hold nothing
 const TALKING = new Set([CLIP.sit_talk, CLIP.talk, CLIP.present].filter(c => c !== undefined));
-const EMPTY = new Set(['lie', 'swim', 'swim_idle', 'swim_under', 'dance', 'cheer', 'clap', 'wave', 'yoga', 'jump', 'run', 'jog', 'dj'].map(n => CLIP[n]).filter(c => c !== undefined));
+const EMPTY = new Set(['lie', 'swim', 'swim_idle', 'swim_under', 'dance', 'cheer', 'clap', 'wave', 'yoga', 'jump', 'run', 'jog', 'sprint', 'dj'].map(n => CLIP[n]).filter(c => c !== undefined));
 const SEATED = new Set(['sit', 'sit_type', 'sit_talk', 'sit_eat', 'sit_relax', 'sit_high', 'sit_play', 'sit_phone', 'sit_read', 'sit_drink', 'piano', 'drive'].map(n => CLIP[n]).filter(c => c !== undefined));
 const SHAPE_OF = new Uint8Array(256 * 16);
 for (let c = 0; c < 256; c++) for (let p = 0; p < 16; p++) SHAPE_OF[c * 16 + p] = pick(c, p);
@@ -627,9 +627,11 @@ void propCompute() {
     int side = aProp.y < 0.5 ? 0 : aProp.y < 1.5 ? 1 : 0;
     prM = prBone(int((side == 0 ? uBones.x : uBones.y) + 0.5)) * uGrip[side];
     // the rig's arm calibration (characters.js charCompute) moves a hand by its full amount
-    float rigK = chRigK(int(iAnim.x + 0.5));
-    if (iMisc.x > 0.003) rigK = mix(rigK, chRigK(int(iAnim.z + 0.5)), iMisc.x);
-    if (rigK > 0.001 && dot(uRig, uRig) > 1e-9) { float sd = side == 0 ? -1.0 : 1.0; prOff = mat3(prBone(int(uBones.z + 0.5))) * vec3(sd * uRig.x, uRig.y, uRig.z) * rigK; }
+    vec3 fit = chFit(iAnim, iMisc.x, uRig).xyz;
+    if (dot(fit, fit) > 1e-12) {
+      float sd = side == 0 ? -1.0 : 1.0;
+      prOff = mat3(prBone(int(uBones.z + 0.5))) * vec3(sd * fit.x, fit.yz);
+    }
     if (aProp.y > 2.5) { vec3 g = prM[3].xyz; prM = mat4(1.0); prM[3].xyz = g; }   // hanging: from the grip, upright
   } else { prM = mat4(1.0); prDesk = 1.0; }
 #ifndef CHAR_DEPTH
@@ -683,6 +685,8 @@ export class CharProps {
     const m4 = r => new THREE.Matrix4().set(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11], 0, 0, 0, 1);
     const U = {
       uAnim: { value: d.tex }, uClip: { value: d.clip }, uRig: rigU,
+      uBaseX: (d.fit && rigU.baseX) || { value: 0 },
+      uWidths: { value: d.fit?.widths || new Float32Array(Math.ceil(d.len.length / 4) * 4) },
       // (the head's frame: from the nights out's clips, venue-clips.json; without it what is worn shrinks to nothing)
       uGrip: { value: [m4(gr.R), m4(gr.L), gr.H ? m4(gr.H) : new THREE.Matrix4().makeScale(0, 0, 0)] }, uDesk: { value: new THREE.Vector3(...(gr.desk || [0, 0.755, 0.55])) },
       uBones: { value: new THREE.Vector3(bone('RightHand'), bone('LeftHand'), bone('Spine2')) }, uHead: { value: bone('Head') },

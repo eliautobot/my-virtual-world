@@ -6,51 +6,24 @@ import { GIANTS, migrants, den, patrol, occupied } from './abyss-ecology.js';
 import { clearSight, habitat, clamp } from './ocean-habitat.js';
 import { marineModel } from './marine-models.js';
 import { marine } from './reef-light.js';
-import { GU } from './scene.js';
+import { heatAt } from '../../../shared/ocean-basins.js';
+import { ventHeat,jetHeight } from './vent-flow.js';
+import { ventField } from './vent-volume.js';
+import { DiveLamp } from './dive-lamp.js';
+import { OctopusEscape } from './octopus-escape.js';
 
 const ray=new THREE.Vector3();
 const distance=(p,q)=>Math.hypot(p.x-q.x,p.y-q.y,p.z-q.z);
 const ease=(a,b,x)=>{const t=clamp((x-a)/(b-a),0,1);return t*t*(3-2*t);};
 
-// One transparent draw for rising mineral clouds and sparks. Stop them
-// against the actual depth buffer. The opaque core is part of the bed batch.
-function plume(parent){
-  const n=36*30,offset=new THREE.BufferAttribute(new Float32Array(n*3),3);
-  const g=new THREE.BufferGeometry();
-  g.setAttribute('position',offset);
-  const mat=new THREE.ShaderMaterial({transparent:true,depthWrite:false,
-    uniforms:{clock:GU.uTime},
-    vertexShader:`
-      uniform float clock;
-      varying float intensity,ember;
-      void main(){
-        float j=float(gl_VertexID),f=fract(.11*clock+fract(j*.618034));
-        float a=j*4.83+clock*.73;
-        vec3 p=position+vec3(cos(a)*(.22+f)+f*f*1.83,7.5*f,sin(a)*(.23+.85*f));
-        vec4 v=modelViewMatrix*vec4(p,1.);
-        gl_Position=projectionMatrix*v;
-        ember=step(.69,fract(j*.312));
-        gl_PointSize=clamp((1.-.92*ember)*(212.+712.*f)/max(.1,-v.z),1.,132.);
-        intensity=(1.-smoothstep(17.,39.,-v.z))*(1.-f)*(1.-f)*smoothstep(.02,.14,f)*smoothstep(.75,2.1,-v.z);
-      }`,
-    fragmentShader:`
-      varying float intensity,ember;
-      void main(){
-        float f=1.-smoothstep(.015,.5,length(gl_PointCoord-.5));
-        gl_FragColor=vec4(mix(vec3(.17,.081,.08),vec3(2.9,.39,.035),ember),intensity*f*(.25+.7*ember));
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-      }`});
-  const cloud=new THREE.Points(g,mat);cloud.frustumCulled=false;cloud.renderOrder=3;
-  parent.add(cloud);return cloud;
-}
-
 export class Expedition {
   constructor(life){
     this.life=life;
+    this.lamp=new DiveLamp(life);
+    this.escape=new OctopusEscape();
     this.models=new PelagicModels(life.group);
     this.giants={};
-    this.cloud=plume(life.group);
+    this.vents=[];
   }
   giant(kind,s,p,t,dt,d,diver) {
     const info=GIANTS[kind];
@@ -60,45 +33,76 @@ export class Expedition {
       o=this.giants[kind]=marineModel(kind,compact);
       this.life.group.add(o);
     }
-    if(!o.userData.ready || d>=(this.life.low?45:56))return;
-    const active=diver?1-ease(6,19,distance(diver,p)):0;
-    const interest=o.userData.interest=(o.userData.interest||0)+(active-(o.userData.interest||0))*(1-Math.exp(-dt*2.24));
-    // A nearby animal acknowledges the swimmer without spinning on the spot.
+    const range=this.life.low?45:56;
+    const override=o.diveFish?.site===s.id && o.diveFish.battle?.pose;
+    const escaping=kind==='octopus' && this.escape.lane && !override;
+    if(!o.userData.ready || d>=range && !escaping)return;
+    const active=diver?1-ease(6,19,distance(diver,override || (escaping?o.position:p))):0;
+    const state=o.userData;
+    const tracking=state.site===s.id && t-state.seen<.5;
+    const prior=tracking?state.interest:0;
+    const interest=state.interest=prior+(active-prior)*(1-Math.exp(-dt*2.24));
+    // Look partway towards the diver; passing directly behind the body
+    // should not make the animal pivot through half a revolution.
     let yaw=p.yaw;
     if(diver && kind!=='squid') {
       const turn=Math.atan2(diver.x-p.x,diver.z-p.z)-yaw;
-      yaw+=Math.atan2(Math.sin(turn),Math.cos(turn))*interest;
+      yaw+=Math.sin(turn)*interest*(kind==='crab'?.32:.48-.36*p.drive);
     }
-    const previous=o.userData.yaw;
-    if(o.userData.site===s.id && previous!=null){
-      const delta=Math.atan2(Math.sin(yaw-previous),Math.cos(yaw-previous));
-      yaw=previous+clamp(delta,-dt*1.24,dt*1.24);
+    if(tracking && kind!=='squid'){
+      const delta=Math.atan2(Math.sin(yaw-state.yaw),Math.cos(yaw-state.yaw));
+      const limit=kind==='crab'?.32:.43;
+      yaw=state.yaw+clamp(delta*(1-Math.exp(-dt*4.3)),-dt*limit,dt*limit);
     }
-    o.userData.yaw=yaw;o.userData.site=s.id;
+    state.yaw=yaw;state.site=s.id;state.seen=t;
     // Align the legs to the bottom after turning towards a diver, not
     // to the original patrol heading. Sample across the full stance.
     if(kind==='crab'){
       const ground=this.life.atlas.ground;
       const slope=(dx,dz)=>(ground.height(p.x+dx,p.z+dz)-ground.height(p.x-dx,p.z-dz))/8;
       const dx=4*Math.sin(yaw),dz=4*Math.cos(yaw);
-      p.pitch=-Math.atan(slope(dx,dz));
-      p.roll=Math.atan(slope(dz,-dx)*Math.cos(p.pitch));
+      const pitch=clamp(-Math.atan(slope(dx,dz)),-.48,.48);
+      const roll=clamp(Math.atan(slope(dz,-dx)*Math.cos(pitch)),-.48,.48);
+      const blend=1-Math.exp(-dt*3.6);
+      p.pitch=state.pitch=tracking?state.pitch+blend*(pitch-state.pitch):pitch;
+      p.roll=state.roll=tracking?state.roll+blend*(roll-state.roll):roll;
     }
     p.yaw=yaw;
+    if(kind==='octopus'){
+      // Keep the patrol look-at separate from the evasion turn. Use the
+      // final world transform for interactions, sightings and contacts.
+      const hunt=this.life.app.diveHunt;
+      if(override){
+        // A hit interrupts an ongoing jet as well as preventing a new
+        // takeoff. Do not resume a stale lane when combat hands back.
+        this.escape.lane=null;
+        this.escape.samples.clear();
+        if(s.cave)p.chamber=s;
+      }else this.escape.react(p,this.life.atlas,diver,hunt?.buddies);
+      d=distance(override || p,this.eye);
+      if(d>=range)return;
+    }
     if(this.life.app.diveHunt?.giant(o,kind,info,p,t,s.id)===false)return;
     o.rotation.set(p.pitch,p.yaw,p.roll||0,'YXZ');
     o.position.copy(p);
     o.scale.setScalar(info.span*(o.diveFish?.fade??1)/o.userData.span);
-    o.userData.pose=interest>.58?'Alert':p.mode;
-    o.userData.animate(t,interest,Math.min(dt,.1),p.mode,p.rate);
+    const dead=o.diveFish?.battle?.dead;
+    o.userData.pose=dead?'Floating':p.escape || (interest>.58?'Alert':p.mode);
+    if(!dead)o.userData.animate(t,interest*(1-.9*(p.jet||0)),Math.min(dt,.1),p.mode,p.rate,p,this.life.atlas,tracking);
+    else if(kind==='octopus' || kind==='squid'){
+      // Keep world-space arm samples attached to the rolling body, but
+      // stop the mixer, mantle pump and arm solver's animation clocks.
+      p.drive=p.pulse=0;
+      o.userData.animate(o.diveFish.battle.deathAt,0,0,'Idle',0,p,this.life.atlas,false);
+    }
     o.visible=true;
     if(d<Math.min(info.span*1.94,this.nearestGiant) && ray.copy(p).sub(this.eye).normalize().dot(this.dir)>.82 &&
       clearSight(this.life.atlas,this.eye,p) && !this.target){
-      this.label=info.name+' · '+(interest>.6?'Alert':p.action);
+      this.label=info.name+' · '+(dead?'Floating':p.escape || (interest>.6?'Alert':p.action));
       this.sighting='giant:'+kind;
       this.nearestGiant=d;
     }
-    if(diver && active>.74 && clearSight(this.life.atlas,diver,p))this.warning=info.name+' nearby';
+    if(!dead && diver && active>.74 && clearSight(this.life.atlas,diver,p))this.warning=info.name+' nearby';
   }
   catchFish(){return this.life.app.diveHunt?.catchNet()??false;}
   update(eye,dir,diver,dt,t,view){
@@ -110,37 +114,52 @@ export class Expedition {
     const last=this.target;
     this.target=null;this.label='';this.warning='';
     this.sighting=null;this.nearestGiant=Infinity;
-    this.cloud.visible=false;
-    const smoke=this.cloud.geometry.attributes.position;
-    let n=0,heat=0,score=100,nearest=Infinity,denSite=null;
+    this.vents.length=0;
+    let heat=0,score=100,nearest=Infinity,denSite=null;
     const depth=app.terrain.params.seaLevel-eye.y;
-    marine.uLamp.value=view && p?.kit?.boost>1 ? ease(9,23,depth):0;
+    const equipped=view && p?.active && p.swim && p.wet?.kind==='sea' && app.dives?.gear.lamp;
+    this.lamp.update(equipped ? app.dives.lampPower(
+      Math.max(ease(9,23,depth),.79*(1-ease(.07,.34,marine.uWetSun.value.w))*ease(.5,2.7,depth))
+    ) : 0);
+    if(view && diver && depth>260 && atlas?.ground){
+      const y=atlas.ground.height(diver.x,diver.z);
+      heat=heatAt(diver.x,diver.z,app.terrain.params.seaLevel-y)*.59*(1-ease(.4,4.2,diver.y-y));
+    }
     if(view)for(const data of patches.values()){
       const s=data.site;
       const d=Math.hypot(s.x-eye.x,s.z-eye.z);
       if(s.mega){
         if(!s.buried && d<nearest){nearest=d;denSite=s;}
       }
-      if(d<45 && s.depth>73 && Math.abs(s.y-eye.y)<39){
-        for(const q of data.plants){
-          if(q.name!=='smoker' || q.sy<2.1)continue;
+      if(d<67 && s.depth>73 && Math.abs(s.y-eye.y)<65){
+        for(const q of data.mouths){
           const y=q.y+q.sy;
-          if(n<smoke.count && distance(q,eye)<31){
-            for(let i=0;i<30;i++)smoke.setXYZ(n++,q.x,y,q.z);
+          const dx=q.x-eye.x,dy=y-eye.y,dz=q.z-eye.z;
+          const d2=dx*dx+dy*dy+dz*dz;
+          const H=jetHeight(q),r=q.volcano?59:35;
+          const h=clamp(-dy,0,H),dist=Math.sqrt(Math.max(0,d2+h*(2*dy+h)));
+          const facing=dx*dir.x+dy*dir.y+dz*dir.z+Math.max(0,H*dir.y);
+          if(dist<r && facing>-(q.volcano?11:5)){
+            q.ventDist=dist;
+            q.priority=q.volcano?-.5:dist+.55*Math.max(0,dist-facing);
+            this.vents.push(q);
           }
-          if(diver)heat=Math.max(heat,1-ease(1.25,3.96,Math.hypot(q.x-diver.x,q.z-diver.z,(y-diver.y)*.6)));
+          if(diver)heat=Math.max(heat,ventHeat(q,diver.x,diver.y,diver.z,t));
         }
       }
-      if(level==='off'||s.mega||d>(low?37:52))continue;
+      if(level==='off'||s.mega)continue;
+      const distant=d>(low?37:52);
+      if(distant && !data.migrants?.some(m=>m.battle?.pose))continue;
       const fish=data.migrants??=migrants(s);
       for(let i=0;i<fish.length;i++){
         const m=fish[i];
-        if((level==='fewer'||low)&&m.net && i%2)continue;
-        if(Math.abs(depth-m.depth)>28 || !patrol(m,s,t,dt,diver,atlas,this.life.school))continue;
+        const override=m.battle?.pose;
+        if(!override && (distant || (level==='fewer'||low)&&m.net && i%2 || Math.abs(depth-m.depth)>28))continue;
+        if(!patrol(m,s,t,dt,diver,atlas,this.life.school))continue;
         const dist=distance(m,eye);
-        if(dist>(low?29:39) || dist<.24)continue;
+        if(dist>(low?29:39) || !override && dist<.24)continue;
         const aim=ray.copy(m).sub(eye).normalize().dot(dir);
-        if(aim<.21 && dist>m.length*1.5)continue;
+        if(!override && aim<.21 && dist>m.length*1.5)continue;
         if(!this.models.put(m.id,m.x,m.y,m.z,m.yaw,m.pitch,m.length*m.fade,m.clock+m.phase,m.fast,m))continue;
         m.drawn=t;
         if(m.tide || !diver || !p.diving || p.surfacing || aim<.93)continue;
@@ -157,21 +176,36 @@ export class Expedition {
       }
     }
     this.models.end();
-    if(n){
-      this.cloud.geometry.setDrawRange(0,n);smoke.needsUpdate=true;this.cloud.visible=true;
+    // Give the closest jets first claim on the shared particle budget.
+    this.vents.sort((a,b)=>a.priority-b.priority);
+    ventField(this.vents,low);
+    if(this.vents.length && app.stage.bubbles)
+      app.stage.bubbles.erupt?.(this.vents,t,app.terrain.params.seaLevel);
+    if(view && depth>277 && app.stage.bubbles?.boil){
+      const seeps=this.seeps??=[];
+      seeps.length=0;
+      for(const patch of patches.values())if(patch.seeps)for(const q of patch.seeps){
+        q.dist=distance(q,eye);
+        if(q.dist<18 && (q.x-eye.x)*dir.x+(q.y-eye.y)*dir.y+(q.z-eye.z)*dir.z>-3)seeps.push(q);
+      }
+      seeps.sort((a,b)=>a.dist-b.dist);
+      for(const q of seeps)app.stage.bubbles.boil(q,t,app.terrain.params.seaLevel);
     }
     if(p)p.hazard=heat*3;
+    const patrolClock=this.escape.patrolTime(level==='off'?null:denSite,t);
     if(denSite && level!=='off'){
       const s=denSite;
       for(const kind of ['octopus','squid','crab']){
         if(!occupied(s,kind))continue;
-        const q=den(s,kind,t);
-        if(kind==='crab')q.y=atlas.ground.height(q.x,q.z)+.12;
-        const d=distance(q,eye);
+        const clock=kind==='octopus'?patrolClock:t;
+        const q=den(s,kind,clock,atlas);
+        const f=this.giants[kind]?.diveFish;
+        const override=f?.site===s.id && f.battle?.pose;
+        const d=distance(override || q,eye);
         // Prefetch through the mist before an animal becomes visible.
-        if(d<(low?54:68))this.giant(kind,s,q,t,dt,d,diver);
+        if(d<(low?54:68) || kind==='octopus' && this.escape.lane)this.giant(kind,s,q,t,dt,d,diver);
       }
     }
-    if(heat>.08)this.warning='Vent heat · Air draining';
+    if(heat>.08)this.warning=heat>.65?'Extreme heat · Air draining':'Vent heat · Air draining';
   }
 }

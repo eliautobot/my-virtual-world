@@ -1,0 +1,273 @@
+/* My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE). */
+/* Focus is an on-foot HUD. Opening the action list never changes modes or exposes the editor. */
+body.focus-play {
+  --fc-top:calc(18px + env(safe-area-inset-top));
+  --fc-right:calc(20px + env(safe-area-inset-right));
+  --fc-left:calc(20px + env(safe-area-inset-left));
+  --fc-bg:rgba(16,19,23,.9);
+  --fc-gold:#ffca60;
+}
+body.focus-play :is(#topbar,#minimap,#floatbtns,.tb-more,.party-fabwrap),
+body.focus-play:not(.focus-menu) #playbar {display:none!important}
+body.focus-play #toasts {top:78px}
+body.focus-play #phud {bottom:78px}
+body.focus-play #demo-mark{top:78px}
+#ui #focus-hud{position:fixed;inset:0;z-index:4;pointer-events:none;color:#fafbfc;--hp:#ff7867;--st:#60e4d2}
+#focus-hud button{pointer-events:auto;cursor:pointer;font:inherit;color:inherit}
+#focus-hud .fc-glass{display:flex;align-items:center;gap:10px;background:var(--fc-bg);border:1px solid #ffffff2e;box-shadow:0 4px 16px #080c1926;backdrop-filter:blur(12px);border-radius:40px;font-weight:650;padding:0 15px;min-height:44px;box-sizing:border-box}
+#focus-hud button:focus-visible,#focus-hud button:hover{outline:2px solid var(--fc-gold);outline-offset:1px}
+#focus-hud .mvi{width:21px;height:21px;flex:none}
+#focus-hud kbd{font:700 13px/22px system-ui;color:#14181e;background:#f4f6f8;padding:0 6px;min-width:22px;border-radius:6px}
+#focus-hud .fc-actions{position:absolute;top:var(--fc-top);display:flex;gap:8px;align-items:center;font-size:14px;right:var(--fc-right)}
+#focus-hud .fc-more{padding:0;width:44px;justify-content:center}
+.fc-tab,#playbar .fc-extra{display:none}
+#focus-hud .fc-compass{position:absolute;top:var(--fc-top);left:50%;transform:translateX(-50%);background:linear-gradient(90deg,transparent,#0f141ccb 19% 81%,transparent);mask-image:linear-gradient(90deg,transparent,#000 14% 86%,transparent);overflow:hidden;width:min(310px,40vw);height:36px;margin-top:4px;border:0;backdrop-filter:blur(5px);padding:0}
+.fc-compass span{display:flex;position:absolute;top:0;left:50%;height:100%;width:147%;align-items:center;will-change:transform}
+.fc-compass b{text-align:center;position:relative;width:calc(100% / 7);font:700 14px system-ui;text-shadow:0 1px 4px #000}
+.fc-compass b:after{content:"";position:absolute;top:40%;left:70%;width:60%;height:7px;background:repeating-linear-gradient(90deg,#fffc 0 1px,transparent 1px 25%)}
+.fc-compass i{position:absolute;bottom:1px;left:50%;transform:translateX(-50%);border:6px solid transparent;border-bottom-color:var(--fc-gold)}
+#focus-hud .fc-bar{position:absolute;bottom:calc(19px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);width:min(336px,44vw);height:38px;min-height:0;padding:0 12px;font-size:13px;font-variant-numeric:tabular-nums;gap:8px}
+.fc-meter{flex:1;display:flex;align-items:center;gap:6px;color:var(--hp)}
+#focus-hud .fc-meter .mvi{width:16px;height:16px;fill:currentColor;stroke-width:1.25}
+.fc-meter b{width:26px;color:white;text-align:right}
+.fc-pace{display:grid;place-items:center;width:28px;height:28px;flex:none;background:#000;border-radius:50%;color:#eee}
+#focus-hud .fc-pace .mvi{width:16px;height:16px}
+.fc-sprint .fc-pace{color:var(--st)}.fc-tired .fc-pace{color:#ffad82}
+.fc-meter.stamina{flex-direction:row-reverse;color:var(--st)}.fc-meter.stamina b{text-align:left}
+.fc-track{height:6px;flex:1;display:flex;overflow:hidden;border-radius:6px;background:#ffffff35}
+.stamina .fc-track{justify-content:flex-end}.fc-track i{border-radius:6px;background:currentColor}
+#focus-hud.fc-low .fc-bar{border-color:var(--hp)}
+#focus-hud .fc-hint{position:absolute;bottom:calc(19px + env(safe-area-inset-bottom));right:var(--fc-right);min-height:38px;font-size:13px}
+#focus-hud.fc-touch :is(.fc-hint,kbd),#focus-hud.fc-sprint .fc-hint,#focus-hud.fc-tired .fc-hint{display:none}
+.fc-alert:not(:empty){position:absolute;top:26%;left:50%;transform:translateX(-50%);border-radius:24px;background:var(--fc-bg);padding:10px 18px;font-size:14px;white-space:nowrap;font-weight:700}.fc-hit .fc-alert{color:#ffa397}
+#ui #focus-respawn{position:fixed;inset:0;z-index:26;display:flex;flex-direction:column;gap:12px;align-items:center;justify-content:center;color:#fff;background:#090f1aa6;backdrop-filter:blur(10px);text-align:center;font:600 clamp(14px,1.5vw,20px) system-ui}
+#focus-respawn b{width:86px;height:86px;border-radius:50%;display:grid;place-items:center;font-size:36px;background:radial-gradient(circle closest-side,#15181d 91%,transparent 92%),conic-gradient(#ffca60 var(--left),#fff3 0)}
+#focus-respawn strong{font-size:clamp(32px,4vw,58px);letter-spacing:-1.2px}
+/* The original action buttons remain wired to their respective features, including conditional actions. */
+body.focus-play.focus-menu #playbar {
+  top:calc(var(--fc-top) + 52px);right:var(--fc-right);z-index:7;
+  flex-flow:column nowrap;align-items:stretch;gap:2px;padding:7px;
+  width:214px;max-width:calc(100vw - 24px);max-height:calc(100dvh - var(--fc-top) - 68px - env(safe-area-inset-bottom));
+  overflow:auto;overscroll-behavior:contain;box-sizing:border-box;
+  background:var(--fc-bg);border:1px solid #ffffff30;border-radius:18px;box-shadow:0 8px 30px #060b1540;backdrop-filter:blur(16px);
+}
+body.focus-play.focus-menu #playbar .pn{display:block;color:#b9c3ce;font:650 12px/22px system-ui;padding:2px 10px 6px;margin:0 0 3px;max-width:none;border-bottom:1px solid #ffffff26;flex:none}
+body.focus-play.focus-menu #playbar .btn.small {
+  display:flex;flex:none;align-items:center;justify-content:flex-start;gap:12px;min-height:41px;padding:0 12px;width:100%;
+  text-align:left;font:600 14px system-ui;color:#f7f9fd;background:transparent;border:none;box-shadow:none;border-radius:10px;
+}
+body.focus-play.focus-menu #playbar .pn::before{content:"Play  ·  ";color:#f5f6fa}
+body.focus-play.focus-menu #playbar .pl {display:inline}
+body.focus-play.focus-menu #playbar .mvi{width:18px;height:18px;flex:none}
+body.focus-play.focus-menu #playbar .btn.small:is(:hover,:focus-visible){background:#ffffff21}
+body.focus-play.focus-menu #playbar .btn.small.leave{color:#ffab9e}
+body.focus-play.focus-menu #playbar [data-shortcut]::after {content:attr(data-shortcut);margin-left:auto;color:#c9d0d7;font-size:12px}
+body.focus-play #taxi-panel{box-sizing:border-box;top:calc(var(--fc-top) + 52px)!important;right:var(--fc-right)!important;max-height:calc(100dvh - var(--fc-top) - 68px - env(safe-area-inset-bottom));overflow:auto}
+body.focus-play:has(#pchat:not(.hidden)) #focus-hud .fc-bar{visibility:hidden}
+@media(max-width:940px){#focus-hud .fc-hint{display:none}}
+@media(pointer:coarse),(max-width:760px){
+ body.focus-play{
+   --fc-left:calc(9px + env(safe-area-inset-left));--fc-right:calc(9px + env(safe-area-inset-right));
+   --fc-top:calc(8px + env(safe-area-inset-top));--fc-map:clamp(98px,27vw,116px);
+ }
+ body.focus-play #radar{left:var(--fc-left);right:auto;top:var(--fc-top);bottom:auto;width:var(--fc-map);height:var(--fc-map);box-sizing:border-box;border-radius:14px}
+ body.focus-play:has(.fc-tab:not(.hidden)) #radar{border-bottom-left-radius:0;border-bottom-right-radius:0}
+ body.focus-play .fc-tab:not(.hidden){
+   display:flex;align-items:center;justify-content:center;position:fixed;z-index:4;top:calc(var(--fc-top) + var(--fc-map));left:var(--fc-left);
+   width:var(--fc-map);height:36px;box-sizing:border-box;background:var(--fc-bg);color:white;font:650 11px system-ui;
+   border:1px solid #ffffff38;border-top:0;border-radius:0 0 14px 14px;cursor:pointer;
+ }
+ body.focus-play .fc-tab[aria-expanded=true]{background:#05080b;color:var(--st,#60e4d2)}
+ body.focus-play #gpshud{left:calc(var(--fc-left) + var(--fc-map) + 8px);top:calc(var(--fc-top) + 54px);right:var(--fc-right)}
+ body.focus-play #gpshud>div{min-width:0;overflow-wrap:anywhere}
+ body.focus-play.focus-menu #playbar{width:min(205px,calc(100vw - var(--fc-left) - var(--fc-right) - var(--fc-map) - 7px))}
+ body.focus-play.focus-menu #playbar .btn.small{min-height:44px}
+ body.focus-play.focus-menu #playbar [data-shortcut]::after {display:none}
+ #focus-hud .fc-actions{gap:5px}
+ #focus-hud .fc-bag{padding:0;width:44px;justify-content:center}
+ #focus-hud kbd,#focus-hud .fc-hint{display:none}
+ #focus-hud .fc-compass{width:min(170px,calc(100vw - var(--fc-left) - var(--fc-right) - var(--fc-map) - 109px));height:27px;margin-top:8px;left:calc((100vw + var(--fc-left) - var(--fc-right) + var(--fc-map) - 93px) / 2)}
+ #focus-hud .fc-compass span{width:235%}
+ .fc-compass b{font-size:11px}
+ .fc-compass b:after{left:74%;width:52%;height:5px}
+ .fc-compass i{border-width:4px}
+ #focus-hud .fc-bar{width:min(228px,80vw);height:28px;gap:5px;font-size:11px;padding:0 8px;bottom:calc(6px + env(safe-area-inset-bottom))}
+ .fc-pace{width:21px;height:21px}.fc-meter{gap:4px}.fc-meter b{width:21px}
+ #focus-hud .fc-meter .mvi,#focus-hud .fc-pace .mvi{width:13px;height:13px}.fc-track{height:4px}
+ body.focus-play #toasts{top:calc(var(--fc-top) + var(--fc-map) + 43px)}
+ .fc-alert:not(:empty){top:40%}
+}
+@media(max-width:660px){
+ body.focus-play #demo-mark{top:auto;bottom:5px}
+ body.focus-play.demo-locked #focus-hud .fc-bar{bottom:calc(58px + env(safe-area-inset-bottom))}
+ body.focus-play.focus-menu #playbar,body.focus-play #taxi-panel{max-height:calc(100dvh - var(--fc-top) - 98px - env(safe-area-inset-bottom))}
+ body.focus-play.demo-locked.focus-menu #playbar,body.focus-play.demo-locked #taxi-panel{max-height:calc(100dvh - var(--fc-top) - 140px - env(safe-area-inset-bottom))}
+}
+@media(max-height:520px) and (pointer:coarse){
+ body.focus-play{--fc-map:clamp(88px,24vh,100px)}
+ body.focus-play.focus-menu #playbar .btn.small{min-height:40px}
+ body.focus-play #gpshud{max-width:240px}
+}
+@media (pointer:coarse) and (min-width:560px) and (max-height:520px) {
+ body.focus-play.focus-menu #playbar{
+   display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:312px;max-height:calc(100dvh - var(--fc-top) - 68px - env(safe-area-inset-bottom));
+ }
+ body.focus-play.focus-menu #playbar .pn{grid-column:1/-1}
+ body.focus-play.focus-menu #playbar .btn.small{gap:9px;font-size:13px;min-height:43px}
+}
+@media(prefers-reduced-motion:reduce){#focus-hud *{transition:none!important}}
+html[data-theme=contrast] #focus-hud{--fc-bg:#000}
+body.focus-play .selcard:not(.open){visibility:hidden}
+@media (min-width:761px) and (pointer:fine){body.focus-play.demo-locked #toasts{top:132px}}
+@media (max-width:365px){#focus-hud .fc-compass span{width:320%}}
+@media (min-width:661px) and (max-width:1100px){
+ body.focus-play.demo-locked:is(.focus-menu,:has(#taxi-panel:not(.hidden))) #demo-mark{
+   top:var(--fc-top);width:max-content;max-width:calc(100vw - 270px);padding:4px 7px;font-size:10px;
+ }
+ body.focus-play.demo-locked:is(.focus-menu,:has(#taxi-panel:not(.hidden))) .fc-compass{visibility:hidden}
+}
+body.focus-covered :is(#focus-hud,.fc-tab,#radar,#party,#gpshud,.party-menu,.party-pop,.cv-menu){visibility:hidden}
+body.focus-covered #demo-mark{top:2px;bottom:auto;width:max-content;max-width:95vw;font-size:10px;padding:3px 6px}
+body.focus-covered.demo-locked .modal:has(>.preview){margin-top:42px;max-height:calc(100dvh - 64px)}
+@media(max-width:660px){body.focus-play #demo-mark{width:max-content;max-width:90vw;font-size:10px;padding:5px 8px}}
+@media(max-height:520px) and (min-width:661px){body.focus-play #demo-mark{top:60px;width:max-content;max-width:72vw}}
+@media(prefers-reduced-motion:reduce){#focus-hud .fc-glass{backdrop-filter:none}}
+body.focus-play:has(#fishmarket:not(.hidden),.inv-host) :is(#focus-hud,#radar,.fc-tab,#party,.party-menu,.party-pop,.cv-menu) {visibility:hidden}
+body.play:has(#fishmarket:not(.hidden),.inv-host) #demo-mark{top:5px;bottom:auto}
+body.play.demo-locked .ecdlg.play-pack{max-height:calc(100dvh - 74px);margin-top:44px}
+
+/* One instrument cluster: line the depth/air row up with the two
+   vitals below. The guide sits above it and never covers a control. */
+body.focus-play {
+  --water-floor:calc(19px + env(safe-area-inset-bottom));
+  --water-width:min(336px,60vw);
+  --water-vitals:38px;
+}
+#focus-hud.fc-water .fc-hint,body.focus-covered :is(#dive-hunt,#phud),
+body.focus-play.focus-menu #dive-hunt,
+body.focus-play:has(#fishmarket:not(.hidden),.inv-host) #dive-hunt,
+body.focus-play:has(#pchat:not(.hidden)) #phud .swim-meter {display:none}
+#focus-hud.fc-water .fc-pace {color:#8bf4ff;background:#113749}
+#focus-hud.fc-water .fc-pace .mvi {width:21px;height:21px;stroke-width:2}
+body.focus-play #focus-hud.fc-water .fc-bar {
+  bottom:var(--water-floor);width:var(--water-width);height:var(--water-vitals);
+  border-radius:0 0 17px 17px;border-top:1px solid #ffffff15;box-shadow:0 6px 14px #0315281a
+}
+body.play.focus-play #phud:has(.swim-meter:not(.hidden)) {
+  bottom:calc(var(--water-floor) + var(--water-vitals) + 72px);
+}
+#phud .swim-meter:not(.hidden) {
+  position:absolute;left:50%;transform:translateX(-50%);bottom:-72px;
+  display:flex;align-items:center;justify-content:space-between;gap:13px;
+  width:var(--water-width);box-sizing:border-box;padding:4px 8px 4px 12px;min-height:36px;
+  color:#f4ffff;--bar:#7adfff;background:var(--fc-bg);border:1px solid #ffffff2e;border-bottom:0;
+  border-radius:17px 17px 0 0;font:650 12px/1.25 system-ui;font-variant-numeric:tabular-nums;white-space:nowrap;
+}
+#phud .swim-meter.low {--bar:#ffbe68}
+#phud .swim-depth,#phud .swim-air {display:flex;align-items:center;gap:6px}
+#phud .swim-depth .mvi,#phud .dive-light .mvi {height:17px;width:17px;color:#8ae7f7}
+#phud .swim-air {flex:1;justify-content:center}
+#phud .swim-air i {
+  flex:1;max-width:80px;height:5px;border-radius:6px;
+  background:linear-gradient(to right,var(--bar) var(--air),#ffffff36 var(--air))
+}
+#phud .swim-meter.low .swim-air {color:var(--bar)}
+#phud .swim-guide {position:absolute;bottom:calc(100% + 5px);left:50%;transform:translateX(-50%)}
+#phud .ocean-log:not(:empty) {display:block;color:#d9faf9;font:650 11px/19px system-ui;text-shadow:0 1px 4px #051320,0 0 6px #051320}
+#phud .swim-meter button:not([hidden]) {
+  display:flex;align-items:center;justify-content:center;gap:5px;pointer-events:auto;cursor:pointer;
+  border:0;border-radius:11px;min-height:28px;padding:0 9px;font:inherit;touch-action:manipulation
+}
+#phud .dive-light {background:#7de5ff21;color:#a3f0ff;min-width:70px}
+#phud .dive-light[data-mode=off],#phud .dive-light[data-mode=off] .mvi {color:#b6c2cb;background:#ffffff0c}
+#phud .dive-light[data-mode=on],#phud .dive-light[data-mode=on] .mvi {color:#ffe197;background:#ffe19716}
+#phud .dive-action {background:#88e9d8;color:#082931}
+#phud .swim-meter:has(.dive-light:not([hidden])) .dive-action {
+  position:absolute;left:50%;transform:translateX(-50%);bottom:calc(100% + 6px)
+}
+#phud .swim-meter:has(.dive-light:not([hidden])):has(.dive-action:not([hidden])) .swim-guide {display:none}
+#phud .swim-meter button:focus-visible {outline:2px solid white}
+
+/* Only the equipped item stays on screen. Keyboard and touch use the
+   same picker; the large action target is reserved for touch. */
+#dive-hunt {--tool:#87f0dd;--gear-y:var(--water-floor);--hit:38px}
+#dive-hunt button {
+  display:inline-flex;align-items:center;justify-content:center;gap:7px;
+  height:var(--hit);padding:0 12px;pointer-events:auto;cursor:pointer;touch-action:manipulation;
+  border:1px solid #ffffff36;background:var(--fc-bg);color:inherit;border-radius:23px;font:inherit
+}
+#dive-hunt button[hidden],#dive-hunt:not(.dh-touch) .dh-action {display:none}
+#dive-hunt button:focus-visible,#dive-hunt button:hover:not(:disabled){outline:1px solid var(--tool);outline-offset:1px}
+#dive-hunt .mvi {height:21px;width:21px;color:var(--tool);flex:none}
+#dive-hunt [data-dh=tideknife] .mvi,#dive-hunt [data-weapon=tideknife] .mvi {color:#ffbf68}
+#dive-hunt kbd {border:1px solid #ffffff54;border-radius:5px;padding:1px 4px;font:700 11px system-ui}
+#dive-hunt .dh-switch {position:absolute;right:var(--fc-right);bottom:var(--gear-y);display:flex;gap:6px;flex-direction:row-reverse}
+#dive-hunt .dh-action {
+  position:absolute;right:var(--fc-right);bottom:calc(var(--gear-y) - 59px);
+  min-width:86px;height:50px;font-size:14px;border-color:#81efda99;
+  background:linear-gradient(90deg,#1b6159 var(--progress),#112932ed var(--progress))
+}
+#dive-hunt.dh-tow .dh-action {background:linear-gradient(90deg,#a34b26 var(--progress),#50281ae8 var(--progress));border-color:#ffbb72}
+#dive-hunt.dh-close .dh-focus i {width:8px;height:8px;border:0;box-shadow:none}
+#dive-hunt.dh-hand .dh-focus,#dive-hunt:has(.dh-tools:not([hidden])) .dh-focus {display:none}
+#dive-hunt.dh-close.dh-locked .dh-focus i {width:19px;height:19px;border:2px solid var(--tool)}
+#dive-hunt .dh-tools:not([hidden]) {
+  position:absolute;right:var(--fc-right);bottom:calc(var(--gear-y) + var(--hit) + 7px);
+  display:grid;gap:2px;padding:7px;width:170px;box-sizing:border-box;pointer-events:auto;
+  background:#0b141cf5;box-shadow:0 6px 20px #04152238;border:1px solid #ffffff30;border-radius:15px
+}
+#dive-hunt .dh-tools strong {font:750 10px system-ui;text-transform:uppercase;letter-spacing:1.6px;padding:4px 7px 6px;color:#b5cdd8}
+#dive-hunt .dh-tools button {background:transparent;border:1px solid transparent;justify-content:flex-start;border-radius:9px;padding:0 8px;outline:none}
+#dive-hunt .dh-tools button[aria-pressed=true] {color:var(--tool);background:#80decb14}
+#dive-hunt .dh-tools kbd {margin-left:auto}
+#dive-hunt .dh-tools button.pointed,#dive-hunt .dh-tools button:hover,#dive-hunt button[aria-expanded=true] {background:#25494c;border-color:var(--tool)}
+@media(pointer:coarse),(max-width:760px){
+ body.focus-play {--water-width:min(310px,94vw);--water-floor:calc(6px + env(safe-area-inset-bottom));--water-vitals:30px}
+ #focus-hud.fc-water .fc-pace .mvi {width:16px;height:16px}
+ #phud .swim-meter:not(.hidden) {padding:1px 4px 1px 9px;font-size:11px;gap:8px}
+ #phud .swim-meter button:not([hidden]) {min-height:42px;min-width:68px;border-radius:14px}
+ #dive-hunt {--gear-y:calc(338px + env(safe-area-inset-bottom));--hit:44px}
+ #dive-hunt .dh-tools:not([hidden]) {width:145px}
+}
+@media(max-width:660px){
+ body.focus-play.demo-locked {--water-floor:calc(58px + env(safe-area-inset-bottom))}
+}
+@media(pointer:coarse) and (min-height:521px) {
+ body.play.focus-play :is(#joy,#pbtns).swimming {bottom:calc(111px + env(safe-area-inset-bottom))}
+ body.play.focus-play.demo-locked :is(#joy,#pbtns).swimming {bottom:calc(144px + env(safe-area-inset-bottom))}
+}
+@media(max-height:520px) and (pointer:coarse){
+ #dive-hunt {--gear-y:calc(201px + env(safe-area-inset-bottom))}
+ #dive-hunt .dh-action {height:44px;bottom:calc(var(--gear-y) - 52px)}
+}
+@media(max-height:685px) and (pointer:coarse){
+ #dive-hunt .dh-tools:not([hidden]) {top:45%;left:50%;transform:translate(-50%,-50%);bottom:auto}
+}
+@media(max-width:760px) and (pointer:fine){
+ #dive-hunt {--gear-y:calc(98px + env(safe-area-inset-bottom))}
+}
+
+/* The target's remaining health hugs the reticle. Keep the clear aperture
+   for the scope and show damage briefly behind the current arc. */
+#dive-hunt .dh-life {position:absolute;left:-27px;top:-27px;width:54px;height:54px;pointer-events:none;--live:#80f3ce}
+#dive-hunt .dh-life.alert {--live:#ff876c}
+#focus-hud.fc-water .fc-alert:not(:empty) {top:min(21%,calc(50% - 100px))}
+#dive-hunt .dh-life svg {width:100%;height:100%;overflow:visible;transform:rotate(-90deg);fill:none;stroke-linecap:round;filter:drop-shadow(0 1px 2px #00122270)}
+#dive-hunt .dh-life .dh-well {stroke:#031927bd;stroke-width:6}
+#dive-hunt .dh-life .dh-rest,#dive-hunt .dh-life .dh-lag {stroke-width:3.3;stroke:var(--live);stroke-dasharray:var(--hp) 100}
+#dive-hunt .dh-life .dh-lag {stroke:#ffb47d;stroke-dasharray:var(--before) 100;transition:stroke-dasharray .28s ease}
+#dive-hunt .dh-life.spent .dh-rest {opacity:0}
+#dive-hunt .dh-life b,#dive-hunt .dh-life em {
+  position:absolute;left:50%;transform:translateX(-50%);top:-20px;white-space:nowrap;
+  color:#eaffff;background:#051b2ada;border-radius:8px;padding:3px 8px;
+  font:700 11px/1.17 system-ui;font-variant-numeric:tabular-nums;letter-spacing:.3px;
+}
+#dive-hunt .dh-life em {top:89px;background:#331c20eb;color:#ffe6cc;font-size:12px}
+#dive-hunt .dh-life:not(.alert) em {background:#051b2ada;color:var(--live)}
+#dive-hunt.dh-target:not(.dh-tow):not(.dh-glass) .dh-focus span:not(:empty) {top:32px;bottom:auto}
+#dive-hunt.dh-target.dh-tow .dh-life,#dive-hunt.dh-target.dh-glass .dh-life {--live:#bcffea}
+@media (max-height:480px){
+ #focus-hud.fc-water .fc-alert:not(:empty){top:20%;padding:6px 10px;font-size:12px}
+ #dive-hunt .dh-life em {font-size:11px;top:83px}
+ #dive-hunt.dh-target .dh-focus span:not(:empty) {max-width:68vw;text-overflow:ellipsis;overflow:hidden}
+}

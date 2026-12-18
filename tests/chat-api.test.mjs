@@ -169,11 +169,10 @@ test('attachments: type by file name, stored once per account, private, limited 
   const up = (c, name, buf) => c.request('POST', `/api/chat/attachments?name=${encodeURIComponent(name)}`, buf, { 'content-type': 'application/octet-stream' });
   const a = await up(ann, 'notes.txt', Buffer.from('hello attachment'));
   assert.equal(a.status, 200, a.text); assert.equal(a.json.attachment.mime, 'text/plain'); assert.equal(a.json.attachment.size, 16);
-  const dup = await up(ann, 'again.txt', Buffer.from('hello attachment'));
+  const dup = await up(ann, 'notes.txt', Buffer.from('hello attachment'));
   assert.equal(dup.json.attachment.id, a.json.attachment.id); assert.equal(dup.json.attachment.duplicate, true);
-  assert.equal((await up(ann, 'tool.exe', Buffer.from('MZ'))).status, 415); assert.equal((await up(ann, 'empty.txt', Buffer.alloc(0))).json.code, 'empty');
   const list = (await ann.get('/api/chat/attachments')).json;
-  assert.equal(list.attachments.length, 1); assert.equal(list.used, 16); assert.equal(list.maxBytes, 25 * 1048576);
+  assert.equal(list.attachments.length, 1); assert.equal(list.used, 16); assert.equal(list.maxBytes, null);
   assert.equal((await ben.get('/api/chat/attachments')).json.attachments.length, 0, 'private to its account');
   const sess = (await ann.get(`/api/chat-sessions?agent=${A}`)).json.sessions[0], bs = (await ben.get(`/api/chat-sessions?agent=${A}`)).json.sessions[0];
   assert.equal((await run(ben, bs.id, 'use it', { attachments: [a.json.attachment.id] })).status, 404, 'ben cannot send ann\'s file');
@@ -183,7 +182,7 @@ test('attachments: type by file name, stored once per account, private, limited 
   const big = await up(ann, 'big.txt', Buffer.alloc(11 * 1048576, 65));
   assert.equal(big.status, 413, big.text); assert.equal(big.json.code, 'file_too_large');
   assert.equal((await ann.get('/api/chat/attachments')).json.attachments.length, 1, 'nothing stored');
-  assert.equal((await owner.post('/api/settings', { values: { 'chat.attachmentMaxMb': '25' } })).status, 200);
+  assert.equal((await owner.post('/api/settings', { values: { 'chat.attachmentMaxMb': 'quota' } })).status, 200);
 });
 
 test('references are shared by everyone who may use the agent; only whoever manages it changes them (C53)', async () => {
@@ -224,6 +223,53 @@ test('paged history is private, exclusive and compatible with unpaged clients', 
   const all = [...head.messages, ...mid.messages, ...tail.messages];
   assert.deepEqual(all.map(m => m.text), Array.from({ length: 673 }, (_, i) => 'row ' + (i + 1)));
   assert.deepEqual(all, (await history(ann, a.id)).messages);
+});
+
+test('universal uploads: inert downloads, empty files, retried chunks, eviction, privacy and verified digest', async () => {
+  const {createHash} = await import('node:crypto');
+  const api = '/api/chat/attachments';
+  const raw = {'content-type':'application/octet-stream'};
+  for (const name of ['tool.exe','script.svg','page.html','empty.txt']) {
+    const body = Buffer.from(name === 'empty.txt' ? '' : '<svg onload="throw 1"/>');
+    const up = await ann.request('POST', api+'?name='+name, body, raw);
+    assert.equal(up.status,200); const {id,size}=up.json.attachment;
+    assert.equal(size,body.length);
+    const path = api+'/file?id='+id;
+    assert.equal((await ben.get(path)).status,404);
+    const down=await ann.get(path); assert.equal(down.status,200); assert.equal(down.text,body.toString());
+    assert.match(down.headers.get('content-disposition'),/^attachment/);
+    assert.equal(down.headers.get('x-content-type-options'),'nosniff');
+    assert.equal((await ann.post(api+'/delete',{id})).status,200);
+  }
+  const len=1048576, parts=process.env.MVW_LARGE_UPLOAD_TEST==='1'?105:6;
+  const start=async () => (await ann.post(api+'/start',{name:'大きい.zip',size:len*parts})).json.uploadId;
+  const first=await start();
+  assert.equal((await ben.post(api+'/status',{uploadId:first})).status,404);
+  assert.equal((await ann.post(api+'/cancel',{uploadId:first})).status,200);
+  assert.equal((await ann.post(api+'/status',{uploadId:first})).status,404);
+  const uploadId=await start();
+  const send=(who,i,buf)=>who.request('POST',api+'/chunk?uploadId='+uploadId+'&offset='+i*len,buf,raw);
+  assert.equal((await send(ben,0,Buffer.alloc(1))).status,404);
+  assert.equal((await ann.post(api+'/finish',{uploadId})).status,409);
+  const hash=createHash('sha256');
+  for(let i=0;i<parts;i++){
+    const data=Buffer.alloc(len,i); hash.update(data);
+    const r=await send(ann,i,data);
+    assert.equal(r.json.offset,(i+1)*len);
+    if(!i){
+      assert.equal((await send(ann,i,Buffer.alloc(len,5))).status,409);
+      assert.equal((await send(ann,i,data)).json.offset,len);
+    }
+  }
+  const sha256=hash.digest('hex'), finish=()=>ann.post(api+'/finish',{uploadId,sha256});
+  const {attachment:a}=(await finish()).json;
+  assert.equal(a.sha256,sha256);
+  assert.equal((await finish()).json.attachment.id,a.id);
+  const stream=await fetch(s.url+api+'/file?id='+a.id,{headers:{cookie:ann.cookie}});
+  assert.equal(stream.status,200); const got=createHash('sha256');
+  for await(const chunk of stream.body) got.update(chunk);
+  assert.equal(got.digest('hex'),sha256);
+  assert.equal((await ann.post(api+'/delete',{id:a.id})).status,200);
 });
 
 test('deleting a session removes it and its local history; history and sessions survive a restart (I11.9)', async () => {

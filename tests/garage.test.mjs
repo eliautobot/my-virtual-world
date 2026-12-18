@@ -41,11 +41,11 @@ test('Private fleet: no services, buses or vans, no combustion parts for the EV,
     assert.equal(order(ev, { ...stock(ev), [key]: 1 }), null);
   }
   for (const bad of [
-    { rim: 21 },
+    { rim: 66 },
     { rim: 1.1 },
     { alloy: 1 },
     { paint: '#fzzzzz' },
-    { induction: 3 },
+    { induction: 7 },
     { brakes: -1 },
     { motor: 1 },
     { wing: '1' },
@@ -77,7 +77,7 @@ function contacts(s, a, k, n, g) {
     if (k === 'wing') {
       if (n > 1 && ['pickup', 'cybertruck'].includes(s.model)) {
         for (const z of n === 2 ? [-1.32, -1.66] : [-1.32, -1.66, -2.51, -2.17]) check(0.88, z);
-      } else check(deck[3] * 0.001 * [0, 0.9, 0.974, 1.049][n] * (n === 1 ? 0.48 : 0.57), deck[1] * 0.001);
+      } else check(deck[3] * 0.001 * [0, 0.9, 0.974, 1.049, 0.964, 0.99, 1.026][n] * (n === 1 || n === 4 ? 0.48 : 0.57), deck[1] * 0.001);
     }
     if (k === 'nose' || k === 'tail') {
       const d = k === 'nose' ? 1 : -1,
@@ -120,7 +120,7 @@ for (const s of inventory) {
         bodies.add(hash(g));
         g.dispose();
       }
-    assert.equal(bodies.size, 14);
+    assert.equal(bodies.size, 30);
     for (let rim = 1; rim <= rimsFor(s).length; rim++) {
       const g = wheelFor(s, { ...b, rim }, a),
         p = g.attributes.position;
@@ -134,7 +134,7 @@ for (const s of inventory) {
       wheels.add(hash(g));
       g.dispose();
     }
-    assert.equal(wheels.size, s.truck ? 10 : 20);
+    assert.equal(wheels.size, s.truck ? 29 : 65);
     const car = customCar(s, { ...b, wing: 3, hood: 2, nose: 3, sill: 3, tail: 3, rim: 2, glow: 1 });
     assert.equal(car.wheels.count, 4);
     assert.ok(car.body.getObjectByName('LED ground wash'));

@@ -9,7 +9,7 @@ import { inItemRect, itemRect } from './geom.js';
 
 export const STEP = 0.36;          // climbed without jumping (a kerb, a step)
 export const GRAVITY = 9.8;
-export const JUMP_V = 4.6;         // take-off speed (m/s): feet rise ~1.08 m
+export const JUMP_V = 4.05;        // ~0.84 m rise + knee lift; max step-assisted climb ~1.20 m
 export const JUMP_PEAK = JUMP_V * JUMP_V / (2 * GRAVITY);
 export const STAND_TOL = 0.1;      // the server's slack over the browser's step rule
 

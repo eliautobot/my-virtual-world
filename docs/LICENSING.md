@@ -17,6 +17,18 @@ sharing while reserving commercial rights.
 If a specific file includes a different license or attribution notice, that
 specific notice controls for that file.
 
+## Material from My Virtual Office
+
+The provider integrations, shared chat and file tools, related tests and
+interface language dictionaries adapted from My Virtual Office are
+copyright (c) 2026 My Virtual Office. The rights holder has separately
+authorized distribution of these contributions in this self-hosted edition
+under the [PolyForm Noncommercial License 1.0.0](../LICENSE).
+
+References to GNU AGPL-3.0 in the attribution comments describe the
+upstream My Virtual Office distribution. This permission does not change
+the license of that project or the terms of any third-party dependencies.
+
 ## Noncommercial Use
 
 The PolyForm Noncommercial license permits noncommercial use, modification,

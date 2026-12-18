@@ -111,7 +111,7 @@ export class IslandRoadsLayer {
     const lamps = [], trees = [], poles = [], posts = [], wires = [], h = (a, b) => { let x = Math.imul(a | 0, 0x27d4eb2d) ^ Math.imul(b | 0, 0x165667b1); x = Math.imul(x ^ (x >>> 15), 0x2c1b3c6d); return ((x ^ (x >>> 13)) >>> 0) / 4294967296; };
     for (const r of roads.net.all()) {
       const G = roads.net.geometry(r.id), prof = roads.prof.get(r.id), sec = sectionOf(roads.profiles[r.profile]), cl = cuts.get(r.id) || [];
-      const free = s => s > 6 && s < G.length - 6 && !cl.some(([a, b]) => s > a - 8 && s < b + 8) && !roads.onBridge?.(r.id, s);
+      const free = s => !roads.net.crossings?.some(c => c.below === r.id && Math.abs(c.t - s) < c.across + 8) && s > 6 && s < G.length - 6 && !cl.some(([a, b]) => s > a - 8 && s < b + 8) && !roads.onBridge?.(r.id, s);
       const at = (s, o, lift) => { const p = pointAt(G, s, {}), nx = -p.dz, nz = p.dx, x = p.x + nx * o, z = p.z + nz * o; return { x, z, y: lift === null ? (ground ? ground(x, z) : profileAt(prof, s)) : profileAt(prof, s) + this.lift + lift, nx, nz, dx: p.dx, dz: p.dz }; };
       const rid = [...r.id].reduce((a, c) => a * 31 + c.charCodeAt(0), 7) | 0;
       if (sec.sidewalk) {
@@ -124,7 +124,7 @@ export class IslandRoadsLayer {
           const st = sl + 15; if (!free(st)) continue;
           const t = at(st, side * (sec.sidewalk.o1 - 1.0), CURB_RISE); if (!this.inCity(t.x, t.z)) trees.push({ ...t, k: h(rid, Math.round(st)) });
         }
-      } else {
+      } else if (!roads.profiles[r.profile].highway) {
         // poles on the side the road's own hash picks, 45 m apart, wires between neighbours
         const side = h(rid, 1) < 0.5 ? 1 : -1, o = side * (sec.outer + 2.6);
         let prev = null;
@@ -219,6 +219,24 @@ export class IslandRoadsLayer {
       }
       prev = cur;
     }
+    // Direction arrows are batched into the paint mesh, not separate objects.
+    if (P.oneWay) {
+      const dir = r.reverse ? -1 : 1;
+      const n = Math.max(1, Math.ceil(G.length / 58));
+      for (let i = 0; i < n; i++) {
+        const s = (i + .5) * G.length / n;
+        if (s < 3 || cuts.some(([a,b]) => s > a - 4 && s < b + 4)) continue;
+        for (const lane of sec.lanes) {
+          const corner = (u, v) => {
+            const t = s + dir * u, p = pointAt(G, t), o = (lane.o + v) * dir;
+            return [p.x - p.dz * o, profileAt(prof, t) + this.lift + .018, p.z + p.dx * o];
+          };
+          marks.tri(corner(-2,-.17), corner(-2,.17), corner(.35,.17), K.white);
+          marks.tri(corner(-2,-.17), corner(.35,.17), corner(.35,-.17), K.white);
+          marks.tri(corner(.34,-.85), corner(.34,.85), corner(2.2,0), K.white);
+        }
+      }
+    }
     // a dead end's square end: its edge faces closed, down into the ground like the sides
     for (const j of roads.net.junctions()) {
       if (j.kind !== 'end' || j.arms[0].id !== r.id) continue;
@@ -244,9 +262,13 @@ export class IslandRoadsLayer {
   markings(a, b, sec, M) {
     const on = (period, len) => (((a.s + b.s) / 2) % period) < len;
     const line = (o, w, kind) => M.strip(a, b, o - w / 2, o + w / 2, kind, 0.01);
+    if (sec.median) {
+      for (const side of [-1, 1]) line(sec.median * side, .14, K.yellow);
+      line(0, sec.median * 2 - .15, K.parking);
+    }
     if (sec.centre === 'double') { line(-0.11, 0.1, K.yellow); line(0.11, 0.1, K.yellow); }
     else if (sec.centre === 'dashed' && on(12.19, 3.05)) line(0, 0.12, K.yellow);   // 10 ft on, 30 ft off
-    for (const o of sec.laneLines) if (on(12.19, 3.05)) { line(o, 0.11, K.white); line(-o, 0.11, K.white); }
+    for (const o of sec.laneLines) if (on(12.19, 3.05)) { line(o, 0.11, K.white); if (o) line(-o, 0.11, K.white); }
     if (sec.edgeLine !== null) { line(sec.edgeLine, 0.12, K.white); line(-sec.edgeLine, 0.12, K.white); }
     if (sec.shoulder?.kind === 'parking' && Math.floor(a.s / 6.7) !== Math.floor(b.s / 6.7)) {   // stall ends every 22 ft
       const t = (Math.floor(b.s / 6.7) * 6.7 - a.s) / (b.s - a.s), p = lerpSt(a, b, t), q = lerpSt(a, b, Math.min(1, t + 0.1 / (b.s - a.s)));

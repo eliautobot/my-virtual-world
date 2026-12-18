@@ -1,7 +1,7 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
 // One price book for the physical counters, the drive-in, agents and saved titles.
 import { partPrice } from './garage-prices.js';
-import { choices, stock, order } from './garage.js';
+import { choices, stock, order, raceWheels } from './garage.js';
 import { changes } from './garage-tuning.js';
 export const partsHeight = 5.55;
 export function fitPartsStore(b) {
@@ -14,7 +14,7 @@ export const departments = [
   ['power', 'Engine', -8, -5.18, 'engine', 'engine', 'intake', 'map', 'light'],
   ['exhaust', 'Exhaust', -8, 0.28, 'exhaust', 'exhaust'],
   ['drive', 'Transmission', -8, 5.88, 'gearbox', 'gearbox', 'diff', 'bias'],
-  ['stop', 'Brakes', 8, -5.18, 'brakes', 'brakes'],
+  ['stop', 'Brakes', 8, -5.18, 'brakes', 'brakes', 'caliper', 'caliperPaint'],
   ['ride', 'Suspension', 8, 0.28, 'suspension', 'suspension', 'handling'],
   ['wheels', 'Wheels', 8, 5.88, 'rim', 'rim', 'alloy', 'tires'],
   ['aero', 'Bodywork', -13.86, 0.12, 'wing', 'nose', 'sill', 'tail', 'hood', 'wing', 'trim'],
@@ -68,11 +68,13 @@ const info = {
   engine: 'Upgrades internal combustion components to increase output under acceleration.',
   intake: 'Improves airflow into the engine. Adds induction sound and a small increase in drive force.',
   exhaust:
-    'Changes exhaust flow and the sound of the engine. Touring is mellow, Sport is sharper and Race is the most aggressive.',
+    'Changes exhaust flow and the sound of the engine. Touring and Resonated emphasise bass. Rally has more bite; Open pipe has the brightest top end.',
   gearbox: 'Closer ratios keep the engine under load. Improves acceleration and changes the shift cadence.',
   map: 'Adjusts the engine’s power map to deliver more force and a higher speed limit.',
   controller: 'Tunes the EV controller for a stronger motor response without adding combustion components.',
   suspension: 'Changes the spring rate. Firmer settings reduce body motion; the trail set is for uneven ground.',
+  caliper: 'Changes the cast housing and pad area on all four hubs. Larger kits add braking force; tyres still limit grip.',
+  caliperPaint: 'High-temperature enamel for the fixed brake castings. The custom finish unlocks a colour mixer in the Body Shop.',
   brakes:
     'Increases braking force while the pedal is pressed. Tyre grip and surface conditions still affect stopping distance.',
   handling: 'Changes steering response and the rate at which the front wheels turn.',
@@ -120,10 +122,10 @@ export function partList(spec) {
           id = key + ':' + n;
         const asset =
           key === 'induction'
-            ? n === 3
-              ? 'supercharger'
-              : spec.model === 'z32'
-                ? 'twins'
+            ? spec.model === 'z32'
+              ? 'twins'
+              : n === 3 || n === 6
+                ? 'supercharger'
                 : 'turbo'
             : key === 'map' && spec.ev
               ? 'controller'
@@ -136,8 +138,9 @@ export function partList(spec) {
           family: opt.label,
           section: section.id,
           asset,
-          description:
-            key === 'engine' && n === 1
+          description: key === 'rim' && raceWheels[label]
+            ? raceWheels[label].type + ' · ' + raceWheels[label].detail + ' Cosmetic only; keeps the stock tyre size.'
+            : key === 'engine' && n === 1
               ? 'Reprofiles the cam lobes to change how the valves open. Increases drive force at speed.'
               : key === 'intake' && n === 2
                 ? 'Flared intake runners smooth the air entering the throttle bodies. They improve drive force and change the intake sound.'
@@ -157,6 +160,7 @@ export function partState(spec, title, row, paint = '#ff652c') {
   const fitted = row.key === 'paint' ? b.paint === paint : b[row.key] === row.n;
   const have = owned.includes(row.id);
   const next = { ...b, [row.key]: row.key === 'paint' ? paint : row.n };
+  if (row.key === 'caliperPaint') delete next.caliperHex;
   const price = have ? 0 : row.price;
   const quote = order(spec, next, owned);
   const canFit = !!quote && quote.total === price;

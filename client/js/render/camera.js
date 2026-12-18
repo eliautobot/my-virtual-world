@@ -12,6 +12,7 @@ import { clamp, angDiff } from '../core/util.js';
 const _ray = new THREE.Ray(), _v = new THREE.Vector3(), _w = new THREE.Vector3(), _p = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 
 const _gesture = new THREE.Plane();
+const _identity = new THREE.Quaternion(), _correction = new THREE.Quaternion();
 
 export class CityCamera {
   constructor(camera, dom) {
@@ -34,6 +35,8 @@ export class CityCamera {
     this.pointers = new Map();
     this.drag = null;
     this.moved = 0;
+    this.handZoom=0;
+    this.sight=0; // temporary dive aim; never overwrite the saved orbit or view mode
     this.look = false;           // play mode: the mouse (captured) or one finger turns the camera
     this.lookPaused = null;      // () => true while something else needs the cursor (a dialog, the map, typing)
     this.lockEndedAt = -1e9;     // when the cursor was last freed (Esc frees it before it leaves Play mode)
@@ -55,8 +58,8 @@ export class CityCamera {
     window.addEventListener('pointerup', e => this.up(e));
     window.addEventListener('pointercancel', e => this.up(e));
     d.addEventListener('wheel', e => this.wheel(e), { passive: false });
-    window.addEventListener('keydown', e => { if (!this.typing(e)) this.keys.add(e.code); });
-    window.addEventListener('keyup', e => this.keys.delete(e.code));
+    window.addEventListener('keydown', e => { if (this.keysEnabled && !this.look && !e.repeat && !e.isComposing && !e.defaultPrevented && !e.metaKey && !e.altKey && !e.ctrlKey && !this.typing(e)) this.keys.add(e.code); });
+    window.addEventListener('keyup', e => this.keys.delete(e.code), true);
     window.addEventListener('blur', () => this.keys.clear());
     window.addEventListener('mousemove', e => this.mouseLook(e));
     document.addEventListener('pointerlockchange', () => { if (!this.locked) this.lockEndedAt = performance.now(); this.onLock?.(this.locked); });
@@ -69,11 +72,20 @@ export class CityCamera {
     try { const r = this.dom.requestPointerLock(); if (r && r.catch) r.catch(() => {}); } catch { /* no gesture yet: the next click */ }
   }
   unlockMouse() { if (this.locked) document.exitPointerLock?.(); }
+  sightZoom() {
+    if(!this.swimView || this.swimFocus || this.pinOn || this.cockpit)return 1;
+    // Bare hands and knives only narrow the lens. No scope, shoulder
+    // offset, arm lock or change in the player's saved orbit distance.
+    if(!this.sight)return 1+.15*this.handZoom;
+    // Match pointer speed to magnification even while changing views.
+    return 1+this.sight*(.18+.81*this.fpK*this.fpK);
+  }
   mouseLook(e) {
     if (!this.locked) return;
     if (!this.look || !this.enabled || this.lookPaused?.()) { this.unlockMouse(); return; }
-    this.goalYaw -= e.movementX * 0.0032;
-    this.goalPitch = clamp(this.goalPitch + e.movementY * 0.0026, this.minPitch, this.maxPitch);
+    const gain=1/this.sightZoom();
+    this.goalYaw -= e.movementX * 0.0032 * gain;
+    this.goalPitch = clamp(this.goalPitch + e.movementY * 0.0026 * gain, this.minPitch, this.maxPitch);
   }
   typing(e) { const t = e.target; return t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable); }
   rayAt(cx, cy, out = _ray) {
@@ -133,7 +145,7 @@ export class CityCamera {
       this.clampBounds();
       if (this.follow && this.onUserMove) this.onUserMove();
     } else if (dr.kind === 'rot' && this.pointers.size === 1) {
-      const k = p.touch ? 1.25 : 1;   // a finger turns the camera a little faster than a mouse drag
+      const k = p.touch ? 1.25 : 1/this.sightZoom();   // a finger turns the camera a little faster than a mouse drag
       this.goalYaw -= dx * 0.0055 * k;
       this.goalPitch = clamp(this.goalPitch + dy * 0.0045 * k, this.minPitch, this.maxPitch);
     } else if (dr.kind === 'pinch' && this.pointers.size === 2) {
@@ -233,11 +245,14 @@ export class CityCamera {
     const b = this.bounds; if (!b) return;
     for (const v of [this.goal, this.target]) { v.x = clamp(v.x, b.x0, b.x1); v.z = clamp(v.z, b.z0, b.z1); }
   }
+  // Player visibility is prepared before update; both passes must use
+  // the same point in the 350 ms glide between chase view and the mask.
+  nextFP(dt) { return clamp(this.fpK + (this.fp ? dt : -dt) / .35, 0, 1); }
   update(dt) {
     this.pinK = clamp(this.pinK + (this.pinOn && this.pin ? dt : -dt) / 0.7, 0, 1);   // (the glide to a held pose and back: 0.7 s)
     if (!this.pinK && !this.pinOn) this.pin = null;
     // keyboard
-    if (this.keysEnabled && this.enabled && !this.pinOn && this.keys.size) {
+    if (!this.look && this.keysEnabled && this.enabled && !this.pinOn && this.keys.size) {
       const K = this.keys, sp = this.goalDist * 1.1 * dt;
       let fx = 0, fz = 0;
       if (K.has('KeyW') || K.has('ArrowUp')) fz -= 1;
@@ -255,13 +270,19 @@ export class CityCamera {
       if (K.has('Equal') || K.has('NumpadAdd')) this.goalDist = clamp(this.goalDist * Math.exp(-1.6 * dt), this.minDist, this.maxDist);
       if (K.has('Minus') || K.has('NumpadSubtract')) this.goalDist = clamp(this.goalDist * Math.exp(1.6 * dt), this.minDist, this.maxDist);
     }
+    if(this.swimBias){
+      if(!this.swimView || this.pinOn || !this.follow || (!this.swimFocus && this.swimBias.w>1-1e-12))this.swimBias=null;
+      else this.swimBias.slerp(_identity,1-Math.exp(-dt*16));
+    }
+    this.swimFocus=null;
     if (this.follow) {
       const p = this.follow();
       if (p) this.goal.set(p.x, p.y, p.z);
+      if(this.swimView && p?.focus?.lock && !this.pinOn)this.swimFocus=p.focus;
     }
     const rate = this.rates?.follow ?? (this.follow ? 7 : 9), rateR = this.rates?.turn ?? (this.fp ? 22 : 10), k = 1 - Math.exp(-dt * rate), kr = 1 - Math.exp(-dt * rateR);
     if (this.fp && !this.fpEye?.()) this.setFP(false);   // first person no longer possible (a vehicle, Play mode left)
-    this.fpK = clamp(this.fpK + (this.fp ? dt : -dt) / 0.35, 0, 1);   // the glide in or out takes 0.35 s
+    this.fpK = this.nextFP(dt);
     // Following something that moves (a driven car): the exact smoothing for a goal moving steadily through the frame.
     // A plain lerp trails a moving goal by an amount that depends on the frame's length, so frames of uneven length
     // (33, 50, 33 ms on a busy phone) shook the car on screen by ~12 cm at 50 km/h (2026-10-04); this trails it by the
@@ -284,20 +305,97 @@ export class CityCamera {
     // Bring the chase camera in smoothly for a dive without discarding
     // the zoom the player chose for the surface or the walk back ashore.
     const followDist = this.swimView ? Math.min(4.2, this.goalDist) : this.goalDist;
-    this.dist += (followDist - this.dist) * kr;
+    // A long shore zoom must not pull the camera through the water in
+    // one frame. Keep the user's chosen zoom and roll back out gradually.
+    const travel=(followDist-this.dist)*kr;
+    const crossing=this.swimWater && (this.swimView || this.surfaceSwim);
+    this.dist += crossing ? clamp(travel,-10*dt,7*dt) : travel;
     this.pitch += (this.goalPitch - this.pitch) * kr;
+    if(this.swimFocus){
+      // The tether bearing already has angular inertia. Do not lag the
+      // orbit a second time or accumulate look input behind the lock.
+      const k=this.swimFocus.weight;
+      this.yaw+=angDiff(this.yaw,this.goalYaw)*k;
+      this.pitch+=(this.goalPitch-this.pitch)*k;
+      this.target.lerp(this.goal,k*(1-Math.exp(-dt*14)));
+    }
+    this.frameWater(dt);
     const dl = this.lensGoal - this.lens;
     this.lens = Math.abs(dl) < 0.3 ? this.lensGoal : this.lens + dl * (1 - Math.exp(-dt * 14));   // glides in about 0.2 s
     const dly = this.lensYGoal - this.lensY;
     this.lensY = Math.abs(dly) < 0.3 ? this.lensYGoal : this.lensY + dly * (1 - Math.exp(-dt * 14));
     this.apply();
   }
+  // The terrain may have lifted the lens and the animal has now swum
+  // another frame. Re-aim from that final position, without changing orbit,
+  // zoom or collision clearance. Use a local swing to preserve roll.
+  finishTow(focus,end) {
+    if(this.swimFocus!==focus || !focus.lock || !this.swimView || this.pinOn || this.cockpit || focus.weight<1)return;
+    const c=this.cam;
+    _v.copy(end).sub(c.position);
+    if(_v.lengthSq()<.009)return;
+    _v.normalize().applyQuaternion(_correction.copy(c.quaternion).invert());
+    _correction.setFromUnitVectors(_w.set(0,0,-1),_v);
+    c.quaternion.multiply(_correction);
+    c.updateMatrixWorld();
+  }
+  // Pitch is the swim command. Only rotate the chase arm to pass through
+  // the waterline; otherwise correcting the view also steers the swimmer.
+  frameWater(dt) {
+    const w=this.swimWater;
+    if(!w || this.fpK>0 || this.pin || this.swimFocus || this.sight || this.cockpit){
+      this.waterPitch=null;
+      return;
+    }
+    const level=w.surface??w.level;
+    const arc=y=>Math.asin(clamp((y-this.target.y)/Math.max(1,this.dist),-.96,.96));
+    const high=arc(Math.max(level,w.level)+1.34);
+    let orbit=Math.max(this.pitch,high);
+    if(this.swimView){
+      // Roll behind a descending swimmer and clear the water just before
+      // their mask on the return. No lift while hovering below a wave.
+      const rise=THREE.MathUtils.smoothstep(this.swimRise,0,.09)*
+        (1-THREE.MathUtils.smoothstep(this.swimDepth,.42,3.6));
+      // A crest over the hips may be higher than the surface at the
+      // lens a few metres behind. Clear the mean plane as well.
+      const low=Math.min(this.pitch,arc(Math.min(level,w.level)-.38));
+      orbit=low+(Math.max(high,this.pitch)-low)*rise;
+    }
+    const prev=this.waterPitch??this.pitch;
+    if(this.swimView && this.swimDepth > this.dist+1.5){
+      this.waterPitch=this.pitch;
+      return;
+    }
+    const step=dt*Math.min(2.26,10/Math.max(1,this.dist));
+    this.waterPitch=prev+clamp(orbit-prev,-step,step);
+  }
   apply() {
-    const cp = Math.cos(this.pitch), sp = Math.sin(this.pitch);
+    const angle=this.waterPitch??this.pitch;
+    const cp = Math.cos(angle), sp = Math.sin(angle);
     const c = this.cam, ox = Math.sin(this.yaw) * cp, oz = Math.cos(this.yaw) * cp;   // (ox, sp, oz): target → camera
     // (distCap: how far back the camera may be this way before something is in the way, a room's walls and ceiling in
     // Play mode; the distance asked for is kept and comes back once there is room)
-    const d = this.distCap ? Math.max(0.35, Math.min(this.dist, this.distCap(ox, sp, oz, this.dist))) : this.dist;
+    const zoom=this.sightZoom();
+    if(zoom!==1){
+      this.preSightZoom??=c.zoom;
+      c.zoom=this.preSightZoom*zoom;
+    }else if(this.preSightZoom!=null){
+      c.zoom=this.preSightZoom;this.preSightZoom=null;
+    }
+    // Ease up and outboard of the right shoulder. Test the actual
+    // diagonal against the room/reef, not the unshifted orbit.
+    const close=zoom>1 ? this.sight*(1-this.fpK) : 0;
+    let range=this.dist,dx=ox,dy=sp,dz=oz;
+    if(close){
+      const back=range+(Math.min(2.48,range*.77)-range)*close;
+      const side=.414*close*Math.min(1,c.aspect),lift=.315*close;
+      const s=Math.sin(this.yaw),f=Math.cos(this.yaw);
+      range=Math.hypot(back,side,lift);
+      dx=(back*ox+side*f-lift*sp*s)/range;
+      dy=(back*sp+lift*cp)/range;
+      dz=(back*oz-side*s-lift*sp*f)/range;
+    }
+    const d=this.distCap ? Math.max(.35,Math.min(range,this.distCap(dx,dy,dz,range))) : range;
     // Sim can come right down to a surface. In a room, a shallow close orbit looks across a desk rather
     // than under it. Ease back to the floor for overhead work and wide views. Drag and zoom use that same
     // pivot, not the floor several metres behind the screen. Play, vehicles and held poses keep their own framing.
@@ -305,14 +403,20 @@ export class CityCamera {
     this.clearance = THREE.MathUtils.lerp(2.5, 0.18, this.closeK);
     this.aim.copy(this.target);
     this.aim.y += 1.17 * cp * this.closeK * this.inspectK;
-    c.position.set(this.aim.x + ox * d, this.aim.y + sp * d, this.aim.z + oz * d);
+    c.position.set(this.aim.x + dx * d, this.aim.y + dy * d, this.aim.z + dz * d);
     if (!this.swimView) c.position.y = Math.max(c.position.y, this.target.y + Math.min(0.4, this.clearance));
     const eye = this.fpK > 0 ? this.fpEye?.() : null;
     if (eye) {
       // first person: the camera glides into the eyes, looking the same way as behind the player (along -o)
       const u = this.fpK * this.fpK * (3 - 2 * this.fpK);
       c.position.set(c.position.x + (eye.x - c.position.x) * u, c.position.y + (eye.y - c.position.y) * u, c.position.z + (eye.z - c.position.z) * u);
-      c.lookAt(_v.set(c.position.x - ox, c.position.y - sp, c.position.z - oz));
+      if(close){
+        // Blend the shoulder correction out during the switch to the eye.
+        const depth=this.sightRange||8;
+        _v.set(this.aim.x-depth*ox,this.aim.y-depth*sp,this.aim.z-depth*oz);
+        _v.lerp(_w.set(c.position.x-depth*ox,c.position.y-depth*sp,c.position.z-depth*oz),u);
+        c.lookAt(_v);
+      }else c.lookAt(_v.set(c.position.x - ox, c.position.y - sp, c.position.z - oz));
       // and a lens as wide as a person sees (about 95° across, held between 58° and 80° high on any screen shape): the
       // orbit's narrow lens from the eyes looks like standing with one's nose against everything
       this.fovBase ??= c.fov;
@@ -320,9 +424,29 @@ export class CityCamera {
       const fpFov = clamp(2 * Math.atan(Math.tan(95 * Math.PI / 360) / a) * 180 / Math.PI, 58, 80);
       c.fov = this.fovBase + (fpFov - this.fovBase) * u;
     } else {
-      c.lookAt(this.aim);
+      if(close){
+        const depth=this.sightRange||8;
+        c.lookAt(_v.set(this.aim.x-depth*ox,this.aim.y-depth*sp,this.aim.z-depth*oz));
+      }else c.lookAt(this.aim);
       if (this.fovBase != null) { c.fov = this.fovBase; this.fovBase = null; }
     }
+    if(this.swimFocus?.lock && !this.pinOn && this.swimView){
+      // Correct shoulder/mask parallax AFTER obstruction clearance and
+      // the zoom glide. Neither the hands nor a shaky cord drive the lens.
+      const r=this.swimFocus;
+      _v.copy(r.end).sub(c.position);
+      const along=-(_v.x*ox+_v.y*sp+_v.z*oz);
+      if(along>.08){
+        // Shortest local swing, without rebuilding the up axis at a pole.
+        _v.normalize().applyQuaternion(_correction.copy(c.quaternion).invert());
+        _correction.setFromUnitVectors(_w.set(0,0,-1),_v);
+        const bias=this.swimBias??=new THREE.Quaternion();
+        bias.identity().slerp(_correction,r.weight*clamp((along-.08)/.63,0,1));
+      }
+    }
+    // Only the small shoulder correction decays after a cut. There is
+    // no stale world target: free look responds from the very next tick.
+    if(this.swimBias && this.swimView && !this.pinOn)c.quaternion.multiply(this.swimBias);
     c.near = clamp(d * 0.015, 0.08, 6);
     // held at a pose (pinTo): from the orbit's own place and aim to the held one, eased; close up, so a near plane to match
     if (this.pin && this.pinK > 0) {

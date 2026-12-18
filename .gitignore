@@ -1,6 +1,8 @@
 # Runtime data, logs and backups never go into the repository.
 /data/
 /backups/
+# Local assistant workspace and backup copies are not product files.
+/.openclaw/
 *.log
 *.tmp
 *.bak

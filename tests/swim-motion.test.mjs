@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { resetSwim, startDive, swimHeight, swimInput, stroke, AIR_TIME } from '../client/js/player/swim-motion.js';
+import { correctDive, resetSwim, startDive, steerDive, swimHeight, swimInput, stroke, AIR_TIME } from '../client/js/player/swim-motion.js';
 import { SwimmerWater } from '../client/js/render/swimmer-water.js';
 import { drift } from '../client/js/render/swimmer-contact.js';
 import { app, sub, cross, rotv, len, dot, nrm, aim } from '../shared/motion-math.js';
@@ -28,6 +28,47 @@ test('surface movement is level, submerged movement follows aim, rise overrides 
   const q = swimInput(1,-1,1,0,1,true,true,false);
   assert.ok(Math.abs(Math.hypot(q.x,q.y,q.z)-2.45*.93)<1e-6);
   assert.equal(swimInput(.5,0,0,0,0,false,false,true).x,.76);
+});
+
+for (const fp of [false,true]) test((fp?'mask':'chase')+' • steering through the surface without a depth key',()=>{
+  const p=diver(-22);
+  let t=0;
+  function move(seconds,forward,pitch,side=0){
+    for(let i=0;i<Math.round(seconds*60);i++){
+      steerDive(p,forward,pitch,fp,1/60,t+=1/60);
+      const v=swimInput(side,-forward,0,pitch,0,p.diving,false,true);
+      p.speed=Math.hypot(v.x,v.z);
+      swimHeight(p,p.wet,0,1,v.y,1/60,t);
+    }
+  }
+  move(.6,0,1.18); move(.7,0,1.18,1); move(.5,-1,1);
+  move(1,1,fp?.06:.62); move(.08,1,1.14);
+  assert.ok(!p.diving && !p.depth);
+  move(2,.8,fp?.48:.92); assert.ok(p.diving && p.depth>.8);
+  move(1,0,-.8); const y=p.y;
+  move(.5,0,1.2); move(.5,1,0);
+  assert.ok(Math.abs(p.y-y)<.01 && p.airLeft<AIR_TIME);
+  move(4,1,-.9); assert.ok(!p.diving && p.depth===0);
+  move(1,1,1); p.airLeft=.01; move(4,1,1);
+  assert.ok(!p.diving && p.airLeft>3,'held forward cannot restart after running out of air');
+  move(.25,0,1); move(.35,1,1);assert.ok(p.diving);
+});
+test('directional entry respects shallow banks, bracing, and an immediate reversal',()=>{
+  const p=diver(-1.55);
+  for(let i=0;i<30;i++)assert.ok(!steerDive(p,1,1,false,.03,i*.03));
+  p.wet.bed=-12;p.bracing=true;
+  for(let i=0;i<30;i++)assert.ok(!steerDive(p,1,1,false,.03,i*.03));
+  p.bracing=false;
+  for(let i=0;i<5;i++)steerDive(p,1,1,false,.03,i*.03);
+  assert.ok(p.diving);
+  p.step(.4,1.8);assert.ok(!p.diving);
+});
+test('surface drafts put the hips under the skin and keep the mask up while treading',()=>{
+  const p=diver();
+  p.step(1); assert.ok(p.y< -1.37 && p.y> -1.48);
+  p.speed=1.56;p.step(2);
+  assert.ok(p.y< -1.12 && p.y> -1.23 && !p.diving && !p.depth);
+  p.wet.bed=-1.08;p.step(.2);assert.ok(p.y>=p.wet.bed);
 });
 
 test('dive past the old fixed depth, glide, hover at world height under swells, then rise', () => {
@@ -58,6 +99,71 @@ test('a quick dive tap clears the surface; wading back into shallows exits', () 
   const p=diver(); startDive(p,0); p.step(1);
   assert.ok(p.diving && p.depth>.5);
   p.wet.bed=-1.25; p.step(.2); assert.equal(p.diving,false);
+});
+
+test('an underwater correction takes the accepted position without resetting a dive or emergency ascent',()=>{
+  const p=diver(-30);p.ctx=-1;
+  startDive(p,0);p.step(4,-2);
+  const kit=p.kit={air:210,limit:145,boost:1.5};
+  p.airLeft=87.5;
+  const msg={t:'pcorr',ctx:-1,why:'too_fast',y:-8.97};
+  const w={...p.wet,bed:-32};
+  assert.ok(correctDive(p,msg,w,1));
+  assert.equal(p.wet,w);
+  assert.equal(p.subY,msg.y);
+  assert.equal(p.y,msg.y);
+  assert.ok(Math.abs(p.depth-7.99)<1e-6);
+  assert.equal(p.airLeft,87.5);
+  assert.equal(p.kit,kit);
+  assert.equal(p.diveT,0);
+  p.step(.5);
+  assert.ok(p.diving && p.depth>7.9 && p.airLeft<87.5);
+  p.airLeft=.005;
+  p.step(.1);
+  assert.ok(p.surfacing);
+  assert.ok(correctDive(p,{...msg,why:'blocked'},w,1));
+  assert.ok(p.diving && p.surfacing && !p.airLeft);
+  p.step(3,-2);
+  assert.ok(!p.diving && !p.surfacing);
+});
+
+test('a move to land, a new water body, an explicit relocation or a bad height never retains a dive',()=>{
+  const p=diver();p.ctx=-1;
+  startDive(p,0);p.step(2,-1.52);
+  const msg={t:'pcorr',ctx:-1,why:'blocked',y:p.y};
+  const original={...p};
+  for(const change of [{t:'pmoved'},{why:'nearest'},{ctx:0},{y:NaN},{y:0},{y:2}])
+    assert.equal(correctDive(p,{...msg,...change},p.wet,1),false);
+  for(const w of [null,{...p.wet,kind:'lake'},{...p.wet,bed:-1}])
+    assert.equal(correctDive(p,msg,w,1),false);
+  assert.deepEqual(p,original);
+});
+
+test('a position correction cannot cancel a pressure return while down is held',()=>{
+  const p=diver(-180);p.ctx=-1;
+  p.kit={air:210,limit:145,boost:1.78};
+  startDive(p,0);
+  p.subY=p.y=-146.2;
+  p.step(.1,-2);
+  assert.ok(p.pressure && p.surfacing);
+  assert.ok(correctDive(p,{t:'pcorr',why:'blocked',ctx:-1,y:-145.7},p.wet,1));
+  p.step(.5,-2);
+  assert.ok(p.diving && p.surfacing && p.y>-145 && p.airLeft>0);
+});
+
+test('a trough passing over a level swimmer does not end the dive or ratchet the target up',()=>{
+  const p=diver();p.speed=1.5;
+  startDive(p,0);p.step(2);
+  const y=p.y;
+  // Horizontal swimming, just below the surface, no upward command.
+  for(let j=0;j<5;j++){
+    p.step(.35,0,y+.98-.06);
+    assert.ok(p.diving);
+    p.step(.5,0,.31);
+    assert.ok(Math.abs(p.y-y)<.01 && p.diving);
+  }
+  p.step(1.2,1.5);
+  assert.ok(!p.diving,'upward input still surfaces');
 });
 
 test('backwash reverses drift, with less drag below the surface and on feet', () => {

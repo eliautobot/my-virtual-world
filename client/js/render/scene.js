@@ -10,6 +10,7 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { Outline } from './outline.js';
 import { rf } from '../core/render-flags.js';
 import { clamp, smoothstep } from '../core/util.js';
+import { profile, tintWater } from './ocean-radiance.js';
 import { marine, wetDirection } from './reef-light.js';
 import { AtmospherePass, AtmosphereRenderPass } from './atmosphere.js';
 import { compilePostProcessing } from './warm.js';
@@ -306,7 +307,7 @@ export class Stage {
     this.weather = { cloud: 0.35, rain: 0, fog: 0, storm: 0, flash: 0 };
     this._v = new THREE.Vector3(); this._r = new THREE.Vector3(); this._u = new THREE.Vector3(); this._fogGrey = new THREE.Color();
     this._abyss = new THREE.Color('#05274c');
-    this.under = null; this._uwCol = { sea: new THREE.Color('#1c6d7c'), lake: new THREE.Color('#2a6b5a'), river: new THREE.Color('#3a6e5c') }; this._white = new THREE.Color(1, 1, 1);
+    this.under = null; this._uwCol = { sea: new THREE.Color('#0b5679'), lake: new THREE.Color('#2a6b5a'), river: new THREE.Color('#3a6e5c') }; this._white = new THREE.Color(1, 1, 1);
     this._air = { col: new THREE.Color(), near: 0, far: 0 }; this._fogKeep = new THREE.Color(); this._v2 = new THREE.Vector3(); this.aboveRT = null;
     this.underOnly = [];   // things drawn only under the water (left out of the world above: render/underwater-fx.js)
     this.atmosphere = new AtmospherePass(this);
@@ -463,6 +464,7 @@ export class Stage {
     const uw = this.under;
     marine.uDiveSurface.value.set(uw?.kind==='sea' ? this.camera.position.y+uw.depth : -100000,t);
     wetDirection(day>.08?sun:moon, (.055+.945*day*U.uSunVis.value)*(.55+.45*Math.max(0,sy))*(1-.48*W.storm), marine.uWetSun.value);
+    profile(this.camera.position.x,this.camera.position.z,uw?.kind==='sea'?uw.depth:0);
     GU.uUnder.value = uw ? 1 : 0;
     this.sky.visible = !uw;
     { const f = this.scene.fog; this._air.col.copy(f.color); this._air.near = f.near; this._air.far = f.far; }   // (the air's, for the world above)
@@ -474,8 +476,9 @@ export class Stage {
       if(uw.kind==='sea'){
         const abyss=smoothstep(30,87,uw.depth);
         f.color.multiplyScalar(1.-.8*abyss);
-        const hot=abyss*smoothstep(76,106,uw.depth)*smoothstep(-.4,.45,Math.cos(this.camera.position.z*.03+this.camera.position.x*.031));
-        f.color.r+=hot*.028; f.color.b*=1-.55*hot;
+        const zone=marine.uProvince.value;
+        zone.x=Math.max(zone.x,(this.kelpCover||0)*(1-zone.y-zone.z-zone.w));
+        tintWater(f.color,light,zone,uw.depth);
       }
       f.near = uw.kind === 'sea' ? 3 : 2; f.far = (uw.kind === 'sea' ? 62 : 35) * (0.55 + 0.45 * day) * (1 - 0.4 * W.storm);
       GU.uUnderCol.value.copy(f.color);
@@ -541,13 +544,29 @@ export class Stage {
     GU.uUwVP.value.multiplyMatrices(A.projectionMatrix, A.matrixWorldInverse);
     const prev = r.getRenderTarget();
     const cloudPreview=this.skyU.uCloud.value;this.skyU.uCloud.value=1;
-    r.setRenderTarget(this.aboveRT); r.clear(); r.render(this.scene, A); r.setRenderTarget(prev);this.skyU.uCloud.value=cloudPreview;
-    for (const o of hidden) o.visible = true;
-    f.color.copy(keepCol); f.near = near; f.far = far;
-    this.scene.background = bg; this.sky.visible = false; GU.uUnder.value = 1; r.shadowMap.autoUpdate = auto;
+    // Even a shader branch that never samples uAbove still binds its
+    // texture. Never bind the active capture as its own input on WebGL.
+    const above=GU.uAbove.value, ocean=this.atmosphere?.terrain?.sea?.mesh;
+    const seaVisible=ocean?.visible;
+    if(ocean)ocean.visible=false;
+    GU.uAbove.value=null;
+    try {
+      r.setRenderTarget(this.aboveRT); r.clear(); r.render(this.scene, A);
+    } finally {
+      r.setRenderTarget(prev);
+      GU.uAbove.value=above;
+      if(ocean)ocean.visible=seaVisible;
+      this.skyU.uCloud.value=cloudPreview;
+      for (const o of hidden) o.visible = true;
+      f.color.copy(keepCol); f.near = near; f.far = far;
+      this.scene.background = bg; this.sky.visible = false; GU.uUnder.value = 1; r.shadowMap.autoUpdate = auto;
+    }
   }
   render() {
     this.renderer.info.reset();
+    // Wave maps, swimmer marks and the sun are all current now. Deposit
+    // light before any pass draws a receiver or integrates scattering.
+    this.atmosphere?.terrain?.sea?.light?.update(this.camera.position,this.under);
     this.sky.position.copy(this.camera.position);
     GU.uAboveOn.value = this.under && this.windowInView() ? (this.renderAbove(), 1) : 0;
     this.inlandOptics.capture();

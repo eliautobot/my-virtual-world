@@ -23,18 +23,21 @@ import { GROUND_Y, floorY, ctxOf, ctxB, MAX_FLOORS } from '../../shared/constant
 import { doorPoints } from '../../shared/building.js';
 import { toWorld, footprint } from '../../shared/geom.js';
 import { makeGrid, blockAt } from '../../shared/city.js';
-import { alignmentGeometry, project, DEFAULT_ROAD_PROFILES } from '../../shared/roads.js';
+import { ownerRoad, normalizeControl, controlAt } from '../../shared/road-flow.js';
+import { RoadNetwork, alignmentGeometry, project, DEFAULT_ROAD_PROFILES } from '../../shared/roads.js';
 import { beyondCity, checkIslandBuilding, baseFor, buildingPads, gridPadAt } from '../../shared/island-build.js';
 import { doorReason } from '../../shared/door-access.js';
 import { Island } from '../../shared/terrain.js';
 import { normalizeRoad, roadProblems, nextRoadId } from './road-rules.js';
-import { joinCityEdge } from '../../shared/city-roads.js';
+import { joinCityEdge, cityJunction, worldRoads, protectedStreets } from '../../shared/city-roads.js';
+import { streetRule, checkCityAccess } from '../../shared/city-control.js';
 import { terrainWhy } from '../../shared/terrain-rules.js';
 import { normalizeEdit, EDIT_KINDS } from '../../shared/terrain-edits.js';
 import { normalizeDecor, checkDecor, DECOR_LIMITS } from '../../shared/decor.js';
 import { isAdAsset, isIndoorSign, isArtFrame, INDOOR_SIGNS, signFace, signSize, signStyle, normalizeSignSettings, normalizeRoofSigns, SIGN_ACCENT } from '../../shared/signs.js';
 import { normalizeStation, checkStation } from '../../shared/stations.js';
 import { INTERIOR_KINDS, modsOf, modAt, normalizeModule, checkModule, layModule, withoutModule, shiftModule } from '../../shared/interior-kinds.js';
+import { moduleRoads } from '../../shared/module-roads.js';
 import { normalizeWorldModule, checkWorldModule, levelFor, WORLD_KINDS, roadEndOf, LAYOUT_V, terminalSpec, accessRoadsOf, hasBuilding, clampLevel, dockWhy, moduleDecor, moduleOfBuilding } from '../../shared/world-modules.js';
 import { profileAt, DRAW_LIFT } from '../../shared/island-roads.js';
 import { normalizeWall, checkWall, checkLayout, editWalls, doorway } from '../../shared/walls.js';
@@ -151,27 +154,65 @@ export class Editor {
     // All or nothing (the road grid tool, 2026-10-13: a grid half built is worse than none): a batch of road changes
     // only, asked for atomically, leaves the roads as they were when any of its ops is refused.
     // (a world module and its access road are placed the same way: an airport not joined to a road is not placed)
-    const whole = atomic && ops.length && ops.every(o => o && /^(road\.(set|del)|wmod\.(add|set|del))$/.test(o.op)), roadsBefore = this.world.roads, wmodsBefore = this.world.worldModules, decoBefore = this.world.decorations, nb0 = this.world.buildings.length, nl0 = this.world.levels.length;
+    const whole = atomic && ops.length && ops.every(o => o && /^(road\.(set|del|control)|wmod\.(add|set|del))$/.test(o.op)), controlsBefore = this.world.cityControls, roadsBefore = this.world.roads, wmodsBefore = this.world.worldModules, decoBefore = this.world.decorations, nb0 = this.world.buildings.length, nl0 = this.world.levels.length;
+    const cityOps = ops.some(o => o?.cityLink === true && /^wmod\.(add|set)$/.test(o.op));
+    if (cityOps && (!whole || ops.length>50))
+      return { ok:false, error:'Place the module and its city link together.', results:[], version:this.world.version };
+    // Moving a module can change its existing terminal in place before the
+    // last road fails. Restoring just the array lengths leaves a displaced door.
+    const savedTerminals = new Map();
+    if (whole && ops.some(o => /^wmod\./.test(o.op))) for (const m of wmodsBefore || []) {
+      const b = this.world.buildings[m.terminal];
+      if (b && b.module===m.id) savedTerminals.set(b,structuredClone(b));
+    }
     for (const op of ops.slice(0, 50)) {
       try { results.push(this.op(op || {}, st)); }
       catch (e) { error = e.message || String(e); forbidden = !!e.forbidden; code = typeof e.code === 'string' ? e.code : null; break; }
     }
+    if (!error && cityOps) {
+      try {
+        for (const [i,o] of ops.entries()) {
+          if (o.cityLink!==true || !/^wmod\.(add|set)$/.test(o.op)) continue;
+          const m = this.world.worldModules?.find(v=>v.id===results[i].id);
+          const roads = m && accessRoadsOf(this.world,m);
+          if (!roads || roads.length!==1 || roads[0].profile!=='two-lane' || !st.roads.has(roads[0].id))
+            throw new Error('The module needs a new two-way sidewalk link to the city.');
+          const net=moduleRoads(this.world,this.ground().env.roads,{remove:roads,cityOnly:true});
+          const end=roads[0].pts.at(-1), gate=roads[0].pts[0], e=roadEndOf(m);
+          if (!net?.target?.({x:end.x/1e6,z:end.z/1e6}) || Math.hypot(gate.x/1e6-e.x,gate.z/1e6-e.z)>.02)
+            throw new Error('The driveway must join the gate to an open city junction.');
+        }
+      } catch(e) { error=e.message; }
+    }
     const failedAt = error ? results.length : null;
     if (error && whole) {
+      if (controlsBefore === undefined) delete this.world.cityControls; else this.world.cityControls = controlsBefore;
       this.world.roads = roadsBefore; if (wmodsBefore === undefined) delete this.world.worldModules; else this.world.worldModules = wmodsBefore;
       if (decoBefore === undefined) delete this.world.decorations; else this.world.decorations = decoBefore;   // (a dock's benches and trees made in the batch)
       this.world.buildings.length = nb0; this.world.levels.length = nl0;   // an airport's terminal made in the batch goes too
       for (const k of st.touched.keys()) if (k.startsWith('bx:') && +k.slice(3) < nb0) { const B = this.world.buildings[+k.slice(3)]; if (B && B.gone && st.removedB.includes(B.idx)) delete B.gone; }   // and one it removed stands again
+      for (const [b,saved] of savedTerminals) {
+        for (const key of Object.keys(b)) if (!(key in saved)) delete b[key];
+        Object.assign(b,saved);
+      }
       st = this.newState(); results.length = 0;
     }
     // A road or a world module changed: each module meets its access road level (in the same edit: undone with it)
-    else if (ops.some(o => /^(road|wmod)\./.test(o?.op || ''))) { try { this.levelToRoads(st); } catch (e) { console.warn('[world] levelling modules to their roads:', e.message); } }
+    else if (ops.some(o => /^(road\.(set|del)|wmod\.)/.test(o?.op || ''))) {
+      // Linking one module to the city must not move unrelated terminals.
+      const linked = cityOps ? new Set(results.filter((r,i)=>ops[i]?.cityLink===true).map(r=>r.id)) : null;
+      try { this.levelToRoads(st,linked); } catch (e) { console.warn('[world] levelling modules to their roads:', e.message); }
+    }
     const entry = journal ? this.entryOf(st) : null;
+    // The label editor cannot move walls, open a vacancy or change routes. Mixed batches and linked
+    // buildings (whose names can also change their world modules) still take the full path.
+    const labelsOnly = st.blds.size > 0 && !st.wmods && [...st.blds].every(b => !this.world.buildings[b]?.module) &&
+      ops.every(o => o?.op === 'bld.set' && Object.keys(o).every(k => ['op', 'b', 'name', 'sign'].includes(k)));
     let rec = null, done = false;
     // The changed rows of the world and the journal entry commit together (WP4.1, server/world/world-db.js).
     const commit = () => {
-      const patches = this.finish(st);
-      if (patches.length) this.app.onPatches(patches, who);
+      const patches = this.finish(st, labelsOnly);
+      if (patches.length) this.app.onPatches(patches, who, { labelsOnly });
       if (entry && this.journal) {
         try { rec = this.journal.record(entry, typeof actor === 'string' ? { id: null, name: actor } : actor); }
         catch (e) { this.journal.onError?.(e); }   // the edit stands; it just cannot be undone
@@ -217,6 +258,7 @@ export class Editor {
       case 'person.add': return this.personAdd(o, st);
       case 'person.del': return this.personDel(o, st);
       case 'road.set': return this.roadSet(o, st);
+      case 'road.control': return this.roadControl(o, st);
       case 'road.del': return this.roadDel(o, st);
       case 'terrain.add': return this.terrainAdd(o, st);
       case 'terrain.del': return this.terrainDel(o, st);
@@ -1706,7 +1748,8 @@ export class Editor {
   /** The lots under a world polygon (land made into lots is never built over). */
   lotsUnder(pts) {
     const P = this.rights?.property; if (!P) return [];
-    try { return P.under(pts.map(p => ({ x: Math.round(p.x * 1e6), z: Math.round(p.z * 1e6) }))); } catch { return []; }
+    try { return P.under(pts.map(p => ({ x: Math.round(p.x * 1e6), z: Math.round(p.z * 1e6) }))); }
+    catch { throw new Error('Could not verify lot boundaries. No module placed.'); }
   }
   /** A module's own building — an airport's terminal, a dock's store: a real building (shared/world-modules.js
    *  terminalSpec: people and residents go in), made with the module, moved and removed with it, in the same edit (one
@@ -1835,9 +1878,10 @@ export class Editor {
     return null;
   }
   /** Each module whose level is off its access road's by 2 cm or more levelled to meet it (its terminal with it). */
-  levelToRoads(st) {
+  levelToRoads(st, only = null) {
     const out = [];
     for (const m of [...(this.world.worldModules || [])]) {
+      if (only && !only.has(m.id)) continue;
       if (!Number.isFinite(m.y)) continue;
       const y = this.roadLevel(m); if (y === null || Math.abs(y - m.y) < 0.02) continue;
       this.touch(st, `wm:${m.id}`);
@@ -1883,16 +1927,17 @@ export class Editor {
     if (out.length) { W.version = (W.version || 1) + 1; this.app.save({ docs: '*' }); }
     return out;
   }
-  wmodWhy(m, ignoreId = null) {
+  wmodWhy(m, ignoreId = null, cityOnly = false) {
     const G = this.ground(); if (!G) return 'This world has no land beyond the city';
-    return checkWorldModule(this.world, m, G.env, { ignoreId, lotsUnder: pts => this.lotsUnder(pts) });
+    const roads = moduleRoads(this.world,G.env.roads,{cityOnly});
+    return checkWorldModule(this.world, m, { ...G.env, roads }, { ignoreId, lotsUnder: pts => this.lotsUnder(pts) });
   }
   wmodAdd(o, st) {
     const W = this.world, G = this.ground();
     if (!G) throw new Error('This world has no land beyond the city');
     const m = normalizeWorldModule(o.module || o);
     if (m instanceof Error) throw m;
-    const why = this.wmodWhy(m);
+    const why = this.wmodWhy(m,null,o.cityLink === true);
     if (why) throw new Error(why);
     const list = W.worldModules || [];
     let n = 0; for (const x of list) { const k = /^wm(\d+)$/.exec(x.id); if (k) n = Math.max(n, +k[1] + 1); }
@@ -1900,8 +1945,8 @@ export class Editor {
     if (WORLD_KINDS[m.kind].dock) { const r = dockWhy(m, G.env); m.wy = Math.round(r.level * 100) / 100; if (r.lake) m.lake = r.lake; }   // a dock: its water's level (its land a little above it)
     m.y = levelFor(G.env.heightAt, m); m.v = LAYOUT_V;
     if (!m.name) {   // named after the road it is joined to
-      const e = roadEndOf(m), near = G.env.roads?.nearest(e.x, e.z, 2000), label = WORLD_KINDS[m.kind].label;
-      const rn = (near && G.env.roads.get(near.id)?.name?.replace(/\s+(Road|Rd|Lane|Way|Avenue|Street)$/i, '')) || 'Island';
+      const net = moduleRoads(W,G.env.roads,{cityOnly:o.cityLink === true}), e = roadEndOf(m), near = net?.nearest(e.x, e.z, 2000), label = WORLD_KINDS[m.kind].label;
+      const rn = (near && net.get(near.id)?.name?.replace(/\s+(Road|Rd|Lane|Way|Avenue|Street)$/i, '')) || 'Island';
       const base = new RegExp(`\\b${label}$`, 'i').test(rn) ? rn : label === 'Lake Dock' && /\blake\b/i.test(rn) ? `${rn} Dock` : `${rn} ${label}`;   // (by "Airport Road": "Airport", not "Airport Airport"; by "Lake 2 Road": "Lake 2 Dock")
       let name = base, k = 2; while (list.some(x => x.name === name)) name = `${base} ${k++}`;
       m.name = name;
@@ -1927,7 +1972,7 @@ export class Editor {
       const m = normalizeWorldModule({ kind: cur.kind, name: next.name, x: o.x ?? cur.x, z: o.z ?? cur.z, rot: o.rot ?? cur.rot });
       if (m instanceof Error) throw m;
       Object.assign(next, { x: m.x, z: m.z, rot: m.rot });
-      const why = this.wmodWhy(next, cur.id);
+      const why = this.wmodWhy(next, cur.id, o.cityLink === true);
       if (why) throw new Error(why);
       if (WORLD_KINDS[cur.kind].dock) { const r = dockWhy(next, this.ground().env); next.wy = Math.round(r.level * 100) / 100; if (r.lake) next.lake = r.lake; else delete next.lake; }
       next.y = this.levelWithout(next, cur.id); next.v = LAYOUT_V;
@@ -2038,21 +2083,74 @@ export class Editor {
     const cut = fronting.filter(l => Math.min(...l.poly.map(q => project(G, q.x / 1e6, q.z / 1e6)?.dist ?? Infinity)) > half + 6);
     return cut.length ? `it would leave ${cut.length === 1 ? `lot ${cut[0].id}, which fronts it,` : `${cut.length} lots that front it (${list(cut)})`} without the road: keep it beside them, or retire them first` : null;
   }
+  // Keep the rule with a deterministic member of the junction so it uses
+  // the roads' existing save, undo, permission and broadcast boundaries.
+  roadControl(o, st) {
+    const W = this.world, net = protectedStreets(W.grid) ? worldRoads(W) : RoadNetwork.fromJSON(W.roads || []);
+    const j = net.junctions().find(x => x.key === o.key);
+    if (cityJunction(j)) {
+      const rule = streetRule(net, j, o);
+      const controls = (W.cityControls || []).filter(c => c.key !== j.key);
+      if (rule.mode !== 'auto' || rule.links.length) controls.push(rule);
+      checkCityAccess(W, controls);
+      this.touch(st, 'sc:' + j.key);
+      this.setStreetRules(controls, st);
+      this.note(st, 'Changed city traffic at ' + [...new Set(j.arms.map(a => net.get(a.id).name || a.id))].join(' × '), { x:j.x, z:j.z });
+      return { id:j.key };
+    }
+    const rule = normalizeControl(net, j, o), id = ownerRoad(j);
+    const road = W.roads.find(r => r.id === id), controls = (road.controls || []).filter(c => c.key !== j.key);
+    if (rule.mode !== 'auto' || rule.links.length) controls.push(rule);
+    this.writeControls(road, controls, st);
+    this.note(st, 'Changed traffic at ' + (road.name || id), { x: j.x, z: j.z });
+    return { id };
+  }
+  setStreetRules(controls, st) {
+    // A separate document. Never rewrite the grid, lots, grades or building rows.
+    // A normal incremental world save upserts present documents. Persist an
+    // explicit empty list or the last rule can reappear on the next reload.
+    this.world.cityControls = controls.slice().sort((a,b) => a.key.localeCompare(b.key));
+    st.roads.add('city:controls');
+  }
+  writeControls(road, controls, st) {
+    const next = { ...road, controls };
+    if (!controls.length) delete next.controls;
+    this.touch(st, 'r:' + road.id);
+    this.world.roads = this.world.roads.map(r => r === road ? next : r);
+    st.roads.add(road.id);
+  }
+  pruneControls(st) {
+    const rows = this.world.roads.filter(r => r.controls?.length);
+    if (!rows.length) return;
+    const net = RoadNetwork.fromJSON(this.world.roads);
+    const valid = new Set(net.junctions().filter(j => controlAt(net, j)).map(j => j.key));
+    for (const r of rows) {
+      const keep = r.controls.filter(c => valid.has(c.key));
+      if (keep.length !== r.controls.length) this.writeControls(r, keep, st);
+    }
+  }
   roadSet(o, st) {
     const W = this.world, input = { ...(o.road || {}) };
     if (!input.id) input.id = nextRoadId(W.roads);
-    { const was = (W.roads || []).find(r => r.id === input.id); if (was && input.level === undefined && Number.isFinite(was.level)) { input.level = was.level; if (was.grid && input.grid === undefined) input.grid = was.grid; } }   // a grid road stays flat when its points move
+    const was = (W.roads || []).find(r => r.id === input.id);
+    if (was) {
+      // Moving handles in an older editor must not erase newer settings.
+      for (const key of ['level', 'grid', 'speedMph', 'reverse', 'flyover'])
+        if (input[key] === undefined && was[key] !== undefined) input[key] = was[key];
+    }
     const raw = normalizeRoad(input);
     if (raw instanceof Error) throw raw;
     const rec = joinCityEdge(W.grid, raw);   // an end just short of a city edge junction joins it
     let why; try { why = this.roadWhy(rec); } catch (e) { why = e.message; }
     if (why) throw new Error(why);
-    const had = (W.roads || []).find(r => r.id === rec.id);
+    const had = was;
     const cut = had ? this.frontWhy(rec.id, rec) : null;
     if (cut) throw new Error(`${had.name || 'The road'}: ${cut}`);
+    if (W.cityControls?.length) checkCityAccess({ ...W, roads:[...(W.roads || []).filter(r => r !== had), rec] }, W.cityControls);
     this.touch(st, `r:${rec.id}`);
+    if (had?.controls) rec.controls = had.controls;
     W.roads = had ? W.roads.map(r => (r.id === rec.id ? rec : r)) : [...(W.roads || []), rec];
-    st.roads.add(rec.id);
+    st.roads.add(rec.id); this.pruneControls(st);
     this.note(st, `${had ? 'Changed' : 'Built'} ${rec.name || 'a road'}`);
     return { id: rec.id };
   }
@@ -2062,7 +2160,9 @@ export class Editor {
     const cut = this.frontWhy(id, null);
     if (cut) throw new Error(`${had.name || 'The road'} can't go: ${cut}`);
     this.touch(st, `r:${id}`);
-    W.roads = W.roads.filter(r => r.id !== id);
+    const roads = W.roads.filter(r => r.id !== id);
+    if (W.cityControls?.length) checkCityAccess({ ...W, roads }, W.cityControls);
+    W.roads = roads; this.pruneControls(st);
     st.roads.add(id);
     this.note(st, `Removed ${had.name || 'a road'}`);
     return { id };
@@ -2090,6 +2190,7 @@ export class Editor {
     if (t === 'i') { const L = W.levels[+a], it = L ? L.items.find(x => x.id === +c) : null; return it ? { ...it } : null; }
     if (t === 'p') { const p = this.sim.people[+a]; return p ? { name: p.name, renamed: p.renamed ? 1 : 0, app: p.app ?? null } : null; }
     if (t === 'pl') { const p = this.sim.people[+a]; return p ? { home: p.home ?? null, job: p.job ?? null, sched: p.sched ?? null, retired: p.retired ? 1 : 0 } : null; }
+    if (t === 'sc') return (W.cityControls || []).find(x => x.key === key.slice(3)) || null;
     if (t === 'r') { const r = (W.roads || []).find(x => x.id === key.slice(2)); return r ? structuredClone(r) : null; }
     if (t === 'te') { const e = (W.terrain?.edits || []).find(x => x.id === key.slice(3)); return e ? structuredClone(e) : null; }
     if (t === 'dc') { const d = (W.decorations || []).find(x => x.id === key.slice(3)); return d ? structuredClone(d) : null; }
@@ -2172,6 +2273,19 @@ export class Editor {
    */
   restore(states, { floors = {} } = {}, who = '') {
     const W = this.world, st = this.newState(), keys = Object.keys(states);
+    let streetRules = null;
+    if (keys.some(k => k.startsWith('sc:') || (W.cityControls?.length && k.startsWith('r:')))) {
+      // Validate against the final network, including a connecting road in the same undo.
+      const controls = new Map((W.cityControls || []).map(c => [c.key,c]));
+      const roads = new Map((W.roads || []).map(r => [r.id,r]));
+      for (const k of keys) {
+        if (k.startsWith('sc:')) { controls.delete(k.slice(3)); if (states[k]) controls.set(k.slice(3), states[k]); }
+        if (k.startsWith('r:')) { roads.delete(k.slice(2)); if (states[k]) roads.set(k.slice(2), states[k]); }
+      }
+      streetRules = [...controls.values()];
+      try { checkCityAccess({ ...W, roads:[...roads.values()] }, streetRules); }
+      catch (e) { return { ok:false, error:e.message }; }
+    }
     for (const k of keys) {
       if (!k.startsWith('bx:') || states[k] !== 1) continue;
       const B = W.buildings[+k.slice(3)];
@@ -2279,6 +2393,7 @@ export class Editor {
       else if (t === 'fl') { const fk = k.slice(3), next = { ...(W.flats || {}) }; if (want) next[fk] = structuredClone(want); else delete next[fk]; W.flats = next; st.flats = true; }
       else if (t === 'bf') this.setFloors(+a, want, floors[a] || changedFloors(this.stateOf(k), want), st);
       else if (t === 'bx') { if (want === 1) this.standUp(+a, st); else if (this.standing(+a)) this.removeBuilding(W.buildings[+a], st); }
+      else if (t === 'sc') this.setStreetRules(streetRules, st);
       else if (t === 'r') this.setRoad(k.slice(2), want, st);
       else if (t === 'te') this.setTerrainEdit(k.slice(3), want, st);
       else if (t === 'dc') this.setDecor(k.slice(3), want, st);
@@ -2358,17 +2473,23 @@ export class Editor {
     st.blds.add(b); st.blv.add(b);
   }
   // ------------------------------------------------------------------ post-processing
-  finish(st) {
+  finish(st, labelsOnly = false) {
     const W = this.world, sim = this.sim;
     const patches = [];
     // floors added or taken out between others: what lives outside the world (the economy's venues) follows its floor
     if (st.floorMoves.length) { try { this.app.onFloorsMoved?.(st.floorMoves); } catch (e) { console.warn('[world] floors moved:', e.message); } }
     if (!st.levels.size && !st.blds.size && !st.people.size && !st.added.length && !st.roads.size && !st.terrain && !st.decor && !st.stations && !st.ferries && !st.wmods && !st.flats && !st.doors) return patches;
     W.version = (W.version || 1) + 1;
+    if (labelsOnly) {
+      // Keep the usual building patch, version, dirty rows and journal transaction.
+      for (const b of st.blds) patches.push({ k: 'bld', b, building: W.buildings[b] });
+      this.app.save({ buildings: [...st.blds] });
+      return patches;
+    }
     if (!st.levels.size && !st.blds.size && !st.people.size && !st.added.length) {
       // Only roads, the land beyond the city or decorations changed: nobody's home, job or floor did; footpaths follow.
       if (st.roads.size || st.terrain || st.stations || st.ferries || st.wmods) sim.nav.refreshAccess();
-      if (st.roads.size) patches.push({ k: 'roads', roads: W.roads || [] });
+      if (st.roads.size) patches.push({ k: 'roads', roads: W.roads || [], cityControls: W.cityControls || [], cityOnly: st.roads.size === 1 && st.roads.has('city:controls') });
       if (st.terrain) patches.push({ k: 'terrain', terrain: W.terrain });
       if (st.decor) patches.push({ k: 'decor', decorations: W.decorations || [] });
       if (st.stations) patches.push({ k: 'stations', stations: W.stations });
@@ -2424,7 +2545,7 @@ export class Editor {
     }
     for (const lv of st.levels) patches.push({ k: 'level', lv, level: W.levels[lv] });
     for (const b of new Set([...st.blds, ...st.blv])) patches.push({ k: 'bld', b, building: W.buildings[b] });
-    if (st.roads.size) patches.push({ k: 'roads', roads: W.roads || [] });
+    if (st.roads.size) patches.push({ k: 'roads', roads: W.roads || [], cityControls: W.cityControls || [], cityOnly: st.roads.size === 1 && st.roads.has('city:controls') });
     if (st.terrain) patches.push({ k: 'terrain', terrain: W.terrain });
     if (st.decor) patches.push({ k: 'decor', decorations: W.decorations || [] });
     if (st.stations) patches.push({ k: 'stations', stations: W.stations });

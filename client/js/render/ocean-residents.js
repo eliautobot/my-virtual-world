@@ -1,7 +1,8 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
 import { clamp, stream, worldPoint } from './ocean-habitat.js';
 
-import { swim3D, seaLimits } from './fish-school.js';
+import { heldPose } from '../player/tide-line.js';
+import { battlePose, swim3D, seaLimits } from './fish-school.js';
 import { foodWeb } from './whale-routes.js';
 
 export const SPECIES = {
@@ -27,7 +28,7 @@ export function residents(s) {
     return pod;
   }
   function add(name,n,size,freq) {
-    for(let i=0;i<n;i++) pod.members.push({name,i,phase:r()*2*PI,offset:r()-.5,span:r()-.5,
+    for(let i=0;i<n;i++) pod.members.push({name,i,phase:r()*2*PI,offset:r()-.5,flank:r()-.5,
       scale:size*(.78+r()*.44),beat:freq*(.86+r()*.3),yaw:null,alert:0});
   }
   add(school,4+Math.floor(8*r()+9*bloom),school==='dart'?.31:.39,9);
@@ -58,6 +59,20 @@ export function schoolFrame(pod,t,day) {
 // The actual animal positions persist across frames; steering has a short
 // memory, so a startled shoal gradually regroups rather than teleporting.
 export function swimResident(m,pod,f,t,dt,diver,atlas,school) {
+  if(t<m.until)return false;
+  if(m.name==='crab'||m.name==='jelly'){
+    if(!m.species){
+      m.species=m.name==='crab'?'reef-crab':'jelly';
+      m.span=m.scale;m.label=SPECIES[m.name];m.independent=m.round=true;
+    }
+    if(m.taken && !m.battle?.pose){m.taken=false;m.returned=t;m.yaw=null;}
+    if(m.tide && !m.battle?.pose && !m.battle?.dead && heldPose(m,t,dt))return true;
+  }
+  if(m.battle?.pose || m.battle?.dead){
+    if(!battlePose(m,t,dt,school))return false;
+    if(!m.battle.dead)m.extra=(m.extra||0)+dt*(m.tempo-1)*m.beat;
+    return true;
+  }
   const s=pod.site, a=f.a+m.phase, b=m.phase, time=m.beat*t+b;
   let x=s.x,z=s.z,y=s.y,action, yaw, pitch=0, rate=1, height=0, shy=2.9;
   switch (m.name) {
@@ -81,19 +96,21 @@ export function swimResident(m,pod,f,t,dt,diver,atlas,school) {
     }
     case 'ray': {
       const k=t*.198+b;
-      x+=7*cos(k); z+=5.4*sin(k); height=1.65+1.22*cos(k*1.68)+.27*sin(time);
+      x+=7*cos(k); z+=5.4*sin(k); height=1.76+1.03*cos(k*1.68)+.13*sin(time);
+      yaw=Math.atan2(-7*sin(k),5.4*cos(k));
       action=height<.82?'Foraging':'Gliding'; shy=2.36;
       break;
     }
     case 'streamer': {
       const k=t*.155+b;
       x+=10*sin(k); z+=8*sin(k*2); y=s.sea-(.31+.14*f.day+.13*sin(.095*t+b))*Math.min(s.depth,28);
+      yaw=Math.atan2(10*cos(k),16*cos(k*2));
       action=f.day<.3?'Rising':'Cruising'; shy=3.2;
       break;
     }
     case 'jelly': {
       const k=.106*t+b;
-      x+=3.75*cos(k)+2*m.offset; z+=3.75*sin(k)+2*m.span;
+      x+=3.75*cos(k)+2*m.offset; z+=3.75*sin(k)+2*m.flank;
       y=s.sea-Math.min(s.depth*.56,2.3+f.day*1.4+.64*sin(2*k)+.16*sin(time));
       action=f.day<.3?'Blooming':'Pulsing'; shy=0;
       break;
@@ -115,7 +132,7 @@ export function swimResident(m,pod,f,t,dt,diver,atlas,school) {
     default: {
       const scatter=m.swam==null?1+1.27*f.rush:1;
       x=f.x+scatter*(3*m.offset+.41*sin(t*1.17+b));
-      z=f.z+scatter*(3*m.span+.37*cos(t*1.43+b));
+      z=f.z+scatter*(3*m.flank+.37*cos(t*1.43+b));
       y=f.y+scatter*(.49*cos(b)+.14*sin(2*t+b));
       action=f.rush>.18?'Scattering':f.day<.32?'Sheltering':'Schooling'; rate+=2*f.rush;
     }
@@ -136,7 +153,9 @@ export function swimResident(m,pod,f,t,dt,diver,atlas,school) {
     const g={x,y,z,action,shy,graze,yaw:yaw??Math.atan2(-sin(f.a),cos(f.a))};
     const inside=s.cave && m.name!=='ray';
     if(!swim3D(m,g,t,dt,diver,school,(fish,X,Z)=>seaLimits(fish,X,Z,atlas,s,inside)))return false;
-    m.extra=((m.extra||0)+dt*(m.tempo-1)*m.beat)%(PI*2);
+    // The fins and tail use different harmonics of this continuous beat.
+    // Wrapping the offset at 2π snaps the slower appendages mid stroke.
+    m.extra=(m.extra||0)+dt*(m.tempo-1)*m.beat;
     return true;
   }
   if (diver && shy) {
@@ -180,10 +199,13 @@ export function swimResident(m,pod,f,t,dt,diver,atlas,school) {
   m.yaw=m.yaw==null?yaw:m.yaw+Math.atan2(sin(turn),cos(turn))*(1-Math.exp(-dt*6));
   m.pitch=(m.pitch||0)+(pitch-(m.pitch||0))*ease;
   // Integrate changes in tail rate rather than multiplying absolute time by a variable rate.
-  m.extra=((m.extra||0)+dt*(rate-1)*m.beat)%(PI*2);
+  m.extra=(m.extra||0)+dt*(rate-1)*m.beat;
   const bank=m.name==='crab'||m.name==='jelly'?0:clamp(-.5*Math.atan2(sin(turn),cos(turn)),-.48,.48);
   m.bank=(m.bank||0)+(bank-(m.bank||0))*ease;
   m.effort=clamp(m.alert+(rate-1)*.48,0,1);
+  m.vx=dt?dx/dt:0;m.vy=dt?(y-oldY)/dt:0;m.vz=dt?dz/dt:0;
+  m.swam=t;m.fade=clamp((t-(m.returned??-2))*1.6,0,1);
+  school?.members.add(m);
   m.x=x; m.y=y; m.z=z; m.action=action;
   return true;
 }

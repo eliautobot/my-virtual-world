@@ -38,7 +38,7 @@ export class RoadSignals {
    *  (the street name signs). */
   constructor(plans, padY, nameOf = null) {
     this.group = new THREE.Group(); this.group.name = 'road-signals';
-    const signed = plans.filter(p => !p.signalized && p.signs?.length);
+    const signed = plans.filter(p => p.signs?.length);
     this.plans = plans.filter(p => p.signalized);
     const f = new FB(), discs = [], peds = [], faces = [], blades = [];
     // the street a road meets at junction J (the arm most across arm A, on another road), for its name sign
@@ -50,7 +50,7 @@ export class RoadSignals {
         const y = y0 + (sg.raised ? CURB_RISE : 0);
         f.col('#9aa0a6'); f.box(sg.x - 0.035, y - 0.4, sg.z - 0.035, sg.x + 0.035, y + 2.5, sg.z + 0.035);
         faces.push({ x: sg.x, y: y + 2.5, z: sg.z, yaw: sg.yaw, allWay: sg.allWay });
-        if (nameOf) cornerBlades(f, blades, J, sg.x, sg.z, y + 2.5 + 0.55, nameOf);   // the two street names atop the stop sign
+        if (nameOf && !J.signalized) cornerBlades(f, blades, J, sg.x, sg.z, y + 2.5 + 0.55, nameOf);   // the two street names atop the stop sign
       }
     }
     for (const J of this.plans) {
@@ -122,7 +122,9 @@ export class RoadSignals {
   update() {
     const t = S.simT ?? 0, blink = (performance.now() / 1000 % 1) < 0.55;
     // (the protected-left time, 3, shows red)
-    if (this.veh) this.paint(this.veh, d => { const l = signalFor(d.J, d.arm, t); return d.lamp === 0 ? l === 0 || l === 3 : d.lamp === 1 ? l === 1 : l === 2; }, (d, on) => { const c = SIGNAL_LAMPS[d.lamp][on ? 1 : 0]; _c.setRGB(c[0], c[1], c[2]); });
+    if (this.veh) this.paint(this.veh, d => { const l = signalFor(d.J, d.arm, t);
+      if (d.J.arms?.[d.arm]?.stopSign) return d.lamp === 0 && (l === 0 || blink);
+      return d.lamp === 0 ? l === 0 || l === 3 : d.lamp === 1 ? l === 1 : l === 2; }, (d, on) => { const c = SIGNAL_LAMPS[d.lamp][on ? 1 : 0]; _c.setRGB(c[0], c[1], c[2]); });
     if (this.ped) this.paint(this.ped, d => { const w = walkFor(d.J, t); return w === 2 ? 2 : w === 1 ? (blink ? 1 : 0) : 1; }, (d, v) => { if (v === 2) _c.setRGB(3.2, 3.6, 3.9); else if (v === 1) _c.setRGB(5.5, 1.7, 0.25); else _c.setRGB(0.05, 0.02, 0.01); });
   }
   paint(set, state, colour) {

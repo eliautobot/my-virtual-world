@@ -1,6 +1,7 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
 // Common footing and water queries for controlled, scheduled and interpolated bodies.
 import * as THREE from 'three';
+import { surfaceDraft } from '../player/swim-motion.js';
 import { rockTop } from './water-scene-obstacles.js';
 
 const ray = new THREE.Ray(), a = new THREE.Vector3(), b = a.clone(), c = a.clone(), hit = a.clone();
@@ -78,9 +79,11 @@ export function floatLevel(terrain, x, z, w) {
 }
 
 // The swim clips are built about the hips and scaled with the character.
+export function swimScale(look) {
+  return (Array.isArray(look) ? look[12] : look?.height) ?? 1;
+}
 export function swimDraft(look, prone) {
-  const height = (Array.isArray(look) ? look[12] : look?.height) ?? 1;
-  return (1.32 - .34 * prone) * height;
+  return surfaceDraft(swimScale(look), prone);
 }
 
 // The crawl extends the face well ahead of the hips. Give the body time

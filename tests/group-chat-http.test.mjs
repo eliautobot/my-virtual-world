@@ -142,23 +142,34 @@ test('the next one, started the moment the one before is done, already hears its
   for (let turn = 0; turn < 4; turn++) {
     const token = `race${turn}`;
     await new Promise((resolve, reject) => {
+      // The gateway can finish before the HTTP acknowledgement. Like the voice dock, retain early
+      // events until the run ID is known and consume only the exact run, once. A missing end must fail.
       let k = 0;
+      const early = new Set();
+      const timer = setTimeout(() => fail(new Error('Group chat never received a matching run.end')), 20000);
+      const fail = error => { clearTimeout(timer); ws.removeEventListener('message', on); reject(error); };
       const start = async () => {
         const agent = order[k];
         const n = seen.length;
         const r = await owner.post('/api/providers/runs', { agent, session: ses[agent], input: `say:${token}`, group, groupSay: k === 0 });
-        if (r.status !== 200) { reject(new Error(r.text)); return; }
+        if (r.status !== 200) throw new Error(r.text);
         runs.set(r.json.runId, { agent, n });
+        if (early.delete(r.json.runId)) ended(r.json.runId);
+      };
+      const ended = id => {
+        const done = runs.get(id); runs.delete(id);
+        notes.push({ agent: done.agent, n: done.n, token });
+        if (++k < order.length) start().catch(fail);
+        else { clearTimeout(timer); ws.removeEventListener('message', on); resolve(); }
       };
       const on = ev => {
-        let m; try { m = JSON.parse(ev.data); } catch { return; }
-        if (m.t !== 'chat' || m.event?.type !== 'run.end' || !runs.has(m.run)) return;
-        const done = runs.get(m.run); runs.delete(m.run);
-        notes.push({ agent: done.agent, n: done.n, token });
-        if (++k < order.length) start().catch(reject); else { ws.removeEventListener('message', on); resolve(); }
+        if (typeof ev.data !== 'string') return;
+        const m = JSON.parse(ev.data);
+        if (m.t !== 'chat' || m.event?.type !== 'run.end') return;
+        if (runs.has(m.run)) ended(m.run); else early.add(m.run);
       };
       ws.addEventListener('message', on);
-      start().catch(reject);
+      start().catch(fail);
     });
   }
   // every member after the first heard all who spoke before it in that turn

@@ -108,13 +108,15 @@ function attach(limits = { maxBytes: 1 * MB, quotaBytes: 3 * MB }) {
 }
 const body = (n, fill = 65) => Readable.from([Buffer.alloc(n, fill)]);
 
-test('the type comes from the file name, never from a claim; only images, PDF, office and text or code are accepted (C121)', () => {
+test('the type comes from the file name, never from a claim; unknown formats are opaque downloads (C121)', () => {
   for (const [n, t] of [['a.PNG', 'image/png'], ['b.pdf', 'application/pdf'], ['c.docx', /wordprocessingml/], ['d.py', 'text/plain'], ['e.md', 'text/markdown']]) assert.match(typeOf(n), t instanceof RegExp ? t : new RegExp(`^${t}$`));
-  for (const n of ['x.exe', 'y.svg', 'z.html.exe', 'noext', 'a.zip', 'evil.js.', '.env']) assert.equal(typeOf(n), null, n);
+  for (const n of ['x.exe', 'y.svg', 'z.html.exe', 'noext', 'evil.js.', '.env']) assert.equal(typeOf(n), 'application/octet-stream', n);
+  assert.equal(typeOf('a.zip'), 'application/zip');
   const { at } = attach();
-  assert.throws(() => at.precheck(1, 'x.exe'), e => e instanceof AttachmentError && e.status === 415 && e.code === 'type_not_allowed');
-  assert.throws(() => at.precheck(1, '   '), e => e.code === 'bad_name');
-  assert.equal(at.precheck(1, '../../etc/passwd.txt').name, 'passwd.txt', 'a path in the name is cut to the file name');
+  assert.throws(() => at.start(1, '   ', 1), e => e.code === 'bad_name');
+  const u = at.begin(1, '../../etc/passwd.txt', 3);
+  assert.equal(u.name, 'passwd.txt', 'a path in the name is cut to the file name');
+  at.cancel(1,u.id);
 });
 
 test('an upload is streamed with a running limit, stored once per account by hash, and is private to its account (C121, X11)', async () => {
@@ -122,7 +124,11 @@ test('an upload is streamed with a running limit, stored once per account by has
   const a = await at.store(1, 'note.txt', body(1000), 1000);
   assert.equal(a.name, 'note.txt'); assert.equal(a.size, 1000); assert.equal(a.mime, 'text/plain');
   assert.equal(fs.readdirSync(path.join(root, '1')).filter(f => f.startsWith('.up-')).length, 0, 'no temp file left behind');
-  const dup = await at.store(1, 'copy.txt', body(1000), 1000);
+  const alias = await at.store(1, 'copy.txt', body(1000), 1000);
+  assert.notEqual(alias.id,a.id); assert.equal(at.used(1),1000);
+  at.remove(1,alias.id);
+  assert.equal(fs.statSync(at.pathOf(1,a.id).path).size,1000);
+  const dup = await at.store(1, 'note.txt', body(1000), 1000);
   assert.equal(dup.id, a.id); assert.equal(dup.duplicate, true); assert.equal(at.used(1), 1000, 'stored once');
   const other = await at.store(2, 'note.txt', body(1000), 1000);
   assert.notEqual(other.id, a.id, 'each account has its own copy'); assert.equal(at.used(2), 1000);
@@ -131,11 +137,14 @@ test('an upload is streamed with a running limit, stored once per account by has
   assert.equal(at.list(1).length, 1);
 });
 
-test('too large, over quota, empty and cut-off uploads are refused and leave nothing behind (C121)', async () => {
+test('too large, over quota and cut-off uploads are refused and leave nothing behind (C121)', async () => {
   const { at, root } = attach();
   await assert.rejects(() => at.store(1, 'big.txt', body(2 * MB)), e => e.status === 413 && e.code === 'file_too_large', 'stopped while streaming, not after');
   await assert.rejects(() => at.store(1, 'big.txt', body(10), 5 * MB), e => e.code === 'file_too_large', 'a declared size is refused before any bytes');
-  await assert.rejects(() => at.store(1, 'e.txt', Readable.from([])), e => e.code === 'empty');
+  await assert.rejects(() => at.store(1, 'cut.txt', body(4), 20),e => e.code === 'wrong_size');
+  const empty = await at.store(1, 'e.txt', Readable.from([])); assert.equal(empty.size,0);
+  at.remove(1,empty.id);
+  assert.deepEqual(fs.readdirSync(at.staging),[]);
   assert.equal(fs.readdirSync(path.join(root, '1')).length, 0, 'nothing stored, no temp files');
   for (const n of [1, 2, 3]) await at.store(1, `f${n}.txt`, body(1 * MB - 100 + n, 65 + n));
   await assert.rejects(() => at.store(1, 'more.txt', body(200000, 90)), e => e.status === 413 && e.code === 'quota_exceeded');

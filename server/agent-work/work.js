@@ -14,7 +14,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { extractText, kindOf } from '../chat/extract.js';
+import { extractText, kindOf, ZIP_MAX } from '../chat/extract.js';
 
 export class WorkError extends Error {
   constructor(status, code, message) { super(message); this.status = status; this.code = code; }
@@ -154,6 +154,11 @@ export class Work {
     const k = kindOf(name);
     if (!k.kind) throw new WorkError(415, 'unreadable', k.why);
     if (k.kind === 'image') throw new WorkError(415, 'unreadable', 'Images can\'t be part of what it knows: write down what is in it, or add a PDF or a document');
+    // Library files may be much larger than the in-memory knowledge reader. Check before buffering.
+    const bytes = fs.statSync(src.path, { throwIfNoEntry:false })?.size;
+    if (bytes === undefined) throw new WorkError(404, 'not_found', 'That file is no longer stored');
+    if (k.kind === 'pdf' && bytes > PDF_MAX) throw new WorkError(400, 'knowledge_full', 'This file exceeds the PDF knowledge limit.');
+    if (bytes > ZIP_MAX) throw new WorkError(413, 'too_large', 'The file is too large for the knowledge reader.');
     let buf;
     try { buf = fs.readFileSync(src.path); } catch { throw new WorkError(404, 'not_found', 'That file is no longer stored'); }
     const sha = crypto.createHash('sha256').update(buf).digest('hex');

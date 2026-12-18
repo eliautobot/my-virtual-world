@@ -50,6 +50,9 @@
 .pf-more { flex: none; color: var(--dim); font-size: 15px; letter-spacing: 1px; opacity: 0; transition: opacity .12s; }
 .party-face:hover .pf-more, .party-face.on .pf-more, .party-face:focus-visible .pf-more { opacity: 1; }
 /* a companion out with you while it should be at work (its shift: server/workplace/presence.js) */
+.pf-t [data-meters]:not([hidden]) { display:flex; align-items:center; gap:4px; font-variant-numeric:tabular-nums; }
+.pf-t [data-meters] .mvi { width:11px; height:11px; color:#ff7867; fill:currentColor; }
+.pf-t [data-meters] .mvi ~ .mvi { margin-left:5px; color:#60e4d2; }
 .party-face .pf-work { color: var(--gold); font-weight: 600; }
 .party-face.on-shift .pf-who .cp-av { box-shadow: 0 0 0 2px var(--gold); }
 
@@ -149,7 +152,7 @@ body.driving .party-fabwrap { display: none; }
 .party-fab .pfab-n:empty { display: none; }
 .party-fab.on { border-color: var(--hl-line); color: var(--strong); }
 body.driving .party-fab { display: none; }
-@media (pointer: coarse) {
+@media (pointer: coarse), (max-width: 760px) {
   #party.as-sheet, body.play #party.as-sheet { top: auto; left: 8px; right: 8px; bottom: calc(8px + env(safe-area-inset-bottom, 0px)); width: auto; max-width: 520px;
     margin-inline: auto; z-index: 6; box-shadow: 0 -10px 40px rgba(0, 0, 0, .45); transition: none; }
   #party.as-sheet:not(.open) { display: none; }
@@ -160,3 +163,159 @@ body.driving .party-fab { display: none; }
   .party-menu, .party-pop { z-index: 8; }   /* (over the sheet they open from) */
 }
 @media (prefers-reduced-motion: reduce) { #party { transition: none; } }
+
+/* The Play roster stays attached to the map. All extra views use the same small space,
+   rather than stacking a second menu over an order form or the thumb controls. */
+body.focus-play {
+  --crew-left:calc(var(--dock-lb, 0px) + 210px);
+  --crew-top:auto;
+  --crew-bottom:clamp(78px, 100dvh - 390px, 202px);
+  --crew-width:266px;
+  --crew-limit:min(308px, 100dvh - var(--crew-bottom) - 76px);
+  --crew-hit:32px;
+}
+body.focus-play #ui :is(.party-pop,.party-menu:not(.from-card),.cv-menu,#party.as-sheet) {
+  position:fixed; inset:var(--crew-top) auto var(--crew-bottom) var(--crew-left);
+  margin:0; width:var(--crew-width); max-width:calc(100vw - var(--crew-left) - var(--fc-right));
+  max-height:var(--crew-limit); box-sizing:border-box; border-radius:15px; z-index:5;
+  overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; scroll-padding-top:46px;
+}
+body.focus-play #ui:has(.party-menu:not(.from-card),.cv-menu) .party-pop,
+body.focus-play #ui:has(.party-pop,.party-menu:not(.from-card),.cv-menu) #party.as-sheet {display:none}
+body.focus-play :is(.party-menu,.party-pop,.cv-menu)>* {flex:none}
+body.focus-play :is(.party-pop,.party-menu) .pp-h,
+body.focus-play .cv-menu .cv-back {
+  position:sticky; top:0; z-index:1; gap:6px;
+  background:linear-gradient(var(--panel-strong-0),var(--panel-strong-0)),var(--page);
+  min-height:42px; padding:3px 5px 3px 9px; box-sizing:border-box;
+}
+body.focus-play .pp-h:has(.pp-prev) {padding-left:4px}
+body.focus-play .pp-h .cp-av {width:26px;height:26px;font-size:14px}
+body.focus-play .pp-h small {font-size:11px}
+body.focus-play :is(.pp-h .pp-x,.pp-prev,.party-tool) {
+  display:grid; place-items:center; width:var(--crew-hit); height:var(--crew-hit);
+  padding:0; border:0; background:none; color:var(--text); border-radius:10px; cursor:pointer;
+}
+body.focus-play :is(.pp-prev,.party-close) .mvi {width:16px;height:16px}
+body.focus-play :is(.pp-prev,.party-tool,.pp-tabs button):hover {background:var(--hover-1)}
+body.focus-play :is(#party,.party-pop,.party-menu,.cv-menu) button:focus-visible {outline:2px solid var(--focus,var(--gold));outline-offset:-2px}
+body.focus-play .pp-tabs {display:flex;gap:3px;padding:4px;margin:5px 7px 1px;border-radius:11px;background:var(--bar)}
+body.focus-play .pp-tabs button {
+  flex:1; border:0; background:none; color:var(--dim); cursor:pointer; border-radius:8px;
+  font:600 12px system-ui; min-height:var(--crew-hit);
+}
+body.focus-play .pp-tabs button[aria-pressed=true] {background:var(--btn-hover);color:var(--strong);box-shadow:0 1px 3px #0002}
+body.focus-play .party-pop[data-page=add] .pp-meet,
+body.focus-play .party-pop[data-page=meet] :is(.pp-add,.pp-foot),
+body.focus-play .party-pop :is(.pp-tip,.pp-sh) {display:none}
+body.focus-play .party-pop .pp-sec,body.focus-play .party-menu .pp-body {padding:6px 8px 8px;gap:6px}
+body.focus-play .party-pop .pp-meet {border:0}
+body.focus-play .party-pop .pp-foot {padding:4px 8px!important}
+body.focus-play .pp-letgo {border:none;background:none;color:var(--bad);min-height:var(--crew-hit)}
+body.focus-play .party-row {gap:5px;min-width:0;font-size:12px}
+body.focus-play .party-row .cp-av {width:23px;height:23px;font-size:13px}
+body.focus-play .party-row .btn {flex:none;min-height:var(--crew-hit);padding-inline:7px}
+body.focus-play .party-row .pp-more {width:var(--crew-hit);padding:0}
+body.focus-play .pp-chip {max-width:100%;min-width:0}
+body.focus-play .pp-chip>span {min-height:var(--crew-hit);overflow-wrap:anywhere;box-sizing:border-box}
+body.focus-play :is(.pp-go,.party-here select,.party-place .input,.pp-back) {min-height:var(--crew-hit)}
+body.focus-play .party-here select {min-width:0;max-width:62%}
+body.focus-play .party-menu:not(.from-card):has(.pp-group) {
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;padding:0 5px 5px;
+}
+body.focus-play .party-menu:not(.from-card) .pp-h {grid-column:1/-1}
+body.focus-play .party-menu:not(.from-card) .pp-group {display:contents}
+body.focus-play .party-menu:not(.from-card) .pp-item {
+  min-height:var(--crew-hit);gap:6px;padding:5px 7px;overflow-wrap:anywhere;font-size:12px;
+}
+body.focus-play .party-menu .pp-group .pp-item {background:var(--wash)}
+body.focus-play .party-menu .pp-group .pp-item:hover {background:var(--hover-1)}
+body.focus-play .party-menu .pp-ii {width:15px}
+body.focus-play .party-menu .pp-item.sub::after {display:none}
+body.focus-play .party-menu .pp-sh {overflow-wrap:anywhere}
+body.focus-play .cv-menu.card {background:var(--panel-strong-0);border:1px solid var(--line);box-shadow:var(--shadow);padding:0 5px 5px}
+body.focus-play .cv-menu .cv-back {font:600 13px system-ui;justify-content:center;cursor:pointer}
+body.focus-play .cv-menu button[data-mode] {min-height:var(--crew-hit);padding:5px 8px}
+body.focus-play #party.on-map {max-height:min(264px,100dvh - var(--map-h) - 74px)}
+body.focus-play #party :is(.party-top,.party-voice) {flex:none}
+body.focus-play #party .party-top {padding:2px 4px;border-bottom:1px solid var(--line)}
+body.focus-play #party .party-head {padding:4px;min-height:var(--crew-hit);gap:5px}
+body.focus-play #party .party-head b {display:inline;font-size:12px}
+body.focus-play #party .party-count {margin-left:auto;padding:2px 6px;color:var(--good);background:var(--wash)}
+body.focus-play #party :is(.party-ic,.party-stack),body.focus-play #party.on-map.folded .party-voice:has(.cv-off) {display:none}
+body.focus-play #party .party-tool[data-a=panel] {color:var(--strong);font-size:17px}
+body.focus-play #party .party-faces {max-height:none;padding:3px 4px;overscroll-behavior:contain;scrollbar-width:thin}
+body.focus-play #party .party-faces:empty {display:none}
+body.focus-play #party .party-face {min-height:48px;padding:4px 6px;gap:9px;flex:none}
+body.focus-play #party .cp-av {width:26px;height:26px;font-size:14px}
+body.focus-play #party .pf-ic {width:15px;height:15px;font-size:9px}
+body.focus-play #party .pf-more {opacity:1;letter-spacing:0}
+body.focus-play #party .pf-t {line-height:1.22}
+body.focus-play #party [data-meters] {padding-top:2px}
+body.focus-play #party .party-voice {padding:2px 4px}
+body.focus-play #party #cv-dock {gap:6px;font-size:12px}
+body.focus-play #party #cv-dock .cv-mic {width:var(--crew-hit);height:var(--crew-hit)}
+body.focus-play #party #cv-dock .cv-way {min-height:var(--crew-hit);padding-inline:7px}
+body.focus-play #party .cv-who {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+body.focus-play #party .cv-status {white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+@media(pointer:coarse),(max-width:760px) {
+  body.focus-play {
+    --crew-left:var(--fc-left);
+    --crew-top:calc(var(--fc-top) + var(--fc-map) + 42px);
+    --crew-bottom:auto;
+    --crew-width:clamp(216px,60vw,244px);
+    --crew-foot:238px;
+    --crew-limit:clamp(136px,100dvh - var(--crew-top) - var(--crew-foot) - env(safe-area-inset-bottom),246px);
+    --crew-hit:38px;
+  }
+  body.focus-play.demo-locked {--crew-foot:290px}
+  body.focus-play #ui #party.as-sheet {overflow:hidden}
+  body.focus-play #party.as-sheet .party-faces {min-height:0;flex:auto;scroll-snap-type:y proximity}
+  body.focus-play #party.as-sheet .pf-t {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:3px}
+  body.focus-play #party.as-sheet .pf-t small {grid-column:1/-1}
+  body.focus-play #party.as-sheet .pf-t [data-meters] {grid-column:2;grid-row:1;gap:2px;padding:0;font-size:10.5px}
+  body.focus-play #party.as-sheet .pf-more {display:none}
+  body.focus-play #party.as-sheet .party-face {padding:5px 6px;min-height:46px;scroll-snap-align:start}
+  body.focus-play #party.as-sheet .party-face+.party-face {border-top:1px solid var(--line)}
+  body.focus-play .party-pop .pp-h:has(.pp-tabs) {padding:3px;gap:2px}
+  body.focus-play .party-pop .pp-h .pp-tabs {flex-direction:row;gap:2px;margin:0;padding:2px}
+  body.focus-play .pp-tabs button {padding:0 2px;white-space:nowrap}
+  body.focus-play .party-pop .party-ic,body.focus-play .party-row .cp-av,body.focus-play .pp-chip .cp-av {display:none}
+  body.focus-play .party-pick {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px}
+  body.focus-play .pp-chip>span {width:100%;padding:4px 6px;justify-content:center;text-align:center}
+  body.focus-play .pp-chip input:checked+span {box-shadow:inset 0 0 0 1px var(--good)}
+  body.focus-play .party-place .input {font-size:16px}
+  body.focus-play .pp-meet .party-here {justify-content:space-between}
+  body.focus-play .pp-meet .party-here select {width:60%}
+  body.focus-play .party-place .input::placeholder {font-size:12px}
+  body.focus-play #ui:has(#party.open,.party-pop,.party-menu:not(.from-card)) #toasts {
+    top:calc(var(--fc-top) + 51px);left:calc(var(--fc-left) + var(--fc-map) + 8px);
+    right:var(--fc-right);transform:none;gap:3px;z-index:4;
+  }
+  body.focus-play #ui:has(#party.open,.party-pop,.party-menu:not(.from-card)) .toast.good:not(:last-child):not(:has(.toast-act)) {display:none}
+  body.focus-play #ui:has(#party.open,.party-pop,.party-menu:not(.from-card)) .toast {
+    font-size:12px;padding:5px 8px;max-width:100%;overflow-wrap:anywhere;
+  }
+  body.focus-play .fc-tab:after {content:"";width:5px;height:5px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin:-2px 0 0 6px}
+  body.focus-play .fc-tab[aria-expanded=true]:after {transform:rotate(225deg);margin-top:3px}
+}
+/* Short touch screens: sit beside the minimap and clear even the mirrored thumb cluster. */
+@media (pointer:coarse) and (min-width:520px) and (max-height:590px),
+       (min-width:520px) and (max-width:760px) and (max-height:590px) {
+  body.focus-play,body.focus-play.demo-locked {
+    --crew-left:calc(var(--fc-left) + 146px);
+    --crew-top:calc(var(--fc-top) + 52px);
+    --crew-width:220px;
+    --crew-foot:126px;
+    --crew-hit:36px;
+  }
+  @media (min-width:661px) {body.focus-play.demo-locked {--crew-top:calc(var(--fc-top) + 94px)}}
+  body.focus-play #ui:has(#party.open,.party-pop) :is(#gpshud,#toasts) {left:calc(var(--crew-left) + var(--crew-width) + 6px);top:var(--crew-top)}
+  body.focus-play #ui:has(#party.open,.party-pop) #toasts {align-items:flex-end}
+  body.focus-play #ui:has(#party.open,.party-pop) .toast {max-width:min(100%,280px)}
+  @media(max-width:660px) {
+    body.focus-play #ui:has(#party.open,.party-pop) #phud {width:215px;bottom:calc(92px + env(safe-area-inset-bottom))}
+    body.focus-play #ui:has(#party.open,.party-pop) .prompt {font-size:11px;padding:5px 7px}
+    body.focus-play.demo-locked:has(#party.open) #joy:not(.swimming) {width:88px;height:88px}
+  }
+}

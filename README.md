@@ -10,7 +10,7 @@ make new ones on any AI model, with your own keys. Everything runs in the browse
 
 ![The starting city from above](docs/images/city.jpg)
 
-> **Version 4.4.0** adds [personal garages, 18 vehicles and Body Shops](docs/features/garage.md), agent purchases, updated characters and more realistic water.
+> **Version 4.5.0** — [road construction](docs/features/road-studio.md), [vehicle tuning](docs/features/garage.md), [12 interface languages](docs/features/interface-language.md), [seven native providers](docs/features/native-agent-connectors.md) and a file Library. [Release notes](CHANGELOG.md).
 > Upgrading from 3.x? [Back up first and switch to the version 4 image](docs/INSTALL.md#updating).
 > See the [full release notes](CHANGELOG.md).
 

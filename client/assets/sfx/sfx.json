@@ -1406,6 +1406,485 @@
     "ou-scoop-1",
     "ou-scoop-2"
    ]
+  },
+  "sub-exhale": {
+   "takes": [
+    "sub-exhale",
+    "sub-exhale2"
+   ]
+  },
+  "sub-inhale": {
+   "takes": [
+    "sub-inhale",
+    "sub-inhale2"
+   ]
+  },
+  "sub-trickle": {
+   "takes": [
+    "sub-trickle"
+   ]
+  },
+  "sub-fin": {
+   "takes": [
+    "sub-fin-r2",
+    "sub-fin2-r2",
+    "sub-fin3-r2",
+    "sub-fin4-r2"
+   ]
+  },
+  "sub-stroke": {
+   "takes": [
+    "sub-stroke-r2",
+    "sub-stroke2-r2",
+    "sub-stroke3-r2",
+    "sub-stroke4-r2"
+   ]
+  },
+  "sub-plunge": {
+   "takes": [
+    "sub-plunge"
+   ]
+  },
+  "sub-splash": {
+   "takes": [
+    "sub-splash"
+   ]
+  },
+  "sub-surface": {
+   "takes": [
+    "sub-surface-r2",
+    "sub-surface2-r2",
+    "sub-surface3-r2",
+    "sub-surface4-r2"
+   ]
+  },
+  "sub-rise": {
+   "takes": [
+    "sub-rise-r2"
+   ]
+  },
+  "sub-wade": {
+   "takes": [
+    "sub-wade-r2"
+   ]
+  },
+  "sub-board": {
+   "takes": [
+    "sub-board"
+   ]
+  },
+  "sub-lamp": {
+   "takes": [
+    "sub-lamp"
+   ]
+  },
+  "sub-wear": {
+   "takes": [
+    "sub-wear"
+   ]
+  },
+  "sub-arm": {
+   "takes": [
+    "sub-arm-r2"
+   ]
+  },
+  "sub-aim": {
+   "takes": [
+    "sub-aim-r2"
+   ]
+  },
+  "sub-shot": {
+   "takes": [
+    "sub-shot-r2",
+    "sub-shot2-r2"
+   ]
+  },
+  "sub-flight": {
+   "takes": [
+    "sub-flight-r2"
+   ]
+  },
+  "sub-impact": {
+   "takes": [
+    "sub-impact"
+   ]
+  },
+  "sub-rock": {
+   "takes": [
+    "sub-rock"
+   ]
+  },
+  "sub-tug": {
+   "takes": [
+    "sub-tug"
+   ]
+  },
+  "sub-cut": {
+   "takes": [
+    "sub-cut"
+   ]
+  },
+  "sub-reel": {
+   "takes": [
+    "sub-reel"
+   ]
+  },
+  "sub-grab": {
+   "takes": [
+    "sub-grab-r2"
+   ]
+  },
+  "sub-slide": {
+   "takes": [
+    "sub-slide-r2"
+   ]
+  },
+  "sub-latch": {
+   "takes": [
+    "sub-latch-r2"
+   ]
+  },
+  "sub-net": {
+   "takes": [
+    "sub-net"
+   ]
+  },
+  "sub-catch": {
+   "takes": [
+    "sub-catch"
+   ]
+  },
+  "sub-air": {
+   "takes": [
+    "sub-air"
+   ]
+  },
+  "sub-fill": {
+   "takes": [
+    "sub-fill"
+   ]
+  },
+  "sub-dolphin": {
+   "takes": [
+    "sub-dolphin",
+    "sub-dolphin2"
+   ]
+  },
+  "sub-sonar": {
+   "takes": [
+    "sub-sonar"
+   ]
+  },
+  "sub-orca": {
+   "takes": [
+    "sub-orca"
+   ]
+  },
+  "sub-humpback": {
+   "takes": [
+    "sub-humpback",
+    "sub-humpback2"
+   ]
+  },
+  "sub-blue": {
+   "takes": [
+    "sub-blue"
+   ]
+  },
+  "sub-blow": {
+   "takes": [
+    "sub-blow"
+   ]
+  },
+  "sub-breach": {
+   "takes": [
+    "sub-breach"
+   ]
+  },
+  "sub-gulp": {
+   "takes": [
+    "sub-gulp"
+   ]
+  },
+  "sub-fry": {
+   "takes": [
+    "sub-fry"
+   ]
+  },
+  "sub-shoal": {
+   "takes": [
+    "sub-shoal"
+   ]
+  },
+  "sub-turn": {
+   "takes": [
+    "sub-turn"
+   ]
+  },
+  "sub-glide": {
+   "takes": [
+    "sub-glide"
+   ]
+  },
+  "sub-rush": {
+   "takes": [
+    "sub-rush"
+   ]
+  },
+  "sub-snap": {
+   "takes": [
+    "sub-snap"
+   ]
+  },
+  "sub-grunt": {
+   "takes": [
+    "sub-grunt"
+   ]
+  },
+  "sub-drum": {
+   "takes": [
+    "sub-drum"
+   ]
+  },
+  "sub-croak": {
+   "takes": [
+    "sub-croak"
+   ]
+  },
+  "sub-shrimp": {
+   "takes": [
+    "sub-shrimp"
+   ]
+  },
+  "sub-shell": {
+   "takes": [
+    "sub-shell"
+   ]
+  },
+  "sub-jet": {
+   "takes": [
+    "sub-jet"
+   ]
+  },
+  "sub-stone": {
+   "takes": [
+    "sub-stone"
+   ]
+  },
+  "sub-crack": {
+   "takes": [
+    "sub-crack"
+   ]
+  },
+  "sub-erupt": {
+   "takes": [
+    "sub-erupt"
+   ]
+  },
+  "sub-fissure": {
+   "takes": [
+    "sub-fissure"
+   ]
+  },
+  "sub-ice": {
+   "takes": [
+    "sub-ice"
+   ]
+  },
+  "sub-line": {
+   "takes": [
+    "sub-line"
+   ],
+   "loop": true
+  },
+  "sub-wash": {
+   "takes": [
+    "sub-wash-r2"
+   ],
+   "loop": true
+  },
+  "sub-sunlit": {
+   "takes": [
+    "sub-sunlit"
+   ],
+   "loop": true
+  },
+  "sub-deep": {
+   "takes": [
+    "sub-deep"
+   ],
+   "loop": true
+  },
+  "sub-midnight": {
+   "takes": [
+    "sub-midnight"
+   ],
+   "loop": true
+  },
+  "sub-river": {
+   "takes": [
+    "sub-river"
+   ],
+   "loop": true
+  },
+  "sub-lake": {
+   "takes": [
+    "sub-lake"
+   ],
+   "loop": true
+  },
+  "sub-cave": {
+   "takes": [
+    "sub-cave"
+   ],
+   "loop": true
+  },
+  "sub-reef": {
+   "takes": [
+    "sub-reef"
+   ],
+   "loop": true
+  },
+  "sub-kelp": {
+   "takes": [
+    "sub-kelp"
+   ],
+   "loop": true
+  },
+  "sub-current": {
+   "takes": [
+    "sub-current"
+   ],
+   "loop": true
+  },
+  "sub-spring": {
+   "takes": [
+    "sub-spring"
+   ],
+   "loop": true
+  },
+  "sub-smoker": {
+   "takes": [
+    "sub-smoker"
+   ],
+   "loop": true
+  },
+  "sub-caldera": {
+   "takes": [
+    "sub-caldera"
+   ],
+   "loop": true
+  },
+  "sub-lava": {
+   "takes": [
+    "sub-lava"
+   ],
+   "loop": true
+  },
+  "sub-prop": {
+   "takes": [
+    "sub-prop"
+   ],
+   "loop": true
+  },
+  "sub-anchor": {
+   "takes": [
+    "sub-anchor"
+   ]
+  },
+  "sub-winch": {
+   "takes": [
+    "sub-winch"
+   ]
+  },
+  "sub-bump": {
+   "takes": [
+    "sub-bump"
+   ]
+  },
+  "sub-slam": {
+   "takes": [
+    "sub-slam"
+   ]
+  },
+  "sub-pressure": {
+   "takes": [
+    "sub-pressure"
+   ]
+  },
+  "sub-purge": {
+   "takes": [
+    "sub-purge"
+   ]
+  },
+  "sub-heart": {
+   "takes": [
+    "sub-heart"
+   ],
+   "loop": true
+  },
+  "sub-sucker": {
+   "takes": [
+    "sub-sucker",
+    "sub-sucker2"
+   ]
+  },
+  "sub-mantle": {
+   "takes": [
+    "sub-mantle"
+   ]
+  },
+  "sub-jetwash": {
+   "takes": [
+    "sub-jetwash"
+   ]
+  },
+  "sub-flutter": {
+   "takes": [
+    "sub-flutter",
+    "sub-flutter2"
+   ]
+  },
+  "sub-sweep": {
+   "takes": [
+    "sub-sweep",
+    "sub-sweep2"
+   ]
+  },
+  "sub-surge": {
+   "takes": [
+    "sub-surge",
+    "sub-surge2"
+   ]
+  },
+  "sub-skitter": {
+   "takes": [
+    "sub-skitter",
+    "sub-skitter2"
+   ]
+  },
+  "sub-whip": {
+   "takes": [
+    "sub-whip"
+   ]
+  },
+  "sub-jolt": {
+   "takes": [
+    "sub-jolt",
+    "sub-jolt2"
+   ]
+  },
+  "sub-thrash": {
+   "takes": [
+    "sub-thrash"
+   ],
+   "loop": true
+  },
+  "sub-wake": {
+   "loop": true,
+   "takes": [
+    "sub-wake-r2"
+   ]
   }
  },
  "made": "ElevenLabs sound effects (lab: assets/audio/manifest.json has each one's prompt and date); played only inside My Virtual World (see LICENSE.md)",

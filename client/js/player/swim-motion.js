@@ -5,11 +5,27 @@ const approach = (a, b, k, dt) => a + (b - a) * (1 - Math.exp(-k * dt));
 export const AIR_TIME = 30;
 export function resetSwim(p) {
   Object.assign(p, { diving:false, floating:false, surfacing:false, swimMove:0, subSpeed:0,
-    swimTilt:0, swimPhase:0, depth:0, glide:0, bracing:false, refilling:false, kit:null, hazard:0, pressure:false, airLeft:AIR_TIME, subY:null });
+    diveHold:0, diveLatch:false, directional:false, swimTilt:0, turnRate:0, fins:null, swimPhase:0, depth:0, glide:0, bracing:false, refilling:false, kit:null, hazard:0, pressure:false, airLeft:AIR_TIME, subY:null });
 }
 
-// On the surface the view is independent of depth; underwater forward follows
-// the gaze. Explicit vertical input takes priority, even looking straight down.
+// Free look and drift must never dive the swimmer. Commit only to a forward
+// stroke, with headroom for the elevated chase orbit (default pitch .62).
+// Releasing or leveling out re-arms entry after a voluntary or forced ascent.
+export function steerDive(p, forward, pitch, fp, dt, t) {
+  const threshold = fp ? .20 : .66;
+  if (p.diving || forward < .20 || pitch < threshold || p.bracing) {
+    p.diveHold = 0;
+    if (!p.diving && (forward < .12 || pitch < threshold - .08)) p.diveLatch = false;
+    return false;
+  }
+  if (p.diveLatch) return false;
+  p.diveHold += Math.min(.1,dt);
+  if (p.diveHold < .115) return false;
+  return startDive(p,t,true);
+}
+
+// Once committed, the same pitch drives the whole stroke. Optional
+// vertical trim takes priority even when looking straight down.
 export function swimInput(ix, iz, yaw, pitch, vertical, dive, fast, analog) {
   const mag = Math.hypot(ix, iz), n = Math.max(1, mag);
   let x = ix / n, z = iz / n, y = vertical;
@@ -25,11 +41,33 @@ export function swimInput(ix, iz, yaw, pitch, vertical, dive, fast, analog) {
   return {x:(x*c + z*s)*power, z:(z*c - x*s)*power, y:y*power};
 }
 
-export function startDive(p, t) {
+export function startDive(p, t, directional=false) {
   if (!p.swim || !p.wet || p.diving || p.wet.level - p.wet.bed < 1.65 || p.airLeft < 3) return false;
   p.diving = true; p.diveT = t; p.floating = false; p.surfacing = false;
-  p.subY = p.y; p.subSpeed = -.9; p.glide = 0;
+  p.directional = directional; p.diveHold = 0;
+  p.subY = p.y; p.subSpeed = directional ? 0 : -.9; p.glide = 0;
   return true;
+}
+
+// A movement correction carries the last accepted feet height. Taking a
+// swimmer through the land/spawn path instead would discard the dive,
+// refill the tank and send the camera to the surface in a single frame.
+export function correctDive(p, point, water, height) {
+  if (!p.swim || !p.diving || p.ctx !== -1 || point.ctx !== -1 ||
+      point.t !== 'pcorr' || point.why === 'nearest' || !Number.isFinite(point.y) ||
+      !water || water.kind !== p.wet?.kind || water.level-water.bed < 1.48 ||
+      point.y >= water.level) return false;
+  p.wet = water;
+  p.y = p.subY = Math.max(water.bed, point.y);
+  p.depth = Math.max(0, water.level-p.y-.98*height);
+  // Keep air, controls, equipment, the dive timer and any safety ascent.
+  return true;
+}
+
+// Hip pivots in the swim clips sit .98 m above the rig origin. The
+// surface should cut the upper back, not graze the underside of the hips.
+export function surfaceDraft(height, prone, floating=false) {
+  return height * (1.405 - (floating ? .305 : .26) * prone);
 }
 
 // Keep a world-space target below the surface. Releasing input arrests
@@ -40,13 +78,15 @@ export function swimHeight(p, w, level, height, verticalSpeed, dt, t) {
   const wet = level - w.bed, stroking = p.speed > .22 && !p.bracing;
   const prone = p.floating || stroking || p.diving;
   p.swimMove = approach(p.swimMove, prone ? 1 : 0, 6, dt);
-  const surface = level - (1.32 - (p.floating && !p.diving ? .24 : .34) * p.swimMove) * height;
+  const surface = level - surfaceDraft(height, p.swimMove, p.floating && !p.diving);
   let goal = surface, tilt = 0;
   if (p.diving) {
     p.airLeft = p.refilling ? Math.min(capacity, p.airLeft + dt*7) : Math.max(0, p.airLeft - dt*(1+(p.hazard||0)));
     p.pressure=!!kit && w.level-p.y-.98>=kit.limit;
     if(p.pressure)p.surfacing=true;
-    const first = t - p.diveT < .38;
+    // A deliberate down-key tap used to supply the whole plunge. Don't
+    // keep driving a directional swimmer down after they turn or stop.
+    const first = !p.directional && t - p.diveT < .38;
     if (p.airLeft <= 0 || wet < 1.48) p.surfacing = true;
     const speed = p.surfacing ? 2.55*(kit?.boost||1) : first && verticalSpeed <= 0 ? Math.min(-1.4, verticalSpeed) : verticalSpeed;
     p.subSpeed = approach(p.subSpeed, speed, speed ? 7 : 10, dt);
@@ -64,11 +104,16 @@ export function swimHeight(p, w, level, height, verticalSpeed, dt, t) {
         p.subSpeed = Math.min(p.subSpeed,0); tilt = 0;
       }
     }
-    p.subY = clamp((p.subY ?? p.y) + p.subSpeed * dt, Math.min(bottom, ceiling), ceiling);
+    // A passing trough can dip below a hovering diver. Keep the mask
+    // submerged without treating that wave as a command to surface.
+    const rising = speed > 0;
+    const targetTop = rising ? ceiling : Math.max(ceiling, w.level - height * .98);
+    p.subY = clamp((p.subY ?? p.y) + p.subSpeed * dt, Math.min(bottom, targetTop), targetTop);
     if (p.subY <= bottom && p.subSpeed < 0) { p.subSpeed = 0; tilt = 0; }
-    goal = p.subY;
-    if (wet < 1.48 || bottom >= ceiling || (p.subY >= ceiling - .13 && (speed > 0 || !first && p.subSpeed >= 0))) {
+    goal = Math.min(p.subY, ceiling);
+    if (wet < 1.48 || bottom >= ceiling || (rising && p.subY >= ceiling - .13)) {
       p.diving = p.surfacing = false;
+      p.diveLatch = true; p.diveHold = 0;
       p.subSpeed = tilt = 0; goal = surface;
     }
   } else {
@@ -100,8 +145,8 @@ export function cycleRate(name, speed) {
     case 'swim_idle': return .42;
     case 'swim_float': return .28;
     case 'swim_glide': case 'swim_hover': return .37;
-    case 'swim_dive': case 'swim_rise': return 1.14;
-    case 'swim_kick': return 1.45;
+    case 'swim_dive': case 'swim_rise': return .87+.29*clamp(speed/2.8,0,1);
+    case 'swim_kick': return clamp(.74+speed*.21,1.08,1.62);
     case 'swim_under': return clamp(speed / 2.06, .36, .88);
     default: return clamp(speed / 1.98, .42, 1.24);
   }

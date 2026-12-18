@@ -3,8 +3,9 @@
 // same owner (the economy's subject: 'account:12', 'agent:7', 'business:b3'), the same rules for giving as for paying
 // (an agent within its owner's limits, a new account's daily cap), every change in one transaction with its log line
 // (inv_moves: what, how many, from whom to whom, worth what, why, an idempotency key: a repeat never moves it twice).
-// Items are the shared list's (shared/items.js): plain stacks (one row per kind) or one-of-a-kind pieces (a fish: its
+// Items are the shared list's (shared/items.js): plain stacks (one row per kind and price band) or one-of-a-kind pieces (a fish: its
 // length, weight and worth in attrs) kept apart. Only the server changes an inventory.
+import { canonicalZone } from '../../shared/catch-prices.js';
 import { LedgerError } from './ledger.js';
 import { subj } from './economy.js';
 import { itemOf, itemValue, WELCOME_KIT } from '../../shared/items.js';
@@ -26,6 +27,7 @@ export class Inventory {
       count: db.prepare('SELECT COUNT(*) AS n FROM inv_items WHERE world_id = ? AND owner = ?'),
       get: db.prepare('SELECT id, owner, item, qty, held, attrs, got FROM inv_items WHERE world_id = ? AND id = ?'),
       stack: db.prepare('SELECT id, qty FROM inv_items WHERE world_id = ? AND owner = ? AND item = ? AND attrs IS NULL'),
+      zoned: db.prepare('SELECT id, qty FROM inv_items WHERE world_id = ? AND owner = ? AND item = ? AND attrs = ?'),
       ins: db.prepare('INSERT INTO inv_items (world_id, owner, item, qty, held, attrs, got) VALUES (?, ?, ?, ?, 0, ?, ?)'),
       setQty: db.prepare('UPDATE inv_items SET qty = ? WHERE world_id = ? AND id = ?'),
       del: db.prepare('DELETE FROM inv_items WHERE world_id = ? AND id = ?'),
@@ -105,7 +107,11 @@ export class Inventory {
     qty = Math.floor(Number(qty));
     if (!(qty >= 1 && qty <= MAX_QTY)) throw bad('That isn\'t a number of things.');
     if (def.unique && !attrs) attrs = {};
-    if (!def.unique) attrs = null;
+    if (!def.unique) {
+      // Canonical bands only: neither a free-form stack key nor an arbitrary VC attribute.
+      const zone = def.zoneStack && canonicalZone(attrs?.zone);
+      attrs = zone ? { zone } : null;
+    }
     return this.e.dbs.tx(() => {
       if (meta.idem && this.q.idem.get(this.w, meta.idem)) return { stacks: [], dup: true };
       const ids = this.put(ownerKey(owner), def, qty, attrs);
@@ -119,7 +125,10 @@ export class Inventory {
       if (meta.idem && this.q.idem.get(this.w, meta.idem)) return { dup: true };
       const s = this.pick(ownerKey(owner), stackId, qty), def = itemOf(s.item);
       this.drop(s, qty);
-      const value = itemValue(def, s.attrs) * qty;
+      // Sell history and the rolling allowance track the actual wallet credit,
+      // not the catalog value before the dock's policy multiplier.
+      const value = meta.kind === 'sell' ? meta.paid : itemValue(def, s.attrs) * qty;
+      if (!Number.isSafeInteger(value) || value < 0) throw bad('Invalid inventory value');
       this.log({ kind: meta.kind || 'discard', item: s.item, qty, attrs: s.attrs, src: ownerKey(owner), dst: null, actor: meta.actor, memo: meta.memo, ref: meta.ref, value, idem: meta.idem });
       return { item: s.item, qty, attrs: s.attrs, value };
     });
@@ -203,10 +212,11 @@ export class Inventory {
   put(owner, def, qty, attrs) {
     const now = this.e.now(), ids = [];
     if (!def.unique) {
-      const s = this.q.stack.get(this.w, owner, def.id);
+      const key = attrs ? JSON.stringify(attrs) : null;
+      const s = key ? this.q.zoned.get(this.w, owner, def.id, key) : this.q.stack.get(this.w, owner, def.id);
       if (s) { if (s.qty + qty > MAX_QTY) throw bad(`No room for that many ${def.name}.`, 'limit', 409); this.q.setQty.run(s.qty + qty, this.w, s.id); return [s.id]; }
       if (this.q.count.get(this.w, owner).n >= MAX_STACKS) throw bad('That inventory is full — sell, give or throw something away first.', 'full', 409);
-      return [Number(this.q.ins.run(this.w, owner, def.id, qty, null, now).lastInsertRowid)];
+      return [Number(this.q.ins.run(this.w, owner, def.id, qty, key, now).lastInsertRowid)];
     }
     if (this.q.count.get(this.w, owner).n + qty > MAX_STACKS) throw bad('That inventory is full — sell, give or throw something away first.', 'full', 409);
     for (let k = 0; k < qty; k++) ids.push(Number(this.q.ins.run(this.w, owner, def.id, 1, JSON.stringify(attrs || {}), now).lastInsertRowid));

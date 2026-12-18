@@ -2,6 +2,36 @@
 
 My Virtual World, the self-hosted release (release 2). Release 1 was My Virtual World 1.0.
 
+## v4.5.0 (2026-12-17)
+
+**My Virtual World 4.5.0 · New roads, deeper water and 12 interface languages**
+
+### Build and drive
+
+- Open **Edit world → Roads** on an island. Draw straight roads, smooth curves or freehand routes. Preview the grade and bends before building. Choose lanes and turns at a junction, set signal priorities or add a flyover. Existing city streets stay in place.
+- Take a car to the Body Shop to try new wheels, brakes, body accessories and exhaust options. Purchased parts stay in your collection. Driving, wheel motion and vehicle sounds have been updated.
+
+### Explore on foot and on the water
+
+- Walking, running and jumping blend into the next stride. The compact Play controls keep the map, companions and basic meters in reach on smaller screens.
+- Visit a marina to shop for gear, go fishing or dive. Updated underwater scenery, inventory artwork and recovery controls make it easier to find your way back.
+
+### Language and files
+
+- Choose **Settings → Display → Interface language**. Automatic follows the browser, or choose English, Spanish, Brazilian Portuguese, Simplified Chinese, Japanese, Hindi, German, Korean, Russian, French, Indonesian or Thai. The preference stays in this browser. Some game text remains in English; chats and names are not translated.
+- Chat keeps repeated messages distinct when you load older history. Upload files in chunks, retry interrupted transfers and find saved files in the Library. Saving a file does not by itself confirm delivery to an agent.
+
+### Self-hosted connections and dealership
+
+- **Agent Providers** now includes nanobot, MausBot, Agent Zero, Letta and Paperclip alongside OpenClaw and Hermes. Review [connection requirements](https://github.com/eliautobot/my-virtual-world/blob/v4.5.0/docs/features/native-agent-connectors.md) before pairing. File limits, approval controls and cancellation vary by provider.
+- At the dealership, the selected car gets priority for interior detail even when you sit down immediately. You no longer need to walk closer to trigger the download.
+
+### Updating from 4.4.0
+
+Back up your world and installation key before upgrading. With the default version 4 image, run `docker compose pull` and then `docker compose up -d`. To pin the release, use `ghcr.io/eliautobot/my-virtual-world:4.5.0`. For native installations see the [update guide](https://github.com/eliautobot/my-virtual-world/blob/v4.5.0/docs/INSTALL.md#updating-1). Refresh open tabs after the server is ready. Keep the backup with the matching previous version for rollback.
+
+The self-hosted software remains under PolyForm Noncommercial 1.0.0. See [Licensing](https://github.com/eliautobot/my-virtual-world/blob/v4.5.0/docs/LICENSING.md#material-from-my-virtual-office) for the My Virtual Office contributions and separate asset terms.
+
 ## v4.4.0 (2026-12-15)
 
 **My Virtual World 4.4.0 · Personal garages and the open road**

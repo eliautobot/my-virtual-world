@@ -169,7 +169,7 @@ export function attach(host) {
 
   // ---------------------------------------------------------------------------------------------- read aloud
   function mark(id, on) {
-    const b = root.querySelector(`.cw-msg[data-id="${id}"] [data-a="speak"]`);
+    const b = root.querySelector(`.cw-msg[data-id="${CSS.escape(String(id))}"] [data-a="speak"]`);
     if (!b) return;
     b.classList.toggle('on', on); b.textContent = on ? '⏹' : '🔊';
     b.title = on ? 'Stop reading' : 'Read aloud'; b.setAttribute('aria-label', b.title);
@@ -296,7 +296,7 @@ class Conversation {
     this.keys = e => {
       if (!this.on) return;
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); this.end(); }
-      else if ((e.key === 'm' || e.key === 'M') && !e.ctrlKey && !e.metaKey && !e.target.closest?.('input, textarea, select, [contenteditable]')) { e.preventDefault(); this.mute(!this.muted); }
+      else if ((e.key === 'm' || e.key === 'M') && !e.ctrlKey && !e.metaKey && !e.altKey && !e.target.closest?.('input, textarea, select, [contenteditable]')) { e.preventDefault(); e.stopPropagation(); if (!e.repeat) this.mute(!this.muted); }
     };
     document.addEventListener('keydown', this.keys, true);
     this.vis = () => { if (document.hidden && (this.state === 'listening' || this.state === 'heard')) this.pause(); if (!document.hidden) this.wake(); };

@@ -90,6 +90,7 @@ export function attach(host) {
   }
   const offPhone = bus.on('msg:phone', m => { if (Number(m?.agent) === host.agentId && !M.app) { clearTimeout(M.timer); M.timer = setTimeout(readPhoneCounts, 300); } });
   const chatOf = () => (host.session && host.session.key !== '@new' ? host.session.id : null);
+  const chatOnly = () => host.can()?.kind === 'nanobot';
   const keyOf = () => (D.scope === 'agent' ? (host.agentId ? `${host.agentId}|agent` : null) : chatOf() ? `${host.agentId}|${chatOf()}|chat` : null);
   const q = () => `agent=${host.agentId}${chatOf() ? `&session=${chatOf()}` : ''}${D.scope === 'agent' ? '&scope=agent' : ''}`;
   /** This chat's running tasks (the row under the conversation and the counts say these, whichever list shows). */
@@ -104,6 +105,9 @@ export function attach(host) {
     if (Sc.agent !== null && Sc.agent !== host.agentId) dropScreen();
     if (!pcIds || Date.now() - pcAt > 60000) readPcIds().then(() => paint());
     if (M.countsFor !== host.agentId) { M.counts = null; M.countsFor = host.agentId; readPhoneCounts(); }
+    if (chatOnly()) D.scope='chat';
+    else if (D.chatOnly) D.scope=readScope();
+    D.chatOnly=chatOnly();
     const k = has().tasks ? keyOf() : null;
     if (k === D.key) { paint(); return; }
     D.key = k; D.active = []; D.recent = []; D.loaded = false; D.error = null; D.detail = null; D.details.clear(); D.transcripts.clear(); D.stopping.clear();
@@ -117,6 +121,12 @@ export function attach(host) {
       const r = await getJSON(`/api/providers/tasks?${q()}`);
       if (seq !== D.seq || key !== D.key) return;
       D.active = r.active || []; D.recent = r.recent || []; D.loaded = true;
+      if (chatOnly() && D.detail) {
+        const t = [...D.active, ...D.recent].find(t => t.id === D.detail);
+        if (t) upsert(t, false);
+        else { D.details.delete(D.detail); D.transcripts.delete(D.detail); D.detail = null; }
+      }
+      D.unavailable = typeof r.unavailable === 'string' ? r.unavailable : null;   // (a platform with no task list: say so)
     } catch (e) { if (seq === D.seq) D.error = e.message || 'Could not load tasks.'; }
     finally { if (seq === D.seq) { D.loading = false; paint(); } }
   }
@@ -187,7 +197,7 @@ export function attach(host) {
   // ---------------------------------------------------------------- the panel
   /** This chat's tasks, or all of the agent's: read afresh, and kept as the person's choice. */
   function setScope(scope) {
-    if (scope === D.scope) return;
+    if (chatOnly() || scope === D.scope) return;
     D.scope = scope === 'agent' ? 'agent' : 'chat';
     try { localStorage.setItem(SCOPE_KEY, D.scope); } catch { /* this page only */ }
     D.key = null; sync();
@@ -271,9 +281,12 @@ export function attach(host) {
     if (body._view !== 'list') { body.innerHTML = LIST; body._view = 'list'; body._h = ''; body.querySelector('.cw-tk-fin').open = D.finishedOpen; }
     const a = D.active, r = D.recent, ready = D.loaded, name = host.agent?.name || 'the agent';
     for (const b of body.querySelectorAll('.cw-tk-scope [data-scope]')) { const on = b.dataset.scope === D.scope; b.classList.toggle('on', on); b.setAttribute('aria-checked', String(on)); }
+    { const sc = body.querySelector('.cw-tk-scope'), d = D.unavailable || chatOnly() ? 'none' : ''; if (sc && sc.style.display !== d) sc.style.display = d; }   // (no list: no choice of list)
     const all = body.querySelector('.cw-tk-scope [data-scope="agent"]'), allText = `All of ${name}'s`;
     if (all.textContent !== allText) all.textContent = allText;
-    const empty = D.scope === 'agent' ? `<div class="cw-tk-empty"><b>${esc(name)} has no background tasks.</b><br>Its subagents, scheduled jobs and command runs show here.</div>`
+    const empty = D.unavailable ? `<div class="cw-tk-empty cw-tk-none-here"><b>No background task list.</b><br>${esc(D.unavailable)}</div>`
+      : chatOnly() ? '<div class="cw-tk-empty">Subagents started in this chat will appear here.</div>'
+      : D.scope === 'agent' ? `<div class="cw-tk-empty"><b>${esc(name)} has no background tasks.</b><br>Its subagents, scheduled jobs and command runs show here.</div>`
       : !chatOf() ? `<div class="cw-tk-empty"><b>Nothing from this chat yet.</b><br>Subagents it starts show here. <button type="button" class="btn small" data-scope="agent">See all of ${esc(name)}'s tasks</button></div>`
       : `<div class="cw-tk-empty"><b>No background tasks from this chat.</b><br>${esc(name)}'s scheduled jobs and the work it started elsewhere are in <button type="button" class="btn small" data-scope="agent">All of ${esc(name)}'s</button></div>`;
     const msg = D.error && !ready ? `<div class="cw-tk-err" role="alert">${esc(D.error)} <button type="button" class="btn small" data-a="tasks-reload">Try again</button></div>`
@@ -344,7 +357,7 @@ export function attach(host) {
     dock.hidden = !D.open;
     clearInterval(D.timer); D.timer = null;
     // (all of the agent's tasks with no chat followed — one just begun — have no live news: read again now and then)
-    const pollAll = D.open && D.tab === 'tasks' && D.scope === 'agent' && !chatOf() && !!D.key;
+    const pollAll = D.open && D.tab === 'tasks' && (chatOnly() || (D.scope === 'agent' && !chatOf())) && !!D.key;
     if (pollAll && !D.poll) D.poll = setInterval(() => { if (!D.loading) load(); }, AGENT_POLL_MS);
     if (!pollAll && D.poll) { clearInterval(D.poll); D.poll = null; }
     if (!D.open || D.tab !== 'phone') dropPhone();

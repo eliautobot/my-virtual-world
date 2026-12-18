@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { crowdBind } from '../shared/crowd-bind.js';
 import { installMotion } from '../shared/gesture-motion.js';
-import { SPEECH, STANDING_SPEECH, SEATED_SPEECH, TALK_CLIPS, halfValues, plantClips } from '../shared/crowd-tuning.js';
+import { SPEECH, STANDING_SPEECH, SEATED_SPEECH, TALK_CLIPS, SMILE_CLIPS, halfValues, plantClips } from '../shared/crowd-tuning.js';
 import { BITE_TIP, BOTH_CENTER, toolTip } from '../shared/eating.js';
 import { app, mul, rotv, len, sub, nrm, dot } from '../shared/motion-math.js';
 import { A } from '../shared/anims.js';
@@ -50,7 +50,11 @@ test('a live chat line animates only a speaker at rest, not a thought or an acti
 });
 
 test('speech stays stable within a line, varies across lines and cycles, and fits the three shader masks', () => {
-  assert.ok(TRIPO_CLIPS.length <= 96);
+  // chClipIn returns false beyond three mask words. Only unmasked
+  // tracks may spill over; the lookup texture indexes all clips.
+  for (const name of [...SEAT_CLIPS, ...TALK_CLIPS, ...SMILE_CLIPS])
+    assert.ok(T[name] >= 0 && T[name] < 96, name);
+  assert.deepEqual(TRIPO_CLIPS.slice(96), ['stride', 'sprint', 'leapL', 'leapR']);
   assert.equal(TRIPO_CLIPS.indexOf('car_drive'), 88);
   for (const [wire, list] of [['talk', STANDING_SPEECH], ['sit_talk', SEATED_SPEECH]]) {
     const states = new Map(), entry = T[OLD_TO_TRIPO[wire]], seq = [];
@@ -69,7 +73,7 @@ test('speech stays stable within a line, varies across lines and cycles, and fit
   }
 });
 
-for (const sex of ['female', 'male']) test(sex + ': grip, roll continuity, paired hands, speech seams and untouched locomotion', () => {
+for (const sex of ['female', 'male']) test(sex + ': grip, roll continuity, paired hands, speech seams and preserved source poses', () => {
   const { man, anim } = load('crowd/' + sex), J = anim.bindPoints;
   const initial = anim.data, base = anim.frames, grips = man.grips;
   assert.equal(installMotion(anim, man, null), false);
@@ -77,9 +81,22 @@ for (const sex of ['female', 'male']) test(sex + ': grip, roll continuity, paire
   assert.equal(installMotion(anim, man, grips, {}, sex[0]), false);
   assert.equal(anim.data.length % (man.anim.w * 4), 0);
   assert.ok(anim.frames > base && anim.frames * stride <= anim.data.length);
-  for (const name of ['idle', 'walk', 'run', 'car_drive', 'agree']) {
+  for (const name of ['idle', 'run', 'car_drive', 'agree']) {
     const c = find(anim, name), slice = a => a.subarray(c.off * stride, (c.off + c.len) * stride);
     assert.deepEqual(slice(anim.data), slice(initial));
+  }
+  // Walking only changes the leg that is rolling off its toes.
+  const walk = find(anim, 'walk');
+  for (let i = 0; i < walk.len; i++) {
+    const f = (walk.off + i) * stride;
+    const same = (j, end) => assert.deepEqual(anim.data.subarray(f + 12 * j, f + 12 * end),
+      initial.subarray(f + 12 * j, f + 12 * end));
+    same(0, 1);
+    same(11, 65);
+    for (const j of [1, 6]) {
+      const step = (i + (j === 1 ? 0 : 14)) % 28;
+      if (step >= 6 && step <= 21) same(j, j + 5);
+    }
   }
   const hand = (f, left = false) => mul(matrix(anim, f, left ? 17 : 44), left ? grips.L : grips.R);
   const e = man.parts.head[0].eyes[0];
@@ -131,4 +148,84 @@ test('broad shoulders: the phone lift cannot flip the elbow across the pole', ()
   const { man, anim } = load('chars/m16'), extra = read('chars/extra-clips.json');
   assert.equal(installMotion(anim, man, extra.grips.m16, {}, 'm'), true);
   for (const j of [42, 43, 44]) assert.ok(worstStep(anim, 'call_stand', j) < 55);
+});
+
+for (const file of ['crowd/female', 'crowd/male', 'chars/f01', 'chars/m16']) test(file + ': three distinct planted running cycles', () => {
+  const { man, anim } = load(file);
+  const grips = man.grips || read('chars/extra-clips.json').grips[man.kind];
+  assert.ok(installMotion(anim, man, grips));
+  const cycles = ['jog', 'run', 'sprint'].map(name => find(anim, OLD_TO_TRIPO[name]));
+  assert.equal(new Set(cycles.map(c => c.off)).size, 3);
+  for (const c of cycles) {
+    assert.ok(c.len > 0 && c.off + c.len <= anim.frames);
+    for (const j of [0, 1, 2, 3, 13, 15, 16, 39, 42, 43]) assert.ok(worstStep(anim, c.name, j) < 28, c.name + ' joint ' + j);
+  }
+  // Even without exported joints, the end of each finger should fold
+  // back towards the wrist, not remain aligned with an open hand.
+  for (const h of [17, 44]) {
+    const wrist = matrix(anim, cycles[0].off, h);
+    for (const d of [4, 8, 12, 16]) {
+      const tip = matrix(anim, cycles[0].off, h + d);
+      const trace = tip.reduce((sum, v, i) => sum + (i % 4 === 3 ? 0 : v * wrist[i]), 0);
+      assert.ok(trace < 1, 'finger folded past 90 degrees: ' + (h + d));
+    }
+  }
+  if (!anim.bindPoints) return;
+  const J = anim.bindPoints;
+  // Compare the actual hip-to-neck line, not a rotation relative to
+  // standing: some idle poses lean back enough to cancel a nominal jog.
+  const incline = c => {
+    let total = 0;
+    for (let f = c.off; f < c.off + c.len; f++) {
+      const point = j => app(matrix(anim, f, j), J[j]);
+      const [l, r, n] = [1, 6, 38].map(point);
+      total += Math.atan2(n[2] - (l[2] + r[2]) / 2, n[1] - (l[1] + r[1]) / 2);
+    }
+    return total * 180 / Math.PI / c.len;
+  };
+  const base = incline(find(anim, 'run')), [jog, run, sprint] = cycles.map(incline);
+  assert.ok(jog > 9 && jog + 6 < run && run + 5 < sprint && sprint < 38);
+  assert.ok(Math.abs(run - base) < 5, 'retain the original run posture');
+  // Bound peak-to-peak travel over the whole jog, not just one pose.
+  const range = fn => {
+    const c = cycles[0], values = Array.from({ length: c.len }, (_, i) =>
+      fn(j => app(matrix(anim, c.off + i, j), J[j])));
+    return Math.max(...values) - Math.min(...values);
+  };
+  assert.ok(range(at => (at(15)[0] + at(42)[0]) / 2) < .05, 'steady shoulders');
+  for (const j of [17, 44]) {
+    assert.ok(range(at => at(j)[0]) < .07, 'hands stay in their lane');
+    assert.ok(range(at => at(j)[2]) < .23, 'short jogging swing');
+    // On both hands the fingertips fold back past the knuckles throughout the jog.
+    for (let f = cycles[0].off; f < cycles[0].off + cycles[0].len; f++) {
+      const point = i => app(matrix(anim, f, i), J[i]), wrist = point(j);
+      for (const k of [j + 1, j + 5, j + 9, j + 13]) {
+        assert.ok(len(sub(point(k + 3), wrist)) < len(sub(point(k), wrist)), 'curled finger ' + k);
+        assert.ok(len(sub(point(k), app(matrix(anim, f, j), J[k]))) < .004, 'attached knuckle ' + k);
+      }
+    }
+  }
+  let previous;
+  for (const c of cycles) {
+    const point = (i, j) => app(matrix(anim, c.off + i, j), J[j]);
+    let knee = -Infinity, heel = -Infinity, pump = -Infinity;
+    for (let i = 0; i < c.len; i++) {
+      const leg = sub(point(i, 2), point(i, 1));
+      knee = Math.max(knee, Math.atan2(leg[2], -leg[1]));
+      heel = Math.max(heel, point(i, 3)[1]);
+      pump = Math.max(pump, sub(point(i, 17), point(i, 15))[1]);
+      for (const j of [2, 3, 7, 8, 16, 17, 43, 44])
+        assert.ok(len(sub(point(i, j), app(matrix(anim, c.off + i, j - 1), J[j]))) < .004);
+    }
+    for (const [phase, j] of [[.125, 8], [.375, 3], [.625, 8], [.875, 3]]) {
+      const f = phase * c.len;
+      assert.ok(point(f, j)[1] < .14);
+      assert.ok(Math.abs(point(f, j)[2] - point(f + 1, j)[2] - c.stride / c.len) < .017);
+    }
+    if (previous) {
+      assert.ok(knee > previous.knee + .18 && heel > previous.heel + .08);
+      assert.ok(pump > previous.pump + .04 && c.stride > previous.stride);
+    }
+    previous = { knee, heel, pump, stride: c.stride };
+  }
 });

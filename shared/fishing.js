@@ -6,6 +6,7 @@
 // was won — no sooner than that gear could have won it: shared/fishing-fight.js minFightSeconds), lose (the line broke,
 // the hook pulled), keep / release (the cooler). verify() sells the server's own list of the catch: the trip's score.
 // Shared by the server and the browser.
+import { catchZone } from './catch-prices.js';
 import { registerPlay } from './play.js';
 import { RNG } from './rng.js';
 import { TRIPS, TRIP_BY_ID, generateTrip, rollBite, tripValue, groundPos } from './fishing-trip.js';
@@ -80,6 +81,8 @@ function act(name, body, ctx) {
     const c = isFind
       ? { n: h.n, find: h.what.id, kg: findOf(h.what.id)?.kg || 0, slots: 1, ground: h.ground, lure: h.lure, at: r2(minuteOf(ctx)) }
       : { n: h.n, species: sp.id, u: h.what.u, cm: h.what.cm, kg: h.what.kg, size: h.what.size, slots: h.what.slots, ground: h.ground, lure: h.lure, at: r2(minuteOf(ctx)), legend: !!sp.legend };
+    const site = h.ground && plan.grounds.find(g => g.id === h.ground);
+    if (site) c.zone = catchZone(site.d, site.shore);
     const room = (L.boat.cooler || 12) - coolerUsed(state.caught);
     c.kept = (c.slots || 1) <= room;
     state.caught.push(c);
@@ -120,7 +123,7 @@ function verify(course, report, ctx) {
       species: [...new Set(kept.map(i => i.species))], trophies: kept.filter(i => i.size === 'trophy').length, legends: kept.filter(i => speciesOf(i.species)?.legend).map(i => i.species),
       maxKg: best ? best.kg : 0, best: best ? { species: best.species, kg: best.kg, cm: best.cm } : null, cooler: coolerUsed(state.caught), coolerSize: L.boat.cooler,
       // (compact — the run's record keeps 6000 characters: what, cm, kg, worth (VC, freshness and the trader's skill in), size)
-      items: v.items.slice(0, 30).map(i => [i.species || i.find, i.cm || 0, i.kg, Math.round(i.vc * (1 + (L.trader || 0)) * 100) / 100, i.size || '']),
+      items: v.items.slice(0, 30).map(i => [i.species || i.find, i.cm || 0, i.kg, i.vc, i.size || '', i.zone || null]),
       bonusSale: r2(v.bonus * (1 + (L.trader || 0))),
       // every species landed, kept or let go — [species, how many, the biggest's kg and cm] — for the Fishdex and the
       // world records (server/play/angler.js); and how many came in after dusk (Night owl)

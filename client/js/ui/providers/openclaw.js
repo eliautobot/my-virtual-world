@@ -7,19 +7,82 @@
 // labels, help, which change needs a restart, which values are secret), so a newer OpenClaw's settings show by themselves.
 import { h, esc } from '../../core/util.js';
 
-export const TABS = Object.freeze([
-  { id: 'overview', label: 'Overview', icon: '📊' }, { id: 'agents', label: 'Agents', icon: '🤖' }, { id: 'models', label: 'Models', icon: '🧠' },
-  { id: 'tools', label: 'Tools', icon: '🔧' }, { id: 'skills', label: 'Skills', icon: '🧩' }, { id: 'automations', label: 'Automations', icon: '⏰' }, { id: 'approvals', label: 'Approvals', icon: '✋' },
-  { id: 'sessions', label: 'Sessions', icon: '💬' }, { id: 'settings', label: 'Settings', icon: '⚙️' },
-]);
+import { projects } from './openclaw-projects.js';
+import { sessions, profiles, channels, devices, usage, maintenance } from './openclaw-console.js';
 
-const PAGES = { overview, agents, models, tools, skills, automations, approvals, sessions, settings };
-/** Draws page `tab` into `el`. ctx: { call(method, params), confirm({ title, rows, details, note, yes }), toast(text, kind), openChat(nativeId) }. */
-export async function render(tab, el, ctx) {
-  el.innerHTML = '<p class="hint">Loading…</p>';
-  try { await PAGES[tab](el, ctx); }
-  catch (e) { el.innerHTML = `<div class="ap-card bad"><h4>Could not read it</h4><p>${esc(e.message)}</p>${/scope|admin/i.test(e.message) ? '<p class="hint">This connection has Chat only access: edit it and choose Full to see and change OpenClaw\'s settings.</p>' : ''}</div>`; }
+export const TABS = Object.freeze([
+  ['overview', 'Overview', 'Gateway', 'Connection health, access and version'],
+  ['sessions', 'Sessions', 'Activity', 'Find a conversation, open it or manage its history'],
+  ['projects', 'Projects', 'Activity', 'Register Git folders and manage project names'],
+  ['approvals', 'Approvals', 'Activity', 'Review requests, decisions and command policy'],
+  ['automations', 'Cron jobs', 'Activity', 'Schedules, execution history and delivery'],
+  ['usage', 'Usage', 'Activity', 'Provider limits and estimated costs'],
+  ['agents', 'Agents', 'Configure', 'Agents and their default models'],
+  ['models', 'Models', 'Configure', 'Availability, thinking levels and accounts'],
+  ['tools', 'Tools & plugins', 'Configure', 'Effective access by agent and installed plugins'],
+  ['skills', 'Skills', 'Configure', 'Availability and missing requirements'],
+  ['channels', 'Channels', 'System', 'Messaging accounts and observed status'],
+  ['profiles', 'Profiles', 'System', 'Gateway display names and effective roles'],
+  ['devices', 'Devices', 'System', 'Connected nodes and pairing inventory'],
+  ['maintenance', 'Maintenance', 'System', 'Gateway stability, backups and update history'],
+  ['settings', 'Settings', 'System', 'Gateway configuration'],
+].map(([id, label, group, subtitle]) => ({ id, label, group, subtitle })));
+
+const PAGES = { projects, profiles, overview, agents, models, tools, skills, automations, approvals, sessions, channels, devices, usage, maintenance, settings };
+const GATE = { projects:'projects.list', profiles:'users.list', agents: 'agents.list', sessions: 'sessions.list', models: 'models.list', skills: 'skills.status',
+  channels: 'channels.status', automations: 'cron.list', settings: 'config.get' };
+export async function render(tab, root, ctx) {
+  // Internal refreshes replace only this section. A late answer cannot overwrite another provider's page.
+  if (root.matches('.oc-page')) root = root.parentElement;
+  const t = TABS.find(x => x.id === tab);
+  if (!t || !root) return;
+  root.innerHTML = `<div class="oc-heading"><div><small>${esc(ctx.connectionLabel || 'OpenClaw')} / ${t.group}</small>
+    <h3>${t.label}</h3><p class="hint">${t.subtitle}</p></div>
+    <button class="btn small oc-refresh" type="button" aria-label="Refresh ${t.label}">Refresh</button></div>
+    <div class="oc-page"><p class="hint" role="status">Loading ${t.label.toLowerCase()}…</p></div>`;
+  const el = root.querySelector('.oc-page');
+  root.querySelector('.oc-refresh').onclick = () => ctx.navigate ? ctx.navigate(tab) : render(tab, root, ctx);
+  try {
+    if (!ctx.gateway?.available) ctx.gateway = await ctx.call('connection.info').catch(() => ctx.gateway || {});
+    if (!root.contains(el)) return;
+    ctx.supports = method => !Array.isArray(ctx.gateway?.available) || ctx.gateway.available.includes(method);
+    if (GATE[tab] && !ctx.supports(GATE[tab])) throw new Error(`This gateway does not offer ${GATE[tab]}.`);
+    await PAGES[tab](el, ctx);
+    if (!root.contains(el)) return;
+    if (ctx.access === 'chat' && tab !== 'settings') {
+      el.insertAdjacentHTML('beforebegin', '<div class="oc-notice">Chat only · Configuration changes are disabled for this connection.</div>');
+      for (const button of el.querySelectorAll('form:not(.oc-search) button[type=submit], [data-do]:not([data-do=chat],[data-do=history],[data-do=inspect],[data-do=more],[data-do=prev]), .op-policy select, .op-form input, .op-form select')) button.disabled = true;
+      el.classList.add('oc-readonly');
+    }
+    // The office manifest is an upper bound, not proof that this version offers a write.
+    const writes = {
+      agents: { rename:'agents.update', model:'agents.update', del:'agents.delete', submit:'agents.create' },
+      models: { default:'config.patch' }, tools: { plugin:'plugins.setEnabled', submit:'config.patch' },
+      automations: { toggle:'cron.update', run:'cron.run', remove:'cron.remove' },
+      approvals: { revoke:'exec.approval.grants.revoke', submit:'exec.approvals.set' },
+    }[tab];
+    if (writes) for (const b of el.querySelectorAll('[data-do],button[type=submit]')) {
+      const op = b.dataset.do || 'submit';
+      const method = op === 'answer' ? b.closest('[data-kind]')?.dataset.kind + '.approval.resolve' : writes[op];
+      if (method && !ctx.supports(method)) { b.disabled = true; b.title = 'Not supported by this gateway: ' + method; }
+    }
+    if (tab === 'agents' || tab === 'models') {
+      const list = el.querySelector('.op-list');
+      if (!list || list.children.length < 5) return;
+      list.insertAdjacentHTML('beforebegin', `<input type="search" class="input oc-filter" aria-label="Filter ${t.label}" placeholder="Filter ${t.label.toLowerCase()}…" />`);
+      const filter = el.querySelector('.oc-filter');
+      filter.oninput = () => {
+        const q = filter.value.trim().toLowerCase();
+        for (const item of list.children) item.hidden = !item.textContent.toLowerCase().includes(q);
+      };
+    }
+  } catch (e) {
+    el.innerHTML = `<div class="ap-card bad" role="alert"><h4>${t.label} unavailable</h4><p>${esc(e.message)}</p>
+      <button type="button" class="btn small">Try again</button></div>`;
+    el.querySelector('button').onclick = () => render(tab, root, ctx);
+  }
 }
+
 
 // ------------------------------------------------------------------ small helpers
 const ago = ms => { if (!Number.isFinite(ms)) return ''; const s = Math.round((Date.now() - ms) / 1000); return s < 60 ? 'just now' : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 86400 ? `${Math.floor(s / 3600)} h ago` : `${Math.floor(s / 86400)} d ago`; };
@@ -27,7 +90,6 @@ const until = ms => { if (!Number.isFinite(ms)) return ''; const s = Math.round(
 const span = ms => { const s = Math.round(ms / 1000); const d = Math.floor(s / 86400), hh = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60); return d ? `${d} d ${hh} h` : hh ? `${hh} h ${m} min` : `${m} min`; };
 const bytes = n => (!Number.isFinite(n) ? '' : n > 1e12 ? `${(n / 1e12).toFixed(1)} TB` : n > 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`);
 const kv = (k, v) => (v === undefined || v === null || v === '' ? '' : `<div class="kv2"><span>${esc(k)}</span><b>${esc(String(v))}</b></div>`);
-const shown = v => (v && typeof v === 'object' && v.secret ? (v.set ? '•••••• (set)' : '(not set)') : v === undefined ? '(not set)' : typeof v === 'string' ? (v === '' ? '(empty)' : v) : JSON.stringify(v));
 const agentName = a => (a.identity && a.identity.name) || a.name || a.id;
 const modelRef = m => (m.provider ? `${m.provider}/${m.id}` : m.id);
 /** A setting's choices as OpenClaw's schema gives them: an enum, or (its usual form) a list of constants. */
@@ -42,17 +104,18 @@ async function act(ctx, b, fn, done = 'Done') {
 
 // ------------------------------------------------------------------ Overview
 async function overview(el, ctx) {
-  const [sys, upd] = await Promise.all([ctx.call('system.info'), ctx.call('update.status').catch(() => null)]);
-  const ua = upd && upd.updateAvailable;
-  el.innerHTML = `<div class="op-grid">
-    <div class="ap-card"><h4>🔌 Gateway</h4>${kv('Uptime', Number.isFinite(sys.uptimeMs) ? span(sys.uptimeMs) : '')}${kv('Port', sys.port)}${kv('Process', sys.pid)}
+  const [sys, upd] = await Promise.all([ctx.call('system.info').catch(() => ({})), ctx.call('update.status').catch(() => null)]);
+  const ua = upd && upd.updateAvailable, g = ctx.gateway || {};
+  el.innerHTML = `${g.review === false ? '<p class="oc-notice">Chat is available. Reviewing requests requires a paired device with approval access.</p>' : ''}<div class="op-grid">
+    <div class="ap-card"><h4 data-i18n>Connection</h4>${kv('Version', g.version)}${kv('Protocol', g.protocol)}${kv('Methods', g.methods)}${kv('Access', ctx.access === 'chat' ? 'Chat only' : 'Full requested')}${kv('Granted', (g.scopes || []).map(s => s.replace('operator.', '')).join(' · ') || 'Not reported')}</div>
+    <div class="ap-card"><h4 data-i18n>Gateway</h4>${Object.keys(sys).length ? '' : '<p class="hint">System information unavailable with this connection.</p>'}${kv('Uptime', Number.isFinite(sys.uptimeMs) ? span(sys.uptimeMs) : '')}${kv('Port', sys.port)}${kv('Process', sys.pid)}
       ${kv('Event loop', sys.eventLoop ? (sys.eventLoop.degraded ? `Degraded: ${(sys.eventLoop.reasons || []).join(', ')}` : `Healthy (p99 ${Math.round(sys.eventLoop.delayP99Ms || 0)} ms)`) : '')}
       ${kv('Memory used', sys.processMemory ? bytes(sys.processMemory.rssBytes) : '')}</div>
-    <div class="ap-card"><h4>🖥️ Host</h4>${kv('Machine', sys.machineName)}${kv('System', sys.osLabel || sys.platform)}${kv('Processor', sys.cpuModel ? `${sys.cpuModel} (${sys.cpuCount} cores)` : '')}
+    <div class="ap-card"><h4 data-i18n>Host</h4>${Object.keys(sys).length ? '' : '<p class="hint">No host information reported.</p>'}${kv('Machine', sys.machineName)}${kv('System', sys.osLabel || sys.platform)}${kv('Processor', sys.cpuModel ? `${sys.cpuModel} (${sys.cpuCount} cores)` : '')}
       ${kv('Memory', Number.isFinite(sys.memoryTotalBytes) ? `${bytes(sys.memoryTotalBytes - sys.memoryFreeBytes)} of ${bytes(sys.memoryTotalBytes)} in use` : '')}
       ${kv('Disk', Number.isFinite(sys.diskTotalBytes) ? `${bytes(sys.diskAvailableBytes)} free of ${bytes(sys.diskTotalBytes)}` : '')}${kv('Node.js', sys.nodeVersion)}</div>
-    <div class="ap-card${ua ? ' wait' : ''}"><h4>⬆️ Updates</h4>${ua ? `${kv('Installed', ua.currentVersion)}${kv('Available', ua.latestVersion)}${kv('Channel', ua.channel)}
-      <p class="hint">Update OpenClaw on the gateway's machine: <code>openclaw update</code>. My Virtual World reconnects by itself afterwards.</p>` : '<p class="hint">OpenClaw is up to date.</p>'}
+    <div class="ap-card${ua ? ' wait' : ''}"><h4 data-i18n>Updates</h4>${ua ? `${kv('Installed', ua.currentVersion)}${kv('Available', ua.latestVersion)}${kv('Channel', ua.channel)}
+      <p class="hint">Update OpenClaw on the gateway's machine: <code>openclaw update</code>. My Virtual Office reconnects by itself afterwards.</p>` : `<p class="hint">${upd ? 'No update reported.' : 'Update status unavailable.'}</p>`}
       ${upd && upd.schedule ? kv('Automatic updates', upd.schedule.autoEnabled ? 'On' : 'Off') : ''}</div>
   </div>`;
 }
@@ -111,15 +174,15 @@ async function agents(el, ctx) {
 
 // ------------------------------------------------------------------ Models
 async function models(el, ctx) {
-  const [m, auth, cfg] = await Promise.all([ctx.call('models.list'), ctx.call('models.authStatus').catch(() => null), ctx.call('config.get')]);
+  const [m, auth, cfg] = await Promise.all([ctx.call('models.list'), ctx.call('models.authStatus').catch(() => null), (ctx.access === 'chat' ? Promise.resolve({}) : ctx.call('config.get').catch(() => ({})))]);
   const def = cfg.config && cfg.config.agents && cfg.config.agents.defaults && cfg.config.agents.defaults.model;
   const primary = typeof def === 'string' ? def : def && def.primary;
   const list = m.models || [];
   el.innerHTML = `<div class="op-list">${list.map(x => {
     const ref = modelRef(x);
     return `<div class="op-row" data-ref="${esc(ref)}"><span class="op-main"><b>${esc(x.name || x.id)}</b>${ref === primary ? ' <span class="tag set">Default</span>' : ''}${x.available === false ? ' <span class="tag">Unavailable</span>' : ''}
-      <small>${esc(ref)}${Number.isFinite(x.contextWindow) ? ` · ${Math.round(x.contextWindow / 1000)}k context` : ''}${x.reasoning ? ' · reasoning' : ''}${Array.isArray(x.thinkingLevels) ? ` · thinking: ${x.thinkingLevels.map(t => t.id).join(', ')}` : ''}</small></span>
-      <span class="op-acts">${ref === primary || x.available === false ? '' : '<button type="button" class="btn small" data-do="default">Make default</button>'}</span></div>`;
+      <small>${esc(ref)}${Number.isFinite(x.contextWindow) ? ` · ${Math.round(x.contextWindow / 1000)}k context` : ''}${x.reasoning ? ' · reasoning' : ''}${Array.isArray(x.thinkingLevels) ? ` · thinking: ${esc(x.thinkingLevels.map(t => t.id || t).join(', '))}` : ''}</small></span>
+      <span class="op-acts">${!cfg.hash || ref === primary || x.available === false ? '' : '<button type="button" class="btn small" data-do="default">Make default</button>'}</span></div>`;
   }).join('') || '<p class="hint">No models configured.</p>'}</div>
     ${auth && auth.providers && auth.providers.length ? `<h4 class="ap-h">Signed in to</h4><div class="op-list">${auth.providers.map(p => `<div class="op-row"><span class="op-main"><b>${esc(p.displayName || p.provider)}</b>
       <small>${esc(p.status || '')}${p.apiKey && p.apiKey.source ? ` · key from ${esc(p.apiKey.source)}` : ''}${p.profiles && p.profiles.length ? ` · ${p.profiles.length} account(s)` : ''}</small></span></div>`).join('')}</div>` : ''}
@@ -140,17 +203,16 @@ async function models(el, ctx) {
 // plugin on shows what it declares first and sends OpenClaw's review token of exactly that (its own consent step).
 const SOURCE = { core: 'Built in', plugin: 'From plugins', channel: 'From channels', mcp: 'From MCP servers' };
 const PLUGIN_STATE = { enabled: ['On', ' set'], disabled: ['Off', ''], 'needs-setup': ['Needs setup', ' warn'] };
-const TOOLS_AGENT = new WeakMap();   // the agent a Tools page shows (kept while it is drawn again)
 async function tools(el, ctx) {
   const ag = await ctx.call('agents.list');
   const list = (ag.agents || []).filter(a => a.kind !== 'system');
-  const id = list.some(a => a.id === TOOLS_AGENT.get(el)) ? TOOLS_AGENT.get(el) : (ag.defaultId || (list[0] && list[0].id));
+  const id = list.some(a => a.id === ctx.toolsAgent) ? ctx.toolsAgent : (ag.defaultId || (list[0] && list[0].id));
   if (!id) { el.innerHTML = '<p class="hint">No agents.</p>'; return; }
   const sessionKey = ag.scope === 'global' ? 'global' : `agent:${id}:${ag.mainKey || 'main'}`;
   const own = /^[\w-]+$/.test(id) ? `agents.entries.${id}.tools.profile` : null;
   const [eff, cat, cfg, plug, allSc, ownSc] = await Promise.all([
     ctx.call('tools.effective', { agentId: id, sessionKey }).catch(() => null), ctx.call('tools.catalog', { agentId: id }).catch(() => null),
-    ctx.call('config.get'), ctx.call('plugins.list').catch(() => null),
+    (ctx.access === 'chat' ? Promise.resolve({}) : ctx.call('config.get').catch(() => ({}))), ctx.call('plugins.list').catch(() => null),
     lookup(ctx, 'tools.profile').catch(() => null), own ? lookup(ctx, own).catch(() => null) : null]);
   const groups = (eff || cat || {}).groups || [];
   const label = Object.fromEntries(((cat && cat.profiles) || []).map(p => [p.id, p.label]));
@@ -161,9 +223,9 @@ async function tools(el, ctx) {
   const count = groups.reduce((n, g) => n + (g.tools || []).length, 0);
   el.innerHTML = `${list.length > 1 ? `<label class="op-pick">Agent <select class="input op-agent">${list.map(a => `<option value="${esc(a.id)}"${a.id === id ? ' selected' : ''}>${esc(agentName(a))}</option>`).join('')}</select></label>` : ''}
     <div class="op-grid">
-      ${allSc && choicesOf(allSc.schema) ? `<form class="ap-card op-prof" data-path="tools.profile" data-reload="${esc(allSc.reloadKind || '')}"><h4>Tool profile: all agents</h4><p class="hint">${esc((allSc.hint && allSc.hint.help) || '')}</p>
+      ${cfg.hash && allSc && choicesOf(allSc.schema) ? `<form class="ap-card op-prof" data-path="tools.profile" data-reload="${esc(allSc.reloadKind || '')}"><h4 data-i18n>Tool profile: all agents</h4><p class="hint">${esc((allSc.hint && allSc.hint.help) || '')}</p>
         <div class="row">${choice(allSc, all, all === undefined ? '(OpenClaw\'s default)' : '')}<button class="btn small primary" type="submit">Save</button></div></form>` : ''}
-      ${ownSc && choicesOf(ownSc.schema) ? `<form class="ap-card op-prof" data-path="${esc(own)}" data-reload="${esc(ownSc.reloadKind || '')}"><h4>Tool profile: ${esc(agentName(list.find(a => a.id === id) || { id }))}</h4><p class="hint">${esc((ownSc.hint && ownSc.hint.help) || '')}</p>
+      ${cfg.hash && ownSc && choicesOf(ownSc.schema) ? `<form class="ap-card op-prof" data-path="${esc(own)}" data-reload="${esc(ownSc.reloadKind || '')}"><h4>Tool profile: ${esc(agentName(list.find(a => a.id === id) || { id }))}</h4><p class="hint">${esc((ownSc.hint && ownSc.hint.help) || '')}</p>
         <div class="row">${choice(ownSc, mine, `Same as all agents${all ? ` (${named(all)})` : ''}`)}<button class="btn small primary" type="submit">Save</button></div></form>` : ''}
     </div>
     <h4 class="ap-h">${eff ? `Tools in effect${eff.profile ? ` · ${esc(named(eff.profile))} profile` : ''}` : 'Tools it can have'} · ${count}</h4>
@@ -195,7 +257,7 @@ async function tools(el, ctx) {
   el.querySelector('.op-tsearch').oninput = e => drawTools(e.target.value);
   el.querySelector('.op-psearch').oninput = e => drawPlugins(e.target.value);
   const pick = el.querySelector('.op-agent');
-  if (pick) pick.onchange = () => { TOOLS_AGENT.set(el, pick.value); render('tools', el, ctx); };
+  if (pick) pick.onchange = () => { ctx.toolsAgent = pick.value; render('tools', el, ctx); };
   for (const f of el.querySelectorAll('.op-prof')) f.onsubmit = async e => {
     e.preventDefault();
     const path = f.dataset.path, v = f.querySelector('select').value, cur = at(cfg.config, path);
@@ -242,7 +304,7 @@ async function skills(el, ctx) {
       const state = s.disabled ? 'Off' : s.eligible ? 'Ready' : missing.length ? `Needs ${missing.slice(0, 3).join(', ')}` : s.blockedByAllowlist ? 'Not allowed' : 'Not ready';
       return `<div class="op-row" data-key="${esc(s.skillKey || s.name)}"><span class="ap-av" aria-hidden="true">${esc(s.emoji || '🧩')}</span>
         <span class="op-main"><b>${esc(s.name)}</b> <span class="tag${s.eligible && !s.disabled ? ' set' : ''}">${esc(state)}</span><small>${esc(s.description || '')}</small></span>
-        <span class="op-acts"><label class="check"><input type="checkbox" data-do="toggle"${s.disabled ? '' : ' checked'}> On</label></span></div>`;
+        <span class="op-acts"><label class="check"><input type="checkbox" data-do="toggle"${ctx.access === 'chat' || !ctx.supports('skills.update') ? ' disabled' : ''}${s.disabled ? '' : ' checked'}> On</label></span></div>`;
     }).join('') || '<p class="hint">No skills match.</p>';
   };
   el.innerHTML = `<input type="search" class="input op-search" placeholder="Search ${list.length} skills"><div class="op-list"></div>`;
@@ -267,17 +329,34 @@ const scheduleText = s => {
 };
 const managed = new Set();   // automations OpenClaw refused a change to (its own: it says so) — offered no switch again
 async function automations(el, ctx) {
-  const r = await ctx.call('cron.list', { includeDisabled: true });   // (switched-off ones too: to be switched on again)
+  const [r, status] = await Promise.all([ctx.call('cron.list', { includeDisabled: true, limit: 100, offset: ctx.jobPage || 0 }),
+    ctx.call('cron.status').catch(() => null)]);   // (switched-off ones too: to be switched on again)
   const jobs = r.jobs || [];
-  el.innerHTML = `<div class="op-list">${jobs.map(j => `<div class="op-row" data-id="${esc(j.id)}">
+  el.innerHTML = `<div class="oc-pager"><span>${status ? status.enabled ? 'Scheduler on' : 'Scheduler off' : 'Scheduler unavailable'} · ${esc(String(r.total ?? jobs.length))} jobs</span>
+    ${ctx.jobPage ? '<button type="button" class="btn small" data-do="prev">Previous</button>' : ''}
+    ${r.hasMore ? '<button type="button" class="btn small" data-do="more">Next</button>' : ''}</div>
+    <div class="op-list">${jobs.map(j => `<div class="op-row" data-id="${esc(j.id)}">
       <span class="op-main"><b>${esc(j.displayName || j.name || j.id)}</b> <span class="tag${j.enabled ? ' set' : ''}">${j.enabled ? 'On' : 'Off'}</span>
         <small>${esc(scheduleText(j.schedule))}${j.agentId ? ` · ${esc(j.agentId)}` : ''}${j.nextRunAtMs ? ` · next ${until(j.nextRunAtMs)}` : ''}${j.lastRunAtMs ? ` · last ${ago(j.lastRunAtMs)} (${esc(j.lastRunStatus || '')})` : ''}</small>
         ${j.description ? `<small>${esc(String(j.description).replace(/^\[[^\]]*\]\s*/, ''))}</small>` : ''}${j.lastRunError ? `<small class="op-err">${esc(j.lastRunError)}</small>` : ''}</span>
-      <span class="op-acts">${managed.has(j.id) ? '<span class="tag" title="OpenClaw keeps this automation itself">Managed by OpenClaw</span>' : `<button type="button" class="btn small" data-do="toggle">${j.enabled ? 'Switch off' : 'Switch on'}</button>`}<button type="button" class="btn small" data-do="run">Run now</button>
+      <span class="op-acts"><button type="button" class="btn small" data-do="history">History</button>${managed.has(j.id) ? '<span class="tag" title="OpenClaw keeps this automation itself">Managed by OpenClaw</span>' : `<button type="button" class="btn small" data-do="toggle">${j.enabled ? 'Switch off' : 'Switch on'}</button>`}<button type="button" class="btn small" data-do="run">Run now</button>
         ${j.declarationKey ? '' : '<button type="button" class="btn small danger" data-do="remove">Remove</button>'}</span></div>`).join('') || '<p class="hint">No automations.</p>'}</div>
     <p class="hint">Automations made by OpenClaw itself (heartbeats, memory) can be switched off but not removed.</p>`;
   const job = b => jobs.find(j => j.id === b.closest('.op-row').dataset.id);
   wire(el, {
+    prev: () => { ctx.jobPage = Math.max(0, ctx.jobPage - 100); render('automations', el, ctx); },
+    more: () => { ctx.jobPage = r.nextOffset ?? (ctx.jobPage || 0) + jobs.length; render('automations', el, ctx); },
+    history: async b => {
+      const j = job(b), row = b.closest('.op-row');
+      if (row.nextElementSibling?.classList.contains('oc-runs')) { row.nextElementSibling.remove(); b.setAttribute('aria-expanded', 'false'); return; }
+      const panel = document.createElement('div');
+      panel.className = 'oc-runs'; row.after(panel); b.setAttribute('aria-expanded', 'true');
+      panel.textContent = 'Loading recent runs…';
+      try {
+        const result = await ctx.call('cron.runs', { scope: 'job', id: j.id, limit: 20 });
+        panel.innerHTML = '<strong>Last 20 runs</strong>' + ((result.entries || []).map(x => `<div>${esc(new Date(x.runAtMs || x.ts).toLocaleString())} · ${esc(x.status || 'unknown')} · ${esc(x.deliveryStatus || 'No delivery status')} ${Number.isFinite(x.durationMs) ? ' · ' + Math.round(x.durationMs/1000) + ' s' : ''}</div>`).join('') || '<p class="hint">No runs yet.</p>');
+      } catch (err) { panel.textContent = err.message; }
+    },
     toggle: async b => {
       const j = job(b);
       if (!await ctx.confirm({ title: `${j.enabled ? 'Switch off' : 'Switch on'} an automation`, rows: [{ label: j.displayName || j.name, from: j.enabled ? 'on' : 'off', to: j.enabled ? 'off' : 'on' }] })) return;
@@ -286,19 +365,25 @@ async function automations(el, ctx) {
         try { await send(j.configRevision); }
         catch (e) {
           if (/system-owned|cannot be edited/i.test(e.message)) managed.add(j.id);
-          // (its definition moved on since the list was read — a change just made: read again and send the same change once more)
-          if (/no longer matches/i.test(e.message)) { const now = ((await ctx.call('cron.list', { includeDisabled: true })).jobs || []).find(x => x.id === j.id); if (now && now.enabled === j.enabled) { await send(now.configRevision); return; } }
+          // A revision mismatch requires the person to review the latest job first.
           throw e;
         }
       }, 'Saved');
       render('automations', el, ctx);
       void ok;
     },
-    run: async b => { const j = job(b); if (await act(ctx, b, () => ctx.call('cron.run', { id: j.id, mode: 'force' }), `${j.displayName || j.name}: started`)) setTimeout(() => render('automations', el, ctx), 1500); },
+    run: async b => {
+      const j = job(b);
+      if (!await ctx.confirm({ title: 'Run this job now?', rows: [{ label: j.displayName || j.name, from: scheduleText(j.schedule), to: 'Start immediately' }], note: 'This may deliver messages to the configured recipients.', yes: 'Run now' })) return;
+      if (await act(ctx, b, async () => {
+        const r = await ctx.call('cron.run', { id: j.id, mode: 'force' });
+        if (r?.ok === false || r?.ran === false) throw new Error(r.reason || 'OpenClaw did not start this job.');
+      }, 'Run requested')) setTimeout(() => { if (el.isConnected) render('automations', el, ctx); }, 1500);
+    },
     remove: async b => {
       const j = job(b);
       if (!await ctx.confirm({ title: 'Remove an automation?', rows: [{ label: j.displayName || j.name, from: scheduleText(j.schedule), to: 'removed' }], danger: true })) return;
-      if (await act(ctx, b, () => ctx.call('cron.remove', { id: j.id }), 'Removed')) render('automations', el, ctx);
+      if (await act(ctx, b, () => ctx.call('cron.remove', { id: j.id, ...(j.configRevision ? { expectedConfigRevision: j.configRevision } : {}) }), 'Removed')) render('automations', el, ctx);
     },
   });
 }
@@ -308,13 +393,20 @@ const POLICY = { security: { label: 'Commands allowed', options: { deny: 'None',
   ask: { label: 'Ask first', options: { off: 'Never', 'on-miss': 'When not on the allowed list', always: 'Every time' } },
   askFallback: { label: 'When nobody answers', options: { deny: 'Deny', allowlist: 'Allow only the allowed ones', full: 'Allow' } } };
 async function approvals(el, ctx) {
-  const [pending, pol, grants] = await Promise.all([ctx.call('exec.approval.list'), ctx.call('exec.approvals.get'), ctx.call('exec.approval.grants.list').catch(() => null)]);
-  const list = Array.isArray(pending) ? pending : (pending && pending.approvals) || [];
+  const read = method => ctx.call(method).catch(error => ({ failed: error.message }));
+  const [pending, plugin, pol, grants, history] = await Promise.all([read('exec.approval.list'), read('plugin.approval.list'),
+    ctx.access === 'chat' ? {} : read('exec.approvals.get'), read('exec.approval.grants.list'), read('approval.history')]);
+  const requests = value => Array.isArray(value) ? value : value.approvals || value.pending || [];
+  const list = [...requests(pending).map(x => ({ ...x, kind: 'exec' })), ...requests(plugin).map(x => ({ ...x, kind: 'plugin' }))];
+  const decisions = Array.isArray(history) ? history : history.entries || history.items || history.history || [];
+  const failures = [pending.failed && 'Command requests', plugin.failed && 'Plugin requests', grants.failed && 'Grants', history.failed && 'History'].filter(Boolean);
   const gl = Array.isArray(grants) ? grants : (grants && grants.grants) || [];
   const cur = { ...(pol.resolvedDefaults || {}), ...((pol.file && pol.file.defaults) || {}) };
-  el.innerHTML = `<h4 class="ap-h">Waiting now</h4><div class="op-list">${list.map(a => { const r = a.request || {};
-    return `<div class="op-row" data-id="${esc(a.id)}"><span class="op-main"><b>${esc(r.agentId || 'An agent')} wants to run</b><code class="cw-appr-cmd">${esc(r.command || '')}</code><small>${esc(r.cwd || '')}${a.createdAtMs ? ` · ${ago(a.createdAtMs)}` : ''}</small></span>
-      <span class="op-acts">${(r.allowedDecisions || ['allow-once', 'deny']).map(d => `<button type="button" class="btn small${d === 'deny' ? ' danger' : d === 'allow-once' ? ' primary' : ''}" data-do="answer" data-d="${esc(d)}">${esc({ 'allow-once': 'Allow once', 'allow-always': 'Always allow', deny: 'Deny' }[d] || d)}</button>`).join('')}</span></div>`; }).join('') || '<p class="hint">Nothing is waiting.</p>'}</div>
+  el.innerHTML = `${failures.length ? `<p class="oc-notice">Unavailable: ${failures.join(', ')}</p>` : ''}<h4 class="ap-h">Waiting now</h4><div class="op-list">${list.map(a => { const r = a.request || {};
+    return `<div class="op-row" data-kind="${a.kind}" data-id="${esc(a.id)}"><span class="op-main"><b>${esc(r.agentId || 'An agent')} wants to run</b><code class="cw-appr-cmd">${esc(r.command || r.title || r.description || r.pluginId || a.kind)}</code><small>${esc(r.cwd || '')}${a.createdAtMs ? ` · ${ago(a.createdAtMs)}` : ''}</small></span>
+      <span class="op-acts">${(r.allowedDecisions || a.allowedDecisions || ['allow-once', 'deny']).filter(d => ['allow-once','allow-always','deny'].includes(d)).map(d => `<button type="button" class="btn small${d === 'deny' ? ' danger' : d === 'allow-once' ? ' primary' : ''}" data-do="answer" data-d="${esc(d)}">${esc({ 'allow-once': 'Allow once', 'allow-always': 'Always allow', deny: 'Deny' }[d] || d)}</button>`).join('')}</span></div>`; }).join('') || (pending.failed || plugin.failed ? '<p class="hint">Could not check all requests.</p>' : '<p class="hint">Nothing is waiting.</p>')}</div>
+    <h4 class="ap-h">Recent decisions</h4>
+    <div class="op-list">${decisions.slice(0,30).map(d => `<div class="op-row"><span class="op-main"><b>${esc(d.presentation?.title || d.title || d.request?.title || d.presentation?.kind || d.kind || 'Request')}</b><small>${esc(d.agentId || d.request?.agentId || d.presentation?.kind || '')} · ${ago(d.resolvedAtMs || d.createdAtMs || d.ts)}</small></span><span class="tag">${esc(d.decision || d.status || 'Closed')}</span></div>`).join('') || '<p class="hint">No decisions to display.</p>'}</div>
     <h4 class="ap-h">Commands on the gateway's machine</h4>
     <form class="op-policy">${Object.entries(POLICY).map(([k, p]) => `<label>${esc(p.label)}<select class="input" data-k="${k}">${Object.entries(p.options).map(([v, l]) => `<option value="${v}"${cur[k] === v ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>`).join('')}
       <div class="row"><button class="btn primary" type="submit">Save</button></div></form>
@@ -322,153 +414,39 @@ async function approvals(el, ctx) {
     ${gl.length ? `<h4 class="ap-h">Always allowed</h4><div class="op-list">${gl.map(g => `<div class="op-row" data-id="${esc(g.id || g.grantId)}"><span class="op-main"><b>${esc(g.command || g.pattern || g.id)}</b><small>${esc(g.agentId || '')}${g.expiresAtMs ? ` · until ${new Date(g.expiresAtMs).toLocaleDateString()}` : ''}</small></span>
       <span class="op-acts"><button type="button" class="btn small danger" data-do="revoke">Revoke</button></span></div>`).join('')}</div>` : ''}`;
   wire(el, {
-    answer: async b => { const id = b.closest('.op-row').dataset.id; if (await act(ctx, b, () => ctx.call('exec.approval.resolve', { id, decision: b.dataset.d }), 'Answered')) render('approvals', el, ctx); },
+    answer: async b => {
+      const { id, kind } = b.closest('.op-row').dataset, decision = b.dataset.d;
+      if (decision === 'allow-always' && !await ctx.confirm({ title: 'Always allow this request?', rows: [{ label: kind, from: 'Ask first', to: 'Always allow' }] })) return;
+      if (await act(ctx, b, () => ctx.call(kind === 'plugin' ? 'plugin.approval.resolve' : 'exec.approval.resolve', { id, decision }), 'Answered')) render('approvals', el, ctx);
+    },
     revoke: async b => {
       const id = b.closest('.op-row').dataset.id;
       if (!await ctx.confirm({ title: 'Revoke a standing permission?', rows: [{ label: id, from: 'always allowed', to: 'asks again' }] })) return;
       if (await act(ctx, b, () => ctx.call('exec.approval.grants.revoke', { id }), 'Revoked')) render('approvals', el, ctx);
     },
   });
+  // Never round-trip a truncated or masked allowlist when changing defaults.
+  if (!pol.hash || !pol.file || ctx.access === 'chat' || JSON.stringify(pol.file).includes('"secret":true') ||
+      Object.values(pol.file.agents || {}).some(a => a.allowlist?.length >= 500)) {
+    el.querySelector('.op-policy').textContent = 'Policy editor unavailable for this connection.';
+    return;
+  }
   el.querySelector('.op-policy').onsubmit = async e => {
     e.preventDefault();
     const next = Object.fromEntries([...el.querySelectorAll('.op-policy select')].map(s => [s.dataset.k, s.value]));
     const rows = Object.entries(next).filter(([k, v]) => v !== cur[k]).map(([k, v]) => ({ label: POLICY[k].label, from: POLICY[k].options[cur[k]] || cur[k] || '(default)', to: POLICY[k].options[v] }));
     if (!rows.length) return ctx.toast('Nothing changed');
     if (!await ctx.confirm({ title: 'Change how commands are approved', rows })) return;
-    const file = { ...(pol.file || { version: 1 }), version: 1, defaults: { ...((pol.file && pol.file.defaults) || {}), ...next } };
+    const file = { ...(pol.file || { version: 1 }), version: 1, defaults: { ...((pol.file && pol.file.defaults) || {}), ...Object.fromEntries(Object.entries(next).filter(([k,v]) => v !== cur[k])) } };
     delete file.socket;
     if (await act(ctx, e.submitter, () => ctx.call('exec.approvals.set', { file, baseHash: pol.hash }), 'Saved')) render('approvals', el, ctx);
   };
 }
 
-// ------------------------------------------------------------------ Sessions
-async function sessions(el, ctx) {
-  const r = await ctx.call('sessions.list', { limit: 100, includeDerivedTitles: true, includeLastMessage: true });
-  const list = r.sessions || [];
-  el.innerHTML = `<div class="op-list">${list.map(s => `<div class="op-row" data-key="${esc(s.key)}"><span class="op-main"><b>${esc(s.label || s.displayName || s.derivedTitle || s.key)}</b>${s.hasActiveRun ? ' <span class="tag set">Working</span>' : ''}
-      <small>${esc(s.agentId || '')} · ${esc(s.classification || s.kind || '')}${s.model ? ` · ${esc(s.model)}` : ''}${Number.isFinite(s.totalTokens) && s.contextTokens ? ` · ${Math.round(100 * s.totalTokens / s.contextTokens)}% context` : ''}${s.updatedAt ? ` · ${ago(s.updatedAt)}` : ''}</small></span>
-      <span class="op-acts"><button type="button" class="btn small" data-do="chat">💬 Open</button>${s.isMain ? '' : '<button type="button" class="btn small danger" data-do="del">Delete</button>'}</span></div>`).join('') || '<p class="hint">No sessions.</p>'}</div>`;
-  const row = b => list.find(s => s.key === b.closest('.op-row').dataset.key);
-  wire(el, {
-    chat: b => { const s = row(b); ctx.openChat(s.agentId, s.key); },
-    del: async b => {
-      const s = row(b);
-      if (!await ctx.confirm({ title: 'Delete a session?', rows: [{ label: s.label || s.derivedTitle || s.key, from: 'kept', to: 'deleted, with its history' }], danger: true })) return;
-      if (await act(ctx, b, () => ctx.call('sessions.delete', { key: s.key, agentId: s.agentId }), 'Deleted')) render('sessions', el, ctx);
-    },
-  });
-}
-
 // ------------------------------------------------------------------ Settings (drawn from OpenClaw's own description)
 const at = (o, path) => path.split('.').reduce((v, k) => (v === undefined || v === null ? undefined : v[k]), o);
 function nest(path, value) { return path.split('.').reduceRight((v, k) => ({ [k]: v }), value); }
-function merge(a, b) { for (const [k, v] of Object.entries(b)) a[k] = v && typeof v === 'object' && !Array.isArray(v) && a[k] && typeof a[k] === 'object' && !Array.isArray(a[k]) ? merge(a[k], v) : v; return a; }
-async function settings(el, ctx) {
-  const [outline, cfg] = await Promise.all([ctx.call('settings.outline'), ctx.call('config.get')]);
-  const S = { cfg, path: null, crumbs: [], pending: new Map(), advanced: false, outline };
-  el.innerHTML = `<div class="op-set"><nav class="op-secs"></nav><section class="op-pane"><p class="hint">Choose a section. Every change is shown to you before it is saved.</p></section></div>
-    <div class="op-savebar hidden"><span class="op-n"></span><button type="button" class="btn" data-do="discard">Discard</button><button type="button" class="btn primary" data-do="review">Review and save</button></div>`;
-  const groups = [];
-  for (const s of outline.sections) { let g = groups.find(x => x.name === s.group); if (!g) groups.push(g = { name: s.group, list: [] }); g.list.push(s); }
-  el.querySelector('.op-secs').innerHTML = groups.map(g => `<div class="op-g">${g.list.map(s => `<button type="button" class="op-sec" data-do="sec" data-path="${esc(s.key)}" title="${esc(s.help)}">${esc(s.label)}</button>`).join('')}</div>`).join('');
-  const paintBar = () => {
-    el.querySelector('.op-savebar').classList.toggle('hidden', !S.pending.size);
-    el.querySelector('.op-n').textContent = `${S.pending.size} change${S.pending.size === 1 ? '' : 's'} not saved`;
-  };
-  const open = async path => {
-    S.path = path;
-    for (const b of el.querySelectorAll('.op-sec')) b.classList.toggle('on', path === b.dataset.path || path.startsWith(`${b.dataset.path}.`));
-    const pane = el.querySelector('.op-pane');
-    pane.innerHTML = '<p class="hint">Loading…</p>';
-    const node = await ctx.call('config.schema.lookup', { path });
-    const kids = node.children || [];
-    const leaves = kids.map(() => null);
-    const parts = path.split('.');
-    pane.innerHTML = `<div class="op-crumbs">${parts.map((p, i) => `<button type="button" class="btn link small" data-do="crumb" data-path="${esc(parts.slice(0, i + 1).join('.'))}">${esc(i === parts.length - 1 && node.hint && node.hint.label ? node.hint.label : i === 0 ? (S.outline.sections.find(x => x.key === p) || {}).label || words(p) : words(p))}</button>`).join(' › ')}</div>
-      ${node.hint && node.hint.help ? `<p class="hint">${esc(node.hint.help)}</p>` : node.schema && node.schema.description ? `<p class="hint">${esc(node.schema.description)}</p>` : ''}
-      ${node.hint && node.hint.docsUrl ? `<p class="hint"><a href="${esc(node.hint.docsUrl)}" target="_blank" rel="noopener noreferrer">OpenClaw's documentation ↗</a></p>` : ''}
-      <label class="check op-adv"><input type="checkbox" data-do="adv"${S.advanced ? ' checked' : ''}> Show advanced settings</label>
-      <div class="op-fields">${kids.map((k, i) => fieldHtml(k, leaves[i], S)).join('') || '<p class="hint">Nothing to set here.</p>'}</div>`;
-    pane.querySelectorAll('.op-field.adv').forEach(f => f.classList.toggle('hidden', !S.advanced));
-    // then each plain field's own description (its choices, bounds, default), a few at a time as the gateway paces its
-    // control calls (a busy one is asked again); a field nobody changed yet is drawn again with it
-    const needs = k => !(k.hint && k.hint.sensitive) && !k.hasChildren && (!k.type || k.type === 'string' || k.type === 'number' || k.type === 'integer');
-    const here = path;
-    pooled(kids.map(k => async () => {
-      if (!needs(k)) return;
-      const leaf = await lookup(ctx, k.path).catch(() => null);
-      if (!leaf || S.path !== here || S.pending.has(k.path)) return;
-      const old = pane.querySelector(`.op-field[data-field="${CSS.escape(k.path)}"]`);
-      if (!old || old.contains(document.activeElement)) return;
-      const fresh = h(fieldHtml(k, leaf, S));
-      if (fresh.classList.contains('adv') && !S.advanced) fresh.classList.add('hidden');
-      old.replaceWith(fresh);
-    }), 4);
-  };
-  wire(el, {
-    sec: b => open(b.dataset.path), crumb: b => open(b.dataset.path), into: b => open(b.dataset.path),
-    adv: c => { S.advanced = c.checked; el.querySelectorAll('.op-field.adv').forEach(f => f.classList.toggle('hidden', !S.advanced)); },
-    discard: () => { S.pending.clear(); paintBar(); if (S.path) open(S.path); },
-    review: async b => {
-      const rows = [...S.pending].map(([p, x]) => ({ label: x.label ? `${x.label} (${p})` : p, from: shown(at(S.cfg.config, p)), to: x.secret ? '•••••• (new)' : shown(x.value), restart: x.reload === 'restart' }));
-      const restart = rows.some(r => r.restart);
-      if (!await ctx.confirm({ title: 'Save these settings to OpenClaw', rows, note: restart ? 'Some of these take effect when the gateway restarts.' : 'They take effect at once.' })) return;
-      const patch = {}, replace = [];
-      for (const [p, x] of S.pending) { merge(patch, nest(p, x.value)); if (Array.isArray(x.value)) replace.push(p); }
-      let stale = false;
-      const ok = await act(ctx, b, async () => {
-        try { await ctx.call('config.patch', { raw: JSON.stringify(patch), baseHash: S.cfg.hash, note: 'My Virtual World', ...(replace.length ? { replacePaths: replace } : {}) }); }
-        catch (e) { if (/changed since/i.test(e.message)) { stale = true; throw new Error('OpenClaw\'s settings were changed elsewhere meanwhile: they are read again — check your changes and save again.'); } throw e; }
-      }, 'Saved to OpenClaw');
-      S.cfg = await ctx.call('config.get').catch(() => S.cfg);
-      if (ok) S.pending.clear();
-      paintBar(); if (S.path && (ok || stale)) open(S.path);
-    },
-  });
-  // a field changed: kept as a change to review (never sent before the person's OK)
-  el.oninput = el.onchange = e => {
-    const f = e.target.closest('[data-field]'); if (!f || e.target.matches('[data-do="adv"]')) return;
-    const p = f.dataset.field, kind = f.dataset.kind, inp = e.target;
-    let v;
-    if (kind === 'boolean') v = inp.checked;
-    else if (kind === 'number' || kind === 'integer') { if (inp.value === '') { S.pending.delete(p); paintBar(); return; } v = Number(inp.value); if (!Number.isFinite(v)) return; }
-    else if (kind === 'json') { try { v = JSON.parse(inp.value); inp.classList.remove('bad'); } catch { inp.classList.add('bad'); return; } }
-    else v = inp.value;
-    if (f.dataset.secret && v === '') { S.pending.delete(p); paintBar(); return; }
-    S.pending.set(p, { value: v, label: f.dataset.label, reload: f.dataset.reload, secret: !!f.dataset.secret });
-    paintBar();
-  };
-}
-/** Runs the tasks `n` at a time; each resolves to its value (null when it failed). */
-async function pooled(tasks, n) {
-  const out = new Array(tasks.length).fill(null);
-  let next = 0;
-  await Promise.all(Array.from({ length: Math.min(n, tasks.length) }, async () => { while (next < tasks.length) { const i = next++; try { out[i] = await tasks[i](); } catch { out[i] = null; } } }));
-  return out;
-}
-/** One setting's description (a busy gateway is asked again by ctx.call). */
 const lookup = (ctx, path) => ctx.call('config.schema.lookup', { path });
-/** A setting's key in words where OpenClaw gives it no label: "imageModel" → "Image model". */
 const words = key => String(key).replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ').replace(/^\w/, c => c.toUpperCase()).replace(/ (\w)/g, (m, c) => ` ${c.toLowerCase()}`);
-function fieldHtml(k, leaf, S) {
-  const hint = k.hint || {}, label = hint.label || words(k.key), help = hint.help || (leaf && leaf.schema && leaf.schema.description) || '';
-  const adv = hint.advanced ? ' adv' : '';
-  // (a secret is a field however OpenClaw shapes it — a value, or a reference to its secret store)
-  if (k.hasChildren && !hint.sensitive) return `<div class="op-field op-sub${adv}"><button type="button" class="op-into" data-do="into" data-path="${esc(k.path)}"><span class="op-fl"><b>${esc(label)}</b>${help ? `<small>${esc(help)}</small>` : ''}</span><span class="op-go" aria-hidden="true">›</span></button></div>`;
-  const sc = (leaf && leaf.schema) || {}, cur = S.pending.has(k.path) ? S.pending.get(k.path).value : at(S.cfg.config, k.path);
-  const secret = hint.sensitive || (cur && typeof cur === 'object' && cur.secret);
-  const choices = choicesOf(sc);
-  const type = choices ? 'enum' : sc.type === 'boolean' || k.type === 'boolean' ? 'boolean' : ['number', 'integer'].includes(sc.type || k.type) ? (sc.type || k.type) : ['array', 'object'].includes(sc.type || k.type) ? 'json' : 'string';
-  const attrs = `data-field="${esc(k.path)}" data-kind="${type}" data-label="${esc(label)}" data-reload="${esc(leaf && leaf.reloadKind || k.reloadKind || '')}"${secret ? ' data-secret="1"' : ''}`;
-  const restart = (leaf && leaf.reloadKind || k.reloadKind) === 'restart' ? ' <span class="tag" title="Takes effect when the gateway restarts">restart</span>' : '';
-  const head = `<span class="op-fl"><b>${esc(label)}</b>${restart}${help ? `<small>${esc(help)}</small>` : ''}</span>`;
-  let input;
-  if (secret) input = `<input class="input" type="password" autocomplete="new-password" placeholder="${cur && cur.set ? 'Set — type a new value to change it' : 'Not set'}">`;
-  else if (type === 'boolean') input = `<label class="check"><input type="checkbox"${cur === true || (cur === undefined && sc.default === true) ? ' checked' : ''}> ${cur === undefined ? '(default)' : ''}</label>`;
-  else if (type === 'enum') input = `<select class="input">${cur === undefined ? '<option value="" selected>(default)</option>' : ''}${choices.map(v => `<option value="${esc(String(v))}"${String(cur) === String(v) ? ' selected' : ''}>${esc(String(v))}</option>`).join('')}</select>`;
-  else if (type === 'number' || type === 'integer') input = `<input class="input" type="number"${Number.isFinite(sc.minimum) ? ` min="${sc.minimum}"` : ''}${Number.isFinite(sc.maximum) ? ` max="${sc.maximum}"` : ''} value="${cur === undefined ? '' : esc(String(cur))}" placeholder="${sc.default !== undefined ? esc(String(sc.default)) : '(default)'}">`;
-  else if (type === 'json') input = `<textarea class="input op-json" rows="3" spellcheck="false" placeholder="(default)">${cur === undefined ? '' : esc(JSON.stringify(cur, null, 2))}</textarea>`;
-  else input = `<input class="input" type="text" value="${cur === undefined ? '' : esc(String(cur))}" placeholder="${esc(hint.placeholder || (sc.default !== undefined ? String(sc.default) : '(default)'))}">`;
-  return `<div class="op-field${adv}" ${attrs}>${head}${input}</div>`;
-}
+import { settings } from './openclaw-settings.js';
 export { h };

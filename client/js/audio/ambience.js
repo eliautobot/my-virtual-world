@@ -121,7 +121,7 @@ function update(dt) {
   beds.crickets.set({ tone: 6500 });   // (the night field: soft and far, its top rolled off; 2026-10-27 the old crickets were a squeal of static)
   set(beds.crickets, night > 0.5 ? P.country * (1 - P.city) * calm * low * 0.14 * (1 - P.lake * 0.5) : 0);
   set(beds.frogs, night > 0.5 ? Math.max(P.lake, P.river * 0.6) * calm * low * 0.35 : 0);
-  set(beds.water, 0.6);
+  set(beds.water, app.diveSound ? 0 : 0.6);   // hydrophone supplies the actual water body
   rooms();
   falls(P);
   creatures(dt, P, calm, low);

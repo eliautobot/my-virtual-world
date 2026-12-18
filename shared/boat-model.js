@@ -20,6 +20,7 @@ export const BOATS = Object.freeze({
   coastal: Object.freeze({
     id: 'coastal', label: 'Coastal Fisher 26', icon: '🚤', anglers: 4,
     L: 8.2, B: 2.8, draft: 0.5, free: 1.05, floor: 0.42,           // m: length, beam, below the water, gunwale and cockpit sole over it
+    stern: Object.freeze({ aft: 5.09, half: 1.15 }),   // contact envelope of both outboards at full lock, incl. trim
     top: 17, thrust: 3.6, reverse: 0.45, spool: 1.6,                // m/s top speed (33 kn) on the base engine; m/s² at full power
     hull: 6.2,                                                      // m/s: hull speed (the hump)
     turn: { kT: 0.42, kR: 0.06, cr: 1.2, cr2: 0.12, lock: 0.55 },  // yaw: from thrust, from way on, damping, at speed; the wheel's lock (rad)
@@ -42,6 +43,7 @@ export const BOATS = Object.freeze({
   skiff: Object.freeze({
     id: 'skiff', label: 'Lake Skiff 16', icon: '🛶', anglers: 2,
     L: 5.0, B: 1.9, draft: 0.28, free: 0.62, floor: 0.2,
+    stern: Object.freeze({ aft: 3.19, half: 0.42 }),  // single, smaller outboard
     top: 11.5, thrust: 3.0, reverse: 0.5, spool: 2.2,
     hull: 4.4,
     turn: { kT: 0.5, kR: 0.08, cr: 1.5, cr2: 0.14, lock: 0.6 },
@@ -348,15 +350,16 @@ export function stepBoat(s, input = {}, env, dt) {
   return ev;
 }
 
-/** The hull's outline in the world (corners and the bow, at the waterline): [[x, z], ...]. */
+/** The hull's contact outline in the world (including the motors projecting aft of the transom): [[x, z], ...]. */
 export function hullPoints(s) {
   const S = s.S, fx = Math.sin(s.heading), fz = Math.cos(s.heading), rx = -Math.cos(s.heading), rz = Math.sin(s.heading), hl = S.L / 2, hb = S.B / 2;
-  return [[hl, 0], [hl * 0.55, hb * 0.9], [hl * 0.55, -hb * 0.9], [-hl, hb], [-hl, -hb], [0, hb], [0, -hb]].map(([a, b]) => [s.x + fx * a + rx * b, s.z + fz * a + rz * b]);
+  return [[hl, 0], [hl * 0.55, hb * 0.9], [hl * 0.55, -hb * 0.9], [-hl, hb], [-hl, -hb], [0, hb], [0, -hb],
+    [-S.stern.aft, S.stern.half], [-S.stern.aft, -S.stern.half]].map(([a, b]) => [s.x + fx * a + rx * b, s.z + fz * a + rz * b]);
 }
 // ------------------------------------------------------------------------------------------------ the docks against the hull
 // A dock's deck or wall as a rectangle: { x, z (its middle), hw, hd (half its width and depth), c, n (the cos and sin of
 // its turn) } — a point is in it when |dx·c − dz·n| ≤ hw and |dx·n + dz·c| ≤ hd (client player/boating.js nearSolids).
-const HULL_RING = [0, 1, 5, 3, 4, 6, 2];   // hullPoints in order round the hull (a convex outline)
+const HULL_RING = [0, 1, 5, 3, 7, 8, 4, 6, 2];   // hullPoints in order round the hull (a convex outline)
 const SUB_M = 0.12;                        // m: a move longer than this is made in pieces (a thin wall is not jumped)
 const rectLocal = (r, x, z) => { const dx = x - r.x, dz = z - r.z; return [dx * r.c - dz * r.n, dx * r.n + dz * r.c]; };
 const rectDir = (r, lx, lz) => [lx * r.c + lz * r.n, -lx * r.n + lz * r.c];
@@ -377,7 +380,7 @@ function inOutline(poly, x, z) {
 }
 /** Where the hull of s is in the docks rects: [{ nx, nz (the way out, for the hull), d (how deep), px, pz (where) }]. */
 export function dockContacts(s, rects) {
-  const S = s.S, P = hullPoints(s), reach = S.L / 2 + 0.5, out = [];
+  const S = s.S, P = hullPoints(s), reach = Math.hypot(S.stern.aft, S.stern.half), out = [];
   let poly = null;
   for (const r of rects) {
     if (Math.abs(r.x - s.x) > reach + r.hw + r.hd || Math.abs(r.z - s.z) > reach + r.hw + r.hd) continue;
@@ -427,7 +430,7 @@ function pushOut(s, rects, hit, turn = true) {
 function dockContact(s, ox, oz, oh, rects, ev) {
   const mx = s.x - ox, mz = s.z - oz;
   let dh = s.heading - oh; dh = Math.atan2(Math.sin(dh), Math.cos(dh));
-  const n = Math.max(1, Math.min(16, Math.ceil(Math.max(Math.hypot(mx, mz), Math.abs(dh) * s.S.L / 2) / SUB_M)));
+  const n = Math.max(1, Math.min(16, Math.ceil(Math.max(Math.hypot(mx, mz), Math.abs(dh) * Math.hypot(s.S.stern.aft, s.S.stern.half)) / SUB_M)));
   const hit = [];
   let turned = true;
   s.x = ox; s.z = oz; s.heading = oh;

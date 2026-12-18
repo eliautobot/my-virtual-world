@@ -442,8 +442,19 @@ only … when its 1 player and companions only".
      - The ramp is a sloped terrain pad (`P.k`, `shared/terrain.js padY`) down to 1.6 m under the water.
      - The slips' basin is dredged flat (a pad below the water).
    - **Decks are walkable** (`moduleDecks`, `deckUnder`): on the pier, the sloped root, the gangway and the floats,
-     in the browser and on the server. A swimmer climbs out on to a floating dock or up a pier's ladder. Rails along
-     the pier and the promenade are walls.
+     in the browser and on the server. Swim alongside an unguarded low deck or reachable ledge and press
+     **Jump** (default Space or gamepad A; **Climb** appears on touch). For a high pier use the ladder opening.
+     At a low edge both hands take the load before the player steps up. On a ladder, alternate hands grip
+     the rungs and then the orange uprights. Feet use the same rung spacing as the visible steps. The lead
+     foot plants on the deck before the trailing foot follows. The hips carry the spine through the lean.
+     As the hands release, the limbs rotate into the character’s own fitted standing pose. The renderer
+     keeps that idle clock through the last step, including when movement is held on exit.
+     Drifting into the dock never triggers a climb.
+     Dive controls, shallow beaches and boarding a boat are separate.
+   - **Obstacles and slips:** the gangway guards follow their slope. Rails, bins, bollards and the cleaning
+     table block a walker but can be cleared with a timed jump; tall posts and the fuel kiosk stay solid.
+     Slip offsets and hull contact points include the outboard motors. Dock tests include
+     `dock-contact.test.mjs`, `dock-clearance.test.mjs` and `rail-climb.test.mjs`.
    - **The store** is a real building, made, moved and removed with the dock in one edit: a shop with
      `tackle: true`, its door facing the water. It has a porch, a sign board, an ice machine, a bait cooler, crates,
      buoys and a rod rack.
@@ -590,10 +601,19 @@ only … when its 1 player and companions only".
    - **Fair play**: a bite's ground must be where the angler is - the server's own position for them (the boat's deck)
      within the ground's circle and the line's length (`PlayCore` whereIs → act's `pos`).
    - **Selling** (`server/play/fish-market.js`, `client/js/play/fish-store.js`): inside a dock store, E at its counter
-     - the trips weighed in and not sold yet, each fish and its price, Sell it all - paid from the economy's **Fish
-     market** faucet (policy `fishMarket`: on, pct, dailyCap; 1,500 VC a day by default), once per trip (the ledger's
-     key), within a day of the trip. `GET /api/fishing/market`, `POST /api/fishing/sell`.
-   - **The store's interior**: a tackle shop - rod racks, the lure wall, the live bait fridge and the fish market's
+     → Sell. Rod catches, finds, whole dive catches and individual harvest parts draw from the same **Fish market**
+     faucet (policy `fishMarket`: on, pct, dailyCap; 1,500 VC per angler per rolling 24 hours by default). The
+     store takes only as many pieces as fit, never prorating a piece against today's remainder. A single trophy
+     above the full-day limit has an explicitly capped offer. Unsold goods keep. Zero rates suspend sales.
+     `GET /api/fishing/market`, `POST /api/fishing/sell`. Companions have separate wallets and limits.
+   - **Prices** (`shared/catch-prices.js`): each dive species has a budget by rarity, risk and effort. A complete
+     harvest divides about 125% of the species budget among all its parts by count and relative worth. No
+     client-supplied length multiplier. Existing unmarked stacks get base prices; no retrospective location guess.
+     The server uses the diver's starting depth or the rod ground's depth (+10/25/40/55% at 15/50/120/220 m)
+     and sampled shore clearance (+10/20% beyond 35/120 m). Additive, up to +75%. Unmarked open-water casts
+     get base prices. Matching bands stack, except unique rod fish. Premiums don't change trip scores.
+     Wildlife encounters still run locally; the server checks habitat, reach, time and tickets, not individual kills.
+   - **The store's interior**: a tackle shop — rod racks, the lure wall, the live bait fridge and the fish market's
      counter with its scale (new docks; a store placed before this keeps its shelves until it's placed again).
    - **Checks:** `tests/docks-http.test.mjs` (a catch sold at the store once, refused out on the water);
      `tests/floor-generators.test.mjs` (the tackle shop); `tools-bin/dock-check.mjs` (the grounds, the chart, a cruise,
