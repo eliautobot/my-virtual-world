@@ -23,9 +23,15 @@ export class InlandCapture {
     type:a.hdr?THREE.HalfFloatType:THREE.UnsignedByteType,depthTexture:new THREE.DepthTexture(w,h,THREE.UnsignedIntType),samples:0});
   else if(this.target.width!==w||this.target.height!==h)this.target.setSize(w,h);
   const cutouts=new Set(),hidden=new Set(),oldTarget=r.getRenderTarget(),auto=r.shadowMap.autoUpdate,clear=r.autoClear,preview=a.skyU?.uCloud?.value;
-  a.scene.traverseVisible(o=>{const materials=Array.isArray(o.material)?o.material:[o.material];for(const m of materials)if(m?.visible){if(m.transparent){hidden.add(m);m.visible=false;}else if(m.alphaTest>0||m.alphaHash)cutouts.add(m);}});
+  // Do not allocate a temporary array for every node on every capture.
+  const visit=m=>{
+   if(!m?.visible)return;
+   if(m.transparent){hidden.add(m);m.visible=false;}
+   else if(m.alphaTest>0||m.alphaHash)cutouts.add(m);
+  };
   const calls=r.info.autoReset?0:r.info.render.calls;
   try{
+   a.scene.traverseVisible(o=>{if(Array.isArray(o.material))o.material.forEach(visit);else visit(o.material);});
    r.shadowMap.autoUpdate=false;r.autoClear=true;if(a.skyU)a.skyU.uCloud.value=1;
    r.setRenderTarget(this.target);r.render(a.scene,c);
    updateInlandOpticsUniforms(this.uniforms,{colorTexture:this.target.texture,depthTexture:this.target.depthTexture,camera:c,width:w,height:h,valid:true,quality:this.quality});

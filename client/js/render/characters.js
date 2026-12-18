@@ -1292,6 +1292,17 @@ export class Characters {
       for (const [kind, data] of [['crowd_f', body], ['crowd_f|head|warm', part], ['crowd_f|top|warm', part]]) {
         standIns(this.makeMaterial(kind, data, false, true), { depth: this.makeMaterial(kind, data, true, false) }, out);
       }
+      // Hair has a cutout in both passes as well as its own fibre atlas.
+      const hair = { ...part, lods: [{ userData: { fibres: true } }] };
+      const style = 'crowd_f|hair|warm';
+      standIns(this.makeMaterial(style, hair, false, true), { depth: this.makeMaterial(style, hair, true, false) }, out);
+      // Surface sidecars change the program key even with identical
+      // vertex colours. Also generate the shared grain before play.
+      for (const complexion of ['body', 'face', 'portrait']) {
+        const head = complexion !== 'body';
+        const data = { ...(head ? part : body), complexion };
+        standIns(this.makeMaterial(head ? 'crowd_f|head|warm' : 'crowd_f', data, false, true), { cast: false }, out);
+      }
     }
     return this.props.standIns(out);
   }

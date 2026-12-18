@@ -40,7 +40,10 @@ export class LocalVehicleSim{
  }
  /** Advance real time with fixed steps. `sync` updates obstacles before each step. Returns the number of steps. */
  advance(dt,input,sync=null){
-  if(this.terrain&&this.cur)this.terrain.update([{x:this.cur.x,z:this.cur.z}]);
+  if(this.terrain&&this.cur){
+   this.terrain.update([this.cur]);
+   this.terrain.anticipate(this.cur);
+  }
   this.acc+=Math.max(0,Math.min(dt,.25));let n=0;
   while(this.acc>=LOCAL_STEP&&n<8){sync?.(this);this.dynamics.setControls(this.id,input);if(this.island)applyWater(this.dynamics,this.island,LOCAL_STEP);beforeRoadStep(this.dynamics,LOCAL_STEP,this.surfaces);const v=this.dynamics.get(this.id);
    beforeContacts(v);this.physics.step();afterContacts(this.physics,v,this.statics.street,this.onImpact);this.dynamics.afterStep(LOCAL_STEP);

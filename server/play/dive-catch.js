@@ -164,6 +164,15 @@ export class DiveCatch {
     return { ok: true, ticket };
   }
 
+  // The Fishdex counts what a diver catches or harvests too (server/play/angler.js diveLanded); a failure there never
+  // costs the catch, which is already stowed.
+  dex(id, species, cm) {
+    try {
+      const r = this.angler.diveLanded?.(id, species, cm);
+      return r ? { fresh: r.fresh, count: r.count, of: r.of, record: !!r.record, badges: r.badges } : null;
+    } catch (e) { this.angler.log?.warn?.('[fishdex] a dive catch was not entered', e.message); return null; }
+  }
+
   land(owner, id, slot, now) {
     const { method, species, heavy, at, cm, ticket } = slot, elapsed = now - slot.start;
     // Allow latency below the local scoop (1.05 s), recovery (at least
@@ -203,8 +212,8 @@ export class DiveCatch {
         }
       });
       this.harvested.push({ owner, species, cm, contact, expires: now + REPLAY_MS });
-      const text = parts.map(p => `${p.count} × ${p.name.slice(species.name.length + 1)}`).join(' · ');
-      return { ok: true, text, parts, cm, value: parts.reduce((n, p) => n + p.count * worth(p.id), 0) };
+      const text = parts.map(p => `${p.count} × ${p.name.slice(species.name.length + 1)}`).join(' · '), dex = this.dex(id, species.id, cm);
+      return { ok: true, text, parts, cm, value: parts.reduce((n, p) => n + p.count * worth(p.id), 0), ...(dex ? { dex } : {}) };
     }
     const item = `dive:${species.id}`;
     inv.welcome(who);
@@ -213,6 +222,7 @@ export class DiveCatch {
     });
     if (result.dup) fail(409, 'ticket', 'That catch was already stowed');
     if (method === 'pickup') this.harvested.push({ owner, species, cm, contact: slot.contact, expires: now + REPLAY_MS });
-    return { ok: true, item, cm, value: worth(item), stack: result.stacks[0] };
+    const dex = this.dex(id, species.id, cm);
+    return { ok: true, item, cm, value: worth(item), stack: result.stacks[0], ...(dex ? { dex } : {}) };
   }
 }

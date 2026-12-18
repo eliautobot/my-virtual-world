@@ -512,11 +512,24 @@ export function createWorkshop(m, B, root, ground) {
   let car,
     open = 0,
     hold = 0;
+  function buildDisplay() {
+    const spec = carSpec(front);
+    car = customCar(spec, { ...stock(spec), rim: 3, paint: m.kind === 'mechanic' ? '#eda342' : '#3689cf' });
+    workLights(car.group, GU.uNight, 0.84);
+    car.group.position.set(-5.22, 1.545, 29.96);
+    car.group.rotation.y = Math.PI / 2;
+    car.pose(identity, [0, 0, 0, 0], 0, 0, null, 0);
+    detail.add(car.group);
+  }
   return {
     root,
     m,
     B,
     doors,store,
+    warm() {
+      if (!car) buildDisplay();
+      detail.visible = false;
+    },
     update(p, dt, app) {
       const d = Math.hypot(p.x - m.x, p.z - m.z);
       root.visible = d < 1450;
@@ -525,15 +538,7 @@ export function createWorkshop(m, B, root, ground) {
       const cutaway = S.focus.b === B?.idx && !app.player?.active;
       over.visible = !cutaway;
       store?.update(near,cutaway);
-      if (near && !car) {
-        const spec = carSpec(front);
-        car = customCar(spec, { ...stock(spec), rim: 3, paint: m.kind === 'mechanic' ? '#eda342' : '#3689cf' });
-        workLights(car.group, GU.uNight, 0.84);
-        car.group.position.set(-5.22, 1.545, 29.96);
-        car.group.rotation.y = Math.PI / 2;
-        car.pose(identity, [0, 0, 0, 0], 0, 0, null, 0);
-        detail.add(car.group);
-      }
+      if (near && !car) buildDisplay();
       let range = Infinity;
       const approach = (q) => {
         if (!q || Math.abs(q.y - m.y) > 3 || Math.abs(q.x - m.x) > 62 || Math.abs(q.z - m.z) > 62) return;

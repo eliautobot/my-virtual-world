@@ -6,7 +6,8 @@ import { S, bus } from '../core/state.js';
 import { validateSpecies, activeAt } from '/shared/species.js';
 import { CHUNK_M } from '/shared/terrain.js';
 import { MODELS, faunaMaterial, builtStride } from './fauna-models.js';
-import { loadSkinned, skinnedPack, coatsOf, motion, ACT_CLIPS, ACT_SLOT0 } from './fauna-skinned.js';
+import { standIns } from './warm.js';
+import { swimmerStandIns, loadSkinned, skinnedPack, coatsOf, motion, ACT_CLIPS, ACT_SLOT0 } from './fauna-skinned.js';
 import { eagleFlight, followPlan, footing, strideMotion } from './fauna-travel.js';
 import { MODE, sense, steer } from './fauna-encounters.js';
 import { riverSwim, fishingSites, swimFish, forageSite } from './freshwater.js';
@@ -88,6 +89,12 @@ function hash(str, n = 0) {
 export async function init(a) {
   app = a;
   app.inlandFish=inlandFish;
+  if (app.terrain) bus.on('render:prepare', out => {
+    const sea = { value: app.terrain.params.seaLevel };
+    for (const mat of swimmerStandIns()) {
+      standIns(wetSkin(mat, sea), { instanced: true, cast: false }, out);
+    }
+  });
   const built = new THREE.Group();
   contacts = contactBatch(built);
   seed = S.world?.worldId || 'world';
@@ -180,6 +187,33 @@ function ensureModel(sp, pri) {
   modelState.set(sp.id, 'queued'); modelQueue.push({ sp, pri });
   pumpModels();
 }
+// Stage the large, private animal maps with the same bounded row copies
+// as character maps. Never partially publish a model or mutate a fishing
+// game's shared texture. One band across all species per animation frame.
+const bands = [];
+function nextBand() {
+  const job = bands.shift();
+  job();
+  if (bands.length) requestAnimationFrame(nextBand);
+}
+async function stageMaps(asset) {
+  const chars = app.agents?.chars;
+  if (!chars?.mapBands || typeof requestAnimationFrame !== 'function') return;
+  for (const t of [asset.color, asset.mask]) {
+    const copy = chars.mapBands(t, false);
+    if (!copy) continue;
+    await new Promise(resolve => {
+      const step = () => {
+        try {
+          if (!copy()) { bands.push(step); return; }
+        } catch { t.needsUpdate = true; } // initTexture will retry the original
+        resolve();
+      };
+      if (!bands.length) requestAnimationFrame(nextBand);
+      bands.push(step);
+    });
+  }
+}
 function pumpModels() {
   while (modelsActive < MODELS_AT_ONCE && modelQueue.length) {
     modelQueue.sort((a, b) => b.pri - a.pri);
@@ -187,7 +221,8 @@ function pumpModels() {
     modelState.set(sp.id, 'loading'); modelsActive++;
     // Share the fishing game's asset promise, textures and animation data.
     const asset = sp.fish ? import('./fish-models.js').then(m => m.fishAsset(sp.fish)) : loadSkinned(sp.asset);
-    asset.then(A => {
+    asset.then(async A => {
+      if (A && !sp.fish) await stageMaps(A);
       if (A) { addSkinned(sp, A); modelState.set(sp.id, 'ready'); } else { if (!sp.fish) addBuilt(sp); modelState.set(sp.id, 'failed'); }
     }).catch(() => { if (!sp.fish && !packs.has(sp.id)) addBuilt(sp); modelState.set(sp.id, 'failed'); })
       .finally(() => { modelsActive--; pumpModels(); });
@@ -338,7 +373,10 @@ function shallowsNear(x, z, key) {
 // The ground under the animals: worked out at the point (a road's drawn top there, else the island's height) and kept on
 // a 25 cm grid. heightAt fills a 122 m chunk of 2601 heights round any point it hasn't seen — flying over the island,
 // the animals coming into view built a dozen chunks a second: frames of 100-300 ms on a phone (2026-10-14).
-const GQ = new Map(), GQ_MAX = 8000;
+// Keep a FIFO cursor: restarting iteration on every miss scans the
+// deleted prefix of a full Map again for each new hoof or wing sample.
+const GQ = new Map(), GQ_MAX = 8000, groundKeys = new Float64Array(GQ_MAX);
+let oldest = 0;
 let gqAt = 0;
 function ground(x, z) {
   const T = app.terrain; if (!T) return 0;
@@ -347,7 +385,10 @@ function ground(x, z) {
   if (y === undefined) {
     x = Math.round(x * 4) / 4; z = Math.round(z * 4) / 4;
     y = T.ground?.island.roads?.top(x, z) ?? T.pointHeight(x, z);
-    if (GQ.size >= GQ_MAX) GQ.delete(GQ.keys().next().value);
+    if (!GQ.size) oldest = 0;
+    if (GQ.size === GQ_MAX) GQ.delete(groundKeys[oldest]);
+    groundKeys[oldest] = k;
+    oldest = (oldest + 1) % GQ_MAX;
     GQ.set(k, y);
   }
   return y;

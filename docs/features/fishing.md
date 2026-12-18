@@ -204,6 +204,10 @@ Built in code like the aircraft, low-poly but detailed, one piece, instanced whi
 - **Rarity:** common, uncommon, rare, epic, legendary.
 - **Value** = price per kg × weight × size class (1, 1.15, 1.35, 1.8) × freshness, with a floor per fish.
 - **Fishdex:** every species with its silhouette until caught, your best, the world record and where to find it.
+  Diving counts too (2026-12-18): a fish speared, netted, taken by hand, picked up or harvested on a dive is entered
+  like one landed on a trip, and the 38 animals only met on a dive have entries of their own (🤿 Diving filter; their
+  biggest by length, as they have no weight). Fishing species caught diving use the species' own length range.
+  `shared/fishdex.js`, `server/play/angler.js` `diveLanded`, `server/play/dive-catch.js`.
 
 ## Trips (courses) and score
 

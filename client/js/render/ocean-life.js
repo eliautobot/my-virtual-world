@@ -22,7 +22,7 @@ import { ReefSolids } from './reef-solids.js';
 import { MarineContacts } from './marine-contacts.js';
 import { wallDetail } from './carved-wall.js';
 import { FishSchool } from './fish-school.js';
-import { Passage } from './ocean-pods.js';
+import { Passage, warmPodSkins } from './ocean-pods.js';
 import { PODS } from './whale-routes.js';
 import { Expedition } from './expedition.js';
 import { GIANTS, PELAGIC, DEEP_HUNTERS } from './abyss-ecology.js';
@@ -267,11 +267,18 @@ class OceanLife {
     try { this.level=localStorage.getItem('mvw.wildlife')||'normal'; } catch { this.level='normal'; }
   }
   prepare() {
-    this.batches={}; this.materials=[];
+    this.buildReef();
     this.school=new FishSchool();
     this.slope=new SlopeEncounters(this);
     this.expedition=new Expedition(this);
     this.passage=new Passage(this);
+  }
+  // Build immutable shapes behind the loading cover. These zero-count
+  // batches also participate in the stage's parallel shader warmup. No
+  // local population, dive gear or marine simulation until actual entry.
+  buildReef() {
+    if(this.batches)return;
+    this.batches={}; this.materials=[];
     const shapes={...reefShapes(this.low),...slopeColonies(this.low),...caveGardens(this.low)};
     if(!this.low)for(const [key,g] of Object.entries({...slopeColonies(true),...caveGardens(true)}))shapes[key+'Lite']=g;
     for(const [key,g] of Object.entries(gardenCorals(false,true)))shapes[key+'Lite']=g;
@@ -497,7 +504,7 @@ class OceanLife {
       if(this.hud?.textContent)this.hud.textContent='';
       return;
     }
-    if(!this.batches)this.prepare();
+    if(!this.school)this.prepare();
     if(stage.under?.kind==='sea' && this.level!=='off' && !this.atlasRequested){
       this.atlasRequested=true;
       upgradeReef(this).catch(e=>console.warn('Reef detail unavailable; retaining local meshes.',e));
@@ -630,6 +637,12 @@ export function init(app){
   if(!app.terrain)return;
   const life=app.oceanLife=new OceanLife(app);
   bus.on('display',k=>{if(k==='wildlife')life.settings();});
+  bus.on('render:prepare',out=>{
+    life.buildReef();
+    warmPodSkins(out);
+    // The non-instanced cave shell shares the rock shader.
+    out.draw.push(new THREE.Mesh(new THREE.PlaneGeometry(),life.materials[0]));
+  });
   bus.on('frame',(dt,now)=>life.update(dt,now));
   // All three wildlife passes and their skeleton matrices are now current.
   bus.on('postframe',(_,now)=>life.contacts.update(life,now/1000));

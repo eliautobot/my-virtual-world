@@ -252,10 +252,12 @@ export class DiveCombat {
       }
       if(stamp!==this.stamp)return;
       if(!guest)this.app.inventory?.refresh?.();
+      if(result?.dex)this.app.fishdex?.refresh?.();   // (pick-ups and harvests count in the Fishdex too)
+      const dexNote=result?.dex&&d.local?result.dex.fresh?' · 📖 New in your Fishdex':result.dex.record?' · 🥇 Fishdex record':'':'';
       if(whole)this.app.dives?.land(id,this.name(f),f.span);
       const text=whole?Math.round(f.span*100)+' cm · '+(guest?'Guest log only':'In inventory'):
         (result?.text||parts.map(p=>p.count+' × '+p.name.split(' ').at(-1)).join(' · '))+(guest?' · Guest preview':'');
-      this.app.toast((d.local?'':d.name+' · ')+this.name(f)+' · '+text+(result?.value?' · '+fmtVc(result.value):''),'good',whole?2900:4100);
+      this.app.toast((d.local?'':d.name+' · ')+this.name(f)+' · '+text+(result?.value?' · '+fmtVc(result.value):'')+dexNote,'good',whole?2900:4100);
       this.sound('latch',d.body,.53,.82);
       this.fight.clear(f,this.hunt.time,true);
     }catch(e){

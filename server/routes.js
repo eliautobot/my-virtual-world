@@ -132,7 +132,9 @@ export function createApi(d) {
       loop: d.loopStats ? { ...d.loopStats(), rssMb: Math.round(process.memoryUsage().rss / 1048576), cpuUs: process.cpuUsage() } : null,
       players: d.players ? { online: d.players.byId.size, tickMs: Math.round(d.players.stats.tickMs * 1000) / 1000,
         tickMaxMs: Math.round(d.players.stats.tickMaxMs * 100) / 100, moves: d.players.stats.moves, corrections: d.players.stats.corrections,
-        bytes: d.players.stats.bytes, frames: d.players.stats.frames, chats: d.players.stats.chats } : null,
+        bytes: d.players.stats.bytes, frames: d.players.stats.frames, chats: d.players.stats.chats, why: { ...(d.players.stats.why || {}) } } : null,
+      // driven cars (counts only): poses refused by reason, and the times the server took a car back from its browser
+      vehicles: d.vehicles?.stats ? { rejects: { ...(d.vehicles.stats.rejects || {}) }, takeovers: { ...(d.vehicles.stats.takeovers || {}) } } : null,
       buildings: w.buildings.filter(b => b && !b.gone).length, agents: h.agents,
       out: h.out, inside: h.inside, under: h.under, moving: h.moving, errors: h.errors, clock: h.clock,
       wildlife: d.wildlifeStats ? d.wildlifeStats() : null,   // the shared tier (WP4.17): regions awake, herds, animals, tick ms

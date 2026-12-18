@@ -163,7 +163,12 @@ export function init(app) {
         }
     }
   };
-  bus.on('render:prepare', prepare);
+  bus.on('render:prepare', () => {
+    prepare();
+    // Let the first scene compile see the service and sales-floor
+    // materials. The normal distance check still decides visibility.
+    for (const lot of lots.values()) lot.warm?.();
+  });
   bus.on('frame', (dt) => {
     prepare();
     for (const lot of lots.values()) lot.update(app.stage.camera.position,dt,app);

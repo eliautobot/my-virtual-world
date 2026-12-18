@@ -7,7 +7,7 @@
 // open under and beside them, and each bridge is its own solid deck, following the road's grade, with a guard rail along
 // both edges where the drawn ones stand (render/island-roads.js bridgePiece).
 // Rapier stores heightfield heights column by column along x (index ix·(nz+1)+iz) and centres the field on its body.
-import { CHUNK_M, CELLS_PER_CHUNK, CELL_M, CITY_FLOOR_DROP, chunkHeights } from './terrain.js';
+import { CHUNK_M, CELLS_PER_CHUNK, CELL_M, CITY_FLOOR_DROP, chunkHeights, chunkRows } from './terrain.js';
 import { pointAt } from './roads.js';
 import { profileAt, FORMATION } from './island-roads.js';
 import { sectionOf, CURB_RISE } from './road-kit.js';
@@ -50,8 +50,48 @@ export class TerrainColliders {
     for (const [k, e] of this.live) if (this.stamp - e.at > 120) { if (e.body) this.physics.removeRigidBody(e.body); this.live.delete(k); removed++; }
     return { added, removed };
   }
+  // Only the local driver predicts. Prepare *data*, never bodies: adding
+  // Rapier colliders before the real crossing could change contact order.
+  // Keep two leading strips plus their shared corner, even while turning.
+  anticipate({ x, z, vx = 0, vz = 0 }) {
+    if (!(Math.abs(vx) > 1 || Math.abs(vz) > 1)) return;
+    const i = Math.floor(x / CHUNK_M), j = Math.floor(z / CHUNK_M), r = this.radius;
+    const sx = Math.sign(vx), sz = Math.sign(vz);
+    const dx = vx ? ((i + (vx > 0 ? 1 : 0)) * CHUNK_M - x) / vx : Infinity;
+    const dz = vz ? ((j + (vz > 0 ? 1 : 0)) * CHUNK_M - z) / vz : Infinity;
+    if (Math.min(dx, dz) > 1.6) return;
+    const cache = this.ahead ??= new Map(), side = CELLS_PER_CHUNK + 1;
+    const rowX = i + sx * (r + 1), rowZ = j + sz * (r + 1);
+    for (let pass = 0; pass < 3; pass++) {
+      const corner = pass === 2, alongX = pass === 0 ? dx <= dz : dx > dz;
+      if (pass && Math.max(dx, dz) > 1.6) break;
+      const span = corner ? 0 : r;
+      for (let d = -span; d <= span; d++) {
+        const cx = alongX || corner ? rowX : i + d, cz = !alongX || corner ? rowZ : j + d;
+        const k = this.key(cx, cz);
+        if (this.live.has(k) || this.inCity(cx, cz)) continue;
+        let item = cache.get(k);
+        if (!item) {
+          if (cache.size >= 16) cache.delete(cache.keys().next().value);
+          cache.set(k, item = { row: 0, data: new Float32Array(side * side) });
+        }
+        if (item.row >= side) continue;
+        // At most one strip of eight grid rows per frame, not three
+        // full heightfields on the frame that changes chunks.
+        const end = Math.min(side, item.row + 8);
+        chunkRows(this.open, cx, cz, 1, item.data, item.row, end);
+        item.row = end;
+        return;
+      }
+    }
+  }
   build(cx, cz) {
-    const n = CELLS_PER_CHUNK, a = chunkHeights(this.open, cx, cz, 1), H = new Float32Array((n + 1) * (n + 1));
+    const n = CELLS_PER_CHUNK, k = this.key(cx, cz), item = this.ahead?.get(k);
+    this.ahead?.delete(k);
+    // A jump, sharp turn or slow frame can outrun prediction. Finish
+    // synchronously before the first wheel cast, never across a gap.
+    const a = item ? chunkRows(this.open, cx, cz, 1, item.data, item.row, n + 1) : chunkHeights(this.open, cx, cz, 1);
+    const H = new Float32Array((n + 1) * (n + 1));
     const c = this.city, low = this.island.p.plainY - CITY_FLOOR_DROP, x0 = cx * CHUNK_M, z0 = cz * CHUNK_M;
     for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++) {
       const x = x0 + i * CELL_M, z = z0 + j * CELL_M, inCity = c && x > c.x0 && x < c.x1 && z > c.z0 && z < c.z1;
@@ -148,7 +188,7 @@ export class TerrainColliders {
       }
     }
   }
-  clear() { for (const e of this.live.values()) if (e.body) this.physics.removeRigidBody(e.body); this.live.clear(); }
+  clear() { this.ahead?.clear(); for (const e of this.live.values()) if (e.body) this.physics.removeRigidBody(e.body); this.live.clear(); }
 }
 
 function resample(pts, n) {

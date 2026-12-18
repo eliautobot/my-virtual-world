@@ -32,8 +32,10 @@ const finite=(n)=>typeof n==='number'&&Number.isFinite(n);
 export const ROAD_CLEANUP_MS=60_000;
 // Browser-simulated cars: poses must keep arriving (else the server brakes the car itself) and at a bounded rate. The wait
 // covers a phone's stall or a mobile network's burst delay: at 0.5 s those handed the car to the server, which braked it
-// to a stop before the browser took it back (2026-10-04: "the car looks stopped completely and then lags a lot").
-export const POSE_TTL=2000,POSE_RATE=90;
+// to a stop before the browser took it back (2026-10-04: "the car looks stopped completely and then lags a lot"). 2 s
+// still did on a poor link (2026-12-18: the car "stutters and then goes back to a previous state"): the braked car was
+// handed back where the server had stopped it. A stall of up to 3.5 s now passes; a browser really gone is still taken over.
+export const POSE_TTL=3500,POSE_RATE=90;
 export async function createVehicles(options){
   // The compat package emits one upstream wasm-init deprecation (its own init calls wasm-bindgen the old way; nothing an
   // operator can act on). Keep it visible as an information line of the application's structured/redacted logger, so a
@@ -51,7 +53,7 @@ export class Vehicles {
   this.seats=new CarSeats({places:id=>{const c=this.all?.get(id);return serviceOf(c)?.seats??(c?vehicleSeats(c)-1:0);},announce});this.physics=new RAPIER.World({x:0,y:-9.81,z:0});this.dynamics=new VehicleDynamics(this.physics);
   const saved=store.load('vehicles');this.traffic=new VehicleTraffic(world,{seed:`${worldId}:traffic`,nextId:saved?.worldId===worldId?Math.max(saved.nextId||1,...(Array.isArray(saved.cars)?saved.cars.slice(0,128):[]).filter(c=>Number.isSafeInteger(c.id)).map(c=>c.id+1)):1});this.all=this.traffic.all;this.trafficRoads=world.roads;this.trafficControls=world.cityControls;
   this.lifecycle=new VehicleUseLifecycle();this.owners=new Map();this.riders=new Map();this.staticBodies=[];this.kinematic=new Map();this.pedestrians=new Map();this.tickN=0;this.at=now();this.dirty=false;
-  this.impacts=new ImpactRelay(this,RAPIER);this.stats={ticks:0,physicsMs:0,frames:0,bytes:0,entries:0,exits:0,refused:0};this.buildStatic();
+  this.impacts=new ImpactRelay(this,RAPIER);this.stats={ticks:0,physicsMs:0,frames:0,bytes:0,entries:0,exits:0,refused:0,rejects:{},takeovers:{}};this.buildStatic();
   if(saved?.worldId===worldId&&Array.isArray(saved.cars))for(const c of saved.cars.slice(0,128))if(this.validSaved(c)){if(c.starter&&!c.used){this.dirty=true;continue;}delete c.starter;if(c.used&&!c.deadline)c.deadline=this.at+VEHICLE_CLEANUP_MS.outside;c.mode=2;c.driver=0;c.v=0;c.owner=null;this.all.set(c.id,c);const life=this.lifecycle.add(c.id);Object.assign(life,{used:!!c.used,lastUser:c.lastUser||null,deadline:c.deadline||null,region:c.region||'outside'});this.addKinematic(c);}
   this.traffic.fill(this.clock().hour);for(const c of this.all.values())if(c.mode===0){this.traffic.pose(c);this.addKinematic(c);}
  }
@@ -140,7 +142,7 @@ export class Vehicles {
  toClient(c){const v=this.body(c);if(v){this.updatePose(c,v);c.angular={...v.body.angvel()};this.dynamics.remove(String(c.id));}
   c.physics='client';c.poseAt=this.at;c.inputAt=this.now();c.poseSeq=null;c.violations=[];c.accepted=0;this.addKinematic(c);
  }
- toServer(c,why){if(c.physics!=='client')return;this.removeKinematic(c);c.physics='server';
+ toServer(c,why){if(c.physics!=='client')return;this.removeKinematic(c);c.physics='server';if(this.stats.takeovers)this.stats.takeovers[why]=(this.stats.takeovers[why]||0)+1;
   const r=this.rig(c),q=c.rotation||{x:0,y:Math.sin(c.yaw/2),z:0,w:Math.cos(c.yaw/2)},o=bodyOffset(q,r.rootLift),w=c.angular||{x:0,y:0,z:0};
   const v=addRoadVehicle(this.dynamics,c.id,r,{x:c.x+o.x,y:(c.y||0)+o.y,z:c.z+o.z},c.yaw,
    {x:(c.vx||0)+w.y*o.z-w.z*o.y,y:(c.vy||0)+w.z*o.x-w.x*o.z,z:(c.vz||0)+w.x*o.y-w.y*o.x},false,c.build);
@@ -153,7 +155,7 @@ export class Vehicles {
   if(!Number.isInteger(m.s)||m.s<0||m.s>65535)return;if(c.poseSeq!=null){const gap=(m.s-c.poseSeq)&65535;if(!gap||gap>=32768)return;}
   const now=this.now();c.poseTimes=(c.poseTimes||[]).filter(t=>now-t<1000);if(c.poseTimes.length>=POSE_RATE)return;c.poseTimes.push(now);c.poseSeq=m.s;
   const s=unpackPose(m),why=s?this.poseProblem(c,s,m.ts,now):'malformed';
-  if(why){c.violations=(c.violations||[]).filter(t=>now-t<2000);c.violations.push(now);this.stats.poseRejects=(this.stats.poseRejects||0)+1;
+  if(why){c.violations=(c.violations||[]).filter(t=>now-t<2000);c.violations.push(now);this.stats.poseRejects=(this.stats.poseRejects||0)+1;if(this.stats.rejects)this.stats.rejects[why]=(this.stats.rejects[why]||0)+1;
    if(c.violations.length>=5)return this.toServer(c,'invalid');
    return this.players.send(ws,{t:'vcorrect',id:c.id,why,state:packPose(c)});}
   this.impacts.accept(c,s,m.hit,now);

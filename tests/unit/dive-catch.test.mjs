@@ -241,7 +241,7 @@ test('giant animals cannot occupy a claim or pay out to either diver; variable s
   assert.ok(await start({...big,agent:AGENT}));
 });
 
-test('one server-defined piece per ticket, priced stacks, no automatic wallet, dex or trip effects', async t => {
+test('one server-defined piece per ticket, priced stacks, no automatic wallet or trip effects; the Fishdex counts it', async t => {
   const { inv, econ, market, angler, post, start, advance } = rig(t);
   const me = anglerOf(OWNER), agent = anglerOf(-AGENT);
   inv.welcome(me);
@@ -275,7 +275,9 @@ test('one server-defined piece per ticket, priced stacks, no automatic wallet, d
   assert.equal(offers[0].qty, 2);
   assert.deepEqual(econ.ledger.supply(), supply);
   assert.deepEqual(angler.row(OWNER), plain);
-  assert.equal(angler.dex({ id: OWNER }).count, 0);
+  // (2026-12-18: dive catches count in the Fishdex — not in a trip's stats or the wallet)
+  const D = angler.dex({ id: OWNER });
+  assert.deepEqual([D.count, D.mine.yellowtail.n], [1, 2]);
 });
 
 test('owner and companion have independent tickets, gear and inventories; recheck authority on landing', async t => {
@@ -411,4 +413,49 @@ test('full inventory fails cleanly, without creating a retryable ticket', async 
   assert.equal(r.status, 409); assert.equal(r.json.code, 'full');
   assert.equal((await post(land)).json.code, 'ticket');
   assert.equal(inv.has(me, 'dive:yellowtail'), 0);
+});
+
+test('dive catches enter the Fishdex: a fishing species on its own scale, a dive-only animal by length, a companion its own', async t => {
+  // (2026-12-18, the product owner: the fish index must count what is caught diving, not only on a fishing trip)
+  const { DEX_SPECIES } = await import('../../shared/fishdex.js');
+  const { speciesOf, weightAt } = await import('../../shared/fish-species.js');
+  const { post, start, advance, angler, diver } = rig(t);
+  const land = async request => { const ticket = await start(request); advance(1300); const r = await post({ action: 'land', ticket }); assert.equal(r.status, 200, r.json.error); advance(1300); return r.json; };
+  const me = () => angler.dex({ id: OWNER });
+  assert.equal(me().of, DEX_SPECIES.length); assert.ok(DEX_SPECIES.length > speciesOf.length);
+  // a netted yellowtail: drawn at 61 cm, entered as that length on the fishing scale, with its weight
+  let r = await land(net);
+  assert.deepEqual([r.item, r.dex.fresh, r.dex.count, r.dex.of], ['dive:yellowtail', true, 1, DEX_SPECIES.length]);
+  const Y = speciesOf('yellowtail');
+  assert.deepEqual(me().mine.yellowtail && [me().mine.yellowtail.n, me().mine.yellowtail.cm], [1, 61]);
+  assert.ok(Math.abs(me().mine.yellowtail.kg - weightAt(Y, 61)) < .002);
+  // a Sapphire damsel taken by hand: not a fishing species — in the Fishdex by its length, with the world's record
+  const hand = { action: 'start', method: 'hand', species: 'blue', metres: .39, contact: { x: 0, y: -39, z: 1 } };
+  r = await land(hand);
+  assert.deepEqual([r.item, r.dex.fresh, r.dex.record], ['dive:blue', true, true]);
+  assert.deepEqual([me().mine.blue.n, me().mine.blue.cm, me().mine.blue.kg], [1, 39, 0]);
+  assert.deepEqual([me().records.blue.cm, me().records.blue.mine], [39, true]);
+  r = await land({ ...hand, metres: .45 });
+  assert.deepEqual([r.dex.fresh, r.dex.record], [false, true]);
+  assert.deepEqual([me().mine.blue.n, me().mine.blue.cm, me().records.blue.cm], [2, 45, 45]);
+  r = await land({ ...hand, metres: .33 });
+  assert.deepEqual([r.dex.fresh, r.dex.record, me().mine.blue.n, me().mine.blue.cm], [false, false, 3, 45]);
+  assert.equal(me().count, 2);
+  // a companion's catch is its own (it fishes as minus its id), never the player's
+  diver.mode = 'fists';
+  r = await land({ ...hand, agent: AGENT, contact: { x: 2, y: -38.5, z: 1 } });
+  assert.equal(r.dex.count, 1);
+  assert.deepEqual([me().mine.blue.n, angler.dex({ id: -AGENT }).mine.blue.n], [3, 1]);
+});
+
+test('the Fishdex keeps a dive catch it cannot score and never costs the catch when it fails', async t => {
+  const { post, start, advance, angler, inv } = rig(t);
+  angler.diveLanded = () => { throw new Error('locked'); };
+  const ticket = await start(net); advance(1300);
+  const r = await post({ action: 'land', ticket });
+  assert.equal(r.json.item, 'dive:yellowtail'); assert.equal(r.json.dex, undefined);
+  assert.equal(inv.list(anglerOf(OWNER)).filter(s => s.item === 'dive:yellowtail').length, 1);
+  delete angler.diveLanded;
+  assert.equal(angler.diveLanded(OWNER, 'orca', 600), null, 'a whale is not a fish');
+  assert.equal(angler.diveLanded(OWNER, 'blue', NaN), null);
 });

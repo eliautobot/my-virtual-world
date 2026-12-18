@@ -45,7 +45,7 @@ function rig(t) {
     return result.ticket;
   };
   const advance = (n = HARVEST_MS) => { ms += n; p.lastAt = diver.seen = ms; };
-  return { inv, econ, p, harbour, diver, post, start, advance };
+  return { inv, econ, p, harbour, diver, post, start, advance, angler };
 }
 
 test('each eligible animal has named, illustrated, non-tradeable parts, priced at the market', () => {
@@ -169,4 +169,15 @@ test('an inventory with room for only the first part gets no partial grant', asy
   assert.equal((await post(land(ticket))).code, 'ticket');
   assert.equal(inv.view(me).used, MAX_STACKS - 1);
   for (const part of partsFor('octopus', 15)) assert.equal(inv.has(me, part.id), 0);
+});
+
+test('a harvest enters the Fishdex too: the giants too big to land whole are counted by their length', async t => {
+  // (2026-12-18, the product owner: the fish index should "detect all fishes captured, or mined")
+  const { post, start, advance, angler } = rig(t);
+  const ticket = await start(); advance();
+  const r = await post(land(ticket));
+  assert.ok(r.ok, r.error); assert.ok(r.parts.length);
+  assert.deepEqual([r.dex.fresh, r.dex.count, r.dex.record], [true, 1, true]);
+  const D = angler.dex({ id: owner });
+  assert.deepEqual([D.mine.octopus.n, D.mine.octopus.cm, D.mine.octopus.kg, D.records.octopus.cm, D.records.octopus.mine], [1, 1500, 0, 1500, true]);
 });

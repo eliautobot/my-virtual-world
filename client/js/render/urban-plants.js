@@ -8,6 +8,7 @@ import { commonUniforms, FRAG_PARS } from './mats.js';
 import { streetLit } from './light.js';
 import { canopyMap } from './branch-canopy.js';
 import { natureFinish } from './nature-finish.js';
+import { standIns } from './warm.js';
 import { urbanModel, skyline } from './urban-botany.js';
 
 const cache = new Map(),
@@ -93,6 +94,13 @@ function finish(line, close) {
   const pair = { mat: wettable(mat, { darken: 0.14, gloss: 0.32 }), depth };
   materials.set(key, pair);
   return pair;
+}
+
+// The first close grove can be kilometres from spawn. Its leaves and
+// shadow use different programs from the skyline seen during boot.
+export function warmPlantings(out) {
+  const { mat, depth } = finish(false, true);
+  standIns(mat, { instanced: true, colors: true, depth }, out);
 }
 
 function mesh(group, kind, tier, capacity) {

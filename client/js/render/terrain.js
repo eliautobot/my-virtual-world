@@ -150,7 +150,7 @@ export class Terrain {
     this.ground = null;   // GroundQuery (same heights as the server) once the generator module is loaded
     import('/shared/terrain.js').then(async T => {
       const island = new T.Island(this.params, { roads: world.roads || null, pads: this.pads });
-      this.ground = new T.GroundQuery(island, { maxChunks: GROUND_CHUNKS });
+      this.ground = new T.GroundQuery(island, { maxChunks: GROUND_CHUNKS, sparse: true });
       bus.emit('ground');   // (what stands on the land beyond the city — decorations, a dock's rocks — on it from the start)
       if (island.rivers?.length) { const { RiversLayer } = await import('./rivers.js'); this.rivers = new RiversLayer(island, this.inlandWaves, this.cfg.n0); this.group.add(this.rivers.group); this.rivers.fluid.attachScene(stage.scene);
         const old=this.lakeMat;this.lakeMat=inlandWater('lake',this.inlandWaves,this.rivers.fluid);
@@ -190,7 +190,7 @@ export class Terrain {
     const T = await import('/shared/terrain.js'), { alignmentGeometry } = await import('/shared/roads.js'), { roadShifts } = await import('/shared/island-roads.js');
     const oldRoads = this.ground?.island.roads || null;
     const island = new T.Island(this.params, { roads: this.world.roads, pads });
-    this.ground = new T.GroundQuery(island, { maxChunks: GROUND_CHUNKS });
+    this.ground = new T.GroundQuery(island, { maxChunks: GROUND_CHUNKS, sparse: true });
     // the new ground is in (it came after the edit's own events): what stands on it — a dock's rocks, the decorations
     // (a new dock's benches) — is laid again on it (2026-10-15, the product owner: a marina placed showed neither until
     // a reload)

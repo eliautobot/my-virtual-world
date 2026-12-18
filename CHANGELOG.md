@@ -2,6 +2,32 @@
 
 My Virtual World, the self-hosted release (release 2). Release 1 was My Virtual World 1.0.
 
+## v4.6.0 (2026-12-18)
+
+**My Virtual World 4.6.0 · Smoother movement and a Fishdex for divers**
+
+### Smoother on foot and at the wheel
+
+- Walking, running and sprinting no longer snap back after a brief network hiccup. When a short stall holds your movement back, the server now accepts the moves that arrive together afterwards. Sustained extra speed is still refused.
+- Your car stays in your hands through connection stalls of up to 3.5 seconds. Before, the server took it over after 2 seconds, braked it and handed it back where it had stopped.
+- Fewer frame drops while you move: the first trip to the shore and into the ocean, driving into the city, crossing open country fast and boating. Ocean wildlife, water, terrain and car finishes are prepared ahead of time, roadside scenery out of view is skipped, and detailed car models decode in the background. Graphics quality and view distance are unchanged; some preparation moves to the loading screen.
+
+### The Fishdex counts dives
+
+- Open the **📖 Fishdex**: fish you spear, net, take by hand, pick up or harvest on a dive now count, not only fish landed on a fishing trip. A first catch of a species says *New in your Fishdex*.
+- 38 sea and lake animals met only on dives, from the Sapphire damsel to the Veil octopus, have their own entries, pictures and cards. Choose **🤿 Diving** to see everything a diver can catch. Giants too large to land whole count when harvested and are measured by length.
+- A fishing species caught on a dive uses that species' own size scale, so rod and dive catches share one world record. A companion's dive catch counts in its own Fishdex, not yours.
+
+### For administrators
+
+- `/api/health` now reports refused player moves by reason (`players.why`) and refused or taken-over car poses (`vehicles`), as counts only, to help diagnose connection problems.
+
+### Updating from 4.5.0
+
+Back up your world and installation key before upgrading. With the default version 4 image, run `docker compose pull` and then `docker compose up -d`. To pin the release, use `ghcr.io/eliautobot/my-virtual-world:4.6.0`. For native installations see the [update guide](https://github.com/eliautobot/my-virtual-world/blob/v4.6.0/docs/INSTALL.md#updating-1). Refresh open tabs after the server is ready. No world reset or database change is required.
+
+The self-hosted software remains under PolyForm Noncommercial 1.0.0. See [Licensing](https://github.com/eliautobot/my-virtual-world/blob/v4.6.0/docs/LICENSING.md) for separate asset terms.
+
 ## v4.5.0 (2026-12-17)
 
 **My Virtual World 4.5.0 · New roads, deeper water and 12 interface languages**

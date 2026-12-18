@@ -30,17 +30,27 @@ function streams(
   for (const [key, n, k] of batches) {
     m.pen.bucket = key;
     const g = m.stream();
+    // The streamed close shell is complete. Fill its final-width buffers
+    // directly instead of growing and discarding five large JS arrays.
+    // The base coach still needs extensible streams for the body builder.
+    if (!payload) {
+      if (at + n * 11 + k * 2 > buf.byteLength) throw Error('Incorrect GT payload length');
+      g.p = new Float32Array(n * 3); g.n = new Int16Array(n * 3);
+      g.c = new Float32Array(n * 3); g.j = new Uint8Array(n);
+      g.indices = new Array(k);
+    }
     const liner = palette === f40.palette && key === 'details' ? new Set() : null;
     for (let i = 0; i < n; i++, at += 11) {
-      for (let j = 0; j < 3; j++) g.p.push(data.getInt16(at + 2 * j, true) / 1e4);
+      const o = i * 3;
+      for (let j = 0; j < 3; j++) g.p[o + j] = data.getInt16(at + 2 * j, true) / 1e4;
       const x = data.getInt8(at + 6),
         y = data.getInt8(at + 7),
         z = data.getInt8(at + 8);
       const r = 32767 / (Math.hypot(x, y, z) || 1);
-      g.n.push(Math.round(x * r), Math.round(y * r), Math.round(z * r));
+      g.n[o] = Math.round(x * r); g.n[o + 1] = Math.round(y * r); g.n[o + 2] = Math.round(z * r);
       const c = colors[buf[at + 9]];
-      g.c.push(c.r, c.g, c.b);
-      g.j.push(buf[at + 10]);
+      g.c[o] = c.r; g.c[o + 1] = c.g; g.c[o + 2] = c.b;
+      g.j[i] = buf[at + 10];
       // The F40 export parented two carbon footwell liners to the door cards.
       // Only these disconnected islands reach the floor. Keep them on the tub
       // as the doors swing out, in both detail levels, including stock cars.
@@ -50,7 +60,7 @@ function streams(
     for (let j = 0; j < k; j++, at += 2) {
       const id = data.getUint16(at, true);
       if (id >= n) throw Error('Invalid GT triangle');
-      g.indices.push(id);
+      g.indices[j] = id;
     }
     if (liner?.size) {
       let before;
@@ -243,7 +253,19 @@ function fitWing(geometry, part, build, wing) {
 // The close version replaces, rather than covers, all three shell streams.
 // No doubled lens faces, coincident scripts, extra materials or draw calls.
 export function decodeTrim(n, bytes) {
-  const raw = inflateSync(bytes);
+  return readTrim(n, inflateSync(bytes));
+}
+async function inflateTrim(bytes) {
+  // Keep the synchronous decoder for older browsers and local tooling.
+  if (typeof DecompressionStream === 'function') {
+    try {
+      const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+      return new Uint8Array(await new Response(stream).arrayBuffer());
+    } catch { /* browser lacks raw deflate support */ }
+  }
+  return inflateSync(bytes);
+}
+function readTrim(n, raw) {
   const v = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
   if (v.getUint32(0) !== 0x47544631) throw Error('Invalid GT trim');
   const end = 8 + v.getUint32(4, true);
@@ -362,7 +384,8 @@ class Precision {
           if (!r.ok) throw Error('GT trim unavailable');
           return r.arrayBuffer();
         })
-        .then((b) => (this.closed ? null : (this.shell = decodeTrim(this.n, new Uint8Array(b)))))
+        .then(b => this.closed ? null : inflateTrim(new Uint8Array(b)))
+        .then(raw => (this.closed || !raw ? null : (this.shell = readTrim(this.n, raw))))
         .catch(() => {
           this.retryAt = performance.now() + 15000;
           return null;

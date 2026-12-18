@@ -39,12 +39,16 @@ export class RiverFluid {
    // A small camera movement must not restart a nearly complete build.
    if(this.pending&&Math.max(Math.abs(this.pending.x-ox),Math.abs(this.pending.z-oz))<this.size*.23)return;
   }
-  this.pending={x:ox,z:oz,row:0,wet:0,rawBed:new Float64Array(this.n*this.n),scene:this.sceneSnapshot,contactCells:0,solver:new RiverFluidSolver({n:this.n,cell:this.cell}),flow:[],rocks:this.obstacles.filter(o=>Math.abs(o.x-(ox+this.size/2))<this.size/2+2&&Math.abs(o.z-(oz+this.size/2))<this.size/2+2)};this.dirty=false;
+  const lakes=this.domain.nearbyLakes(ox,oz,this.size);
+  const dry=!lakes.length&&this.index.overlaps?.(ox,oz,ox+this.size,oz+this.size)===false;
+  this.pending={x:ox,z:oz,lakes,dry,row:0,wet:0,rawBed:new Float64Array(this.n*this.n),scene:this.sceneSnapshot,contactCells:0,solver:new RiverFluidSolver({n:this.n,cell:this.cell}),flow:[],rocks:this.obstacles.filter(o=>Math.abs(o.x-(ox+this.size/2))<this.size/2+2&&Math.abs(o.z-(oz+this.size/2))<this.size/2+2)};this.dirty=false;
  }
  build(){
   const p=this.pending;if(!p)return;const start=performance.now(),end=Math.min(this.n,p.row+10),n=this.n;
-  for(let y=p.row;y<end;y++)for(let x=0;x<n;x++){
-   const i=y*n+x,wx=p.x+(x+.5)*this.cell,wz=p.z+(y+.5)*this.cell,q=this.domain.sample(wx,wz,0);if(!q)continue;
+  // Still advance and publish an empty grid on the same schedule over
+  // dry land; never leave water or contact data from the previous tile.
+  if(!p.dry)for(let y=p.row;y<end;y++)for(let x=0;x<n;x++){
+   const i=y*n+x,wx=p.x+(x+.5)*this.cell,wz=p.z+(y+.5)*this.cell,q=this.domain.sample(wx,wz,0,p.lakes);if(!q)continue;
    const ground=this.ground.height(wx,wz);p.rawBed[i]=ground;let depth=Math.max(0,q.level-ground);
    p.flow[i]=q;
    const obstacle=p.scene?.sample(wx,wz,Math.max(q.level,ground+.1),ground,this.cell);if(obstacle?.contacts){

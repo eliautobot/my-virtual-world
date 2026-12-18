@@ -156,3 +156,18 @@ test('server-driven input is ignored while the browser simulates, so it cannot k
     assert.equal(f.car.physics, 'server', 'vinput alone does not count as poses');
   } finally { f.close(); }
 });
+
+test('a stalled link (poses held back three seconds, then delivered at once) keeps the car with its browser', async () => {
+  // (2026-12-18, the product owner: the car "stutters and then goes back to a previous state" on a poor connection)
+  const f = await make(); try {
+    const sim = f.enterClient(); f.drive(sim, 120, { throttle: 1 });
+    const queued = []; let seq = 1000;
+    for (let i = 0; i < 180; i++) { f.clock.now += 1000 / 60; sim.advance(1 / 60, { throttle: 1 }); if (i % 2) queued.push({ t: 'vpose', s: ++seq & 65535, ts: f.clock.now, ...packPose(sim.cur) }); f.manager.tick(); }
+    assert.equal(f.car.physics, 'client', 'not taken back during the stall');
+    f.car.poseSeq = null;   // (this test's own sequence numbers start afresh)
+    for (const m of queued) f.manager.pose(f.ws, m);
+    assert.equal(f.messages.filter(x => x.m.t === 'vcorrect').length, 0, 'the late poses are not refused');
+    assert.equal(f.messages.filter(x => x.m.t === 'vphysics' && x.m.mode === 'server').length, 0);
+    assert.ok(Math.hypot(f.car.x - sim.cur.x, f.car.z - sim.cur.z) < .01, 'the server has the browser\'s latest pose');
+  } finally { f.close(); }
+});

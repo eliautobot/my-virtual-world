@@ -229,6 +229,19 @@ export class ShallowWater {
       `,uniforms:{...shared,uPoints:{value:Array.from({length:PROBES},()=>new THREE.Vector4())}},depthTest:false,depthWrite:false});
     this.probeBuf=new Float32Array(PROBES*4);this.probeOut=new Float32Array(PROBES*3);this.probeCount=0;this.probeBusy=false;
   }
+  // An inland spawn can keep this solver switched off for hours. Compile
+  // its offscreen programs under the loader, not on the first wet depth
+  // tile. No simulation steps, wave history writes or probe readbacks.
+  warmPrograms(){
+    const r=this.r,previous=r.getRenderTarget(),scene=new THREE.Scene();
+    for(const material of [this.material,this.foamMaterial,this.probeMaterial]){
+      scene.add(new THREE.Mesh(this.quad.geometry,material));
+    }
+    try{
+      r.setRenderTarget(this.velocity);
+      return r.compileAsync(scene,this.camera);
+    }finally{r.setRenderTarget(previous);}
+  }
   pass(material,target){this.quad.material=material;this.r.setRenderTarget(target);this.r.render(this.scene,this.camera);}
   updateBridges(mesh,level,time){
     const u=this.material.uniforms;

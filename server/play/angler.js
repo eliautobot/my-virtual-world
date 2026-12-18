@@ -11,11 +11,14 @@ import { moduleLevel } from '../../shared/play.js';
 import { RODS, REELS, LINES, HOOKS, LEADER, LURES, LURE_BY_ID, BOAT_UPGRADES, UPGRADE_BY_ID, SKILLS, SKILL_MAX, RESPEC_PRICE, GEAR, TIDEGLASS, KNIVES, DIVE_GEAR, STARTER, loadout } from '../../shared/fishing-gear.js';
 import { FishError, anglerOf } from './fish-market.js';
 import { SPECIES, speciesOf } from '../../shared/fish-species.js';
+import { DEX_SPECIES, diveEntry } from '../../shared/fishdex.js';
 
 const fail = (status, code, msg) => { throw new FishError(status, code, msg); };
 const SLOTS = { rod: RODS, reel: REELS, line: LINES, hook: HOOKS };
 const parse = s => { try { return JSON.parse(s || '{}') || {}; } catch { return {}; } };
 const MAX_PACKS = 20;
+/** The Fishdex badges a count of species earns (every species: the fishing game's and the divers' — shared/fishdex.js). */
+const dexBadges = count => [[10, 'fishdex_10'], [25, 'fishdex_25'], [50, 'fishdex_50'], [DEX_SPECIES.length, 'fishdex_all']].filter(([n]) => count >= n).map(([, id]) => id);
 
 export class Angler {
   /** o: { dbs, economy() → the economy (or null), play: PlayCore (the fishing level), market: FishMarket (which store), now?, log? } */
@@ -32,13 +35,20 @@ export class Angler {
         ON CONFLICT (world_id, account_id, species) DO UPDATE SET n = n + $n,
           best_cm = CASE WHEN $kg > best_kg THEN $cm ELSE best_cm END, best_at = CASE WHEN $kg > best_kg THEN $t ELSE best_at END, best_kg = MAX(best_kg, $kg)`),
       dexCount: this.db.prepare('SELECT COUNT(*) AS n FROM fish_dex WHERE world_id = ? AND account_id = ? AND n > 0'),
+      dexHas: this.db.prepare('SELECT n FROM fish_dex WHERE world_id = ? AND account_id = ? AND species = ? AND n > 0'),
+      // an animal only met on a dive has no weight here: its biggest is its longest (shared/fishdex.js)
+      dexPutLen: this.db.prepare(`INSERT INTO fish_dex (world_id, account_id, species, n, best_kg, best_cm, first_at, best_at) VALUES ($w, $a, $s, $n, $kg, $cm, $t, $t)
+        ON CONFLICT (world_id, account_id, species) DO UPDATE SET n = n + $n,
+          best_at = CASE WHEN $cm > best_cm THEN $t ELSE best_at END, best_cm = MAX(best_cm, $cm)`),
       // (a record an AI agent set is named by the agent: it fishes as minus its id — server/play/fishing-crew.js)
       records: this.db.prepare(`SELECT r.species, r.account_id AS id, COALESCE(a.display_name, g.name) AS name, r.kg, r.cm, r.at FROM fish_records r
         LEFT JOIN accounts a ON r.account_id > 0 AND a.id = r.account_id AND a.world_id = r.world_id
         LEFT JOIN agents g ON r.account_id < 0 AND g.id = -r.account_id AND g.world_id = r.world_id WHERE r.world_id = ?`),
-      record: this.db.prepare('SELECT account_id AS id, kg FROM fish_records WHERE world_id = ? AND species = ?'),
+      record: this.db.prepare('SELECT account_id AS id, kg, cm FROM fish_records WHERE world_id = ? AND species = ?'),
       recordPut: this.db.prepare(`INSERT INTO fish_records (world_id, species, account_id, kg, cm, at) VALUES ($w, $s, $a, $kg, $cm, $t)
         ON CONFLICT (world_id, species) DO UPDATE SET account_id = $a, kg = $kg, cm = $cm, at = $t WHERE $kg > fish_records.kg`),
+      recordPutLen: this.db.prepare(`INSERT INTO fish_records (world_id, species, account_id, kg, cm, at) VALUES ($w, $s, $a, $kg, $cm, $t)
+        ON CONFLICT (world_id, species) DO UPDATE SET account_id = $a, kg = $kg, cm = $cm, at = $t WHERE $cm > fish_records.cm`),
     };
   }
   get econ() { const E = this.economy()?.econ; return E?.enabled?.() ? E : null; }
@@ -255,12 +265,11 @@ export class Angler {
       }
       this.db.exec('RELEASE fish_dex');
     } catch (e) { this.db.exec('ROLLBACK TO fish_dex'); this.db.exec('RELEASE fish_dex'); throw e; }
-    const count = this.q.dexCount.get(this.w, account.id).n, want = [];
-    for (const [n, id] of [[10, 'fishdex_10'], [25, 'fishdex_25'], [50, 'fishdex_50'], [SPECIES.length, 'fishdex_all']]) if (count >= n) want.push(id);
+    const count = this.q.dexCount.get(this.w, account.id).n, want = dexBadges(count);
     if (records.some(x => !x.was?.mine)) want.push('record_breaker');
     if ((st.released || 0) >= 25) want.push('gentle_hands');
     const badges = want.length && this.play?.grant ? this.play.grant(account.id, 'fishing', want) : [];
-    return { used: Object.values(used).reduce((a, n) => a + n, 0), dex: { fresh, count, of: SPECIES.length }, records, badges };
+    return { used: Object.values(used).reduce((a, n) => a + n, 0), dex: { fresh, count, of: DEX_SPECIES.length }, records, badges };
   }
   /**
    * The Fishdex as an angler sees it: { mine: { species: { n, kg, cm, first, at } }, records: { species: { kg, cm, name,
@@ -270,7 +279,33 @@ export class Angler {
     const mine = {}, records = {};
     for (const d of this.q.dex.all(this.w, account.id)) if (d.n > 0) mine[d.species] = { n: d.n, kg: d.kg, cm: d.cm, first: d.first, at: d.at };
     for (const r of this.q.records.all(this.w)) records[r.species] = { kg: r.kg, cm: r.cm, name: r.name || 'Someone', at: r.at, mine: r.id === account.id };
-    return { mine, records, count: Object.keys(mine).length, of: SPECIES.length };
+    return { mine, records, count: Object.keys(mine).length, of: DEX_SPECIES.length };
+  }
+  /**
+   * A dive catch (server/play/dive-catch.js land: speared, netted, taken by hand, picked up, or a harvest) goes into the
+   * Fishdex as a fish landed on a trip does: counted, its biggest kept, the world's record (2026-12-18, the product owner:
+   * "not only for the fishing game"). id: the diver — an account, or an AI companion as minus its id (its own Fishdex).
+   * → { fresh, count, of, record, badges, species, cm, kg }, or null for an animal not in the Fishdex.
+   */
+  diveLanded(id, species, cm) {
+    const e = diveEntry(species, cm);
+    if (!e || !Number.isSafeInteger(id) || id === 0) return null;
+    const t = this.now(), byLength = !(e.kg > 0), fresh = !this.q.dexHas.get(this.w, id, species);
+    let record = null;
+    this.db.exec('SAVEPOINT fish_dive_dex');
+    try {
+      (byLength ? this.q.dexPutLen : this.q.dexPut).run({ w: this.w, a: id, s: species, n: 1, kg: e.kg, cm: e.cm, t });
+      const was = this.q.record.get(this.w, species);
+      if (!was || (byLength ? e.cm > was.cm : e.kg > was.kg)) {
+        (byLength ? this.q.recordPutLen : this.q.recordPut).run({ w: this.w, s: species, a: id, kg: e.kg, cm: e.cm, t });
+        record = { species, kg: e.kg, cm: e.cm, was: was ? { kg: was.kg, cm: was.cm, mine: was.id === id } : null };
+      }
+      this.db.exec('RELEASE fish_dive_dex');
+    } catch (err) { this.db.exec('ROLLBACK TO fish_dive_dex'); this.db.exec('RELEASE fish_dive_dex'); throw err; }
+    const count = this.q.dexCount.get(this.w, id).n, want = id > 0 ? dexBadges(count) : [];
+    if (id > 0 && record && !record.was?.mine) want.push('record_breaker');
+    const badges = want.length && this.play?.grant ? this.play.grant(id, 'fishing', want) : [];
+    return { fresh, count, of: DEX_SPECIES.length, record, badges, ...e };
   }
   /** A deleted account's angler goes with it. */
   forgetAccount(id) { for (const t of ['fish_anglers', 'fish_dex', 'fish_records']) this.db.prepare(`DELETE FROM ${t} WHERE world_id = ? AND account_id = ?`).run(this.w, id); }

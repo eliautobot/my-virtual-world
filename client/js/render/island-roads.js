@@ -11,6 +11,7 @@
 // render/road-signals.js).
 import { receiveGlow } from './underglow.js';
 import * as THREE from 'three';
+import { RoadsideBatches } from './roadside-batches.js';
 import { buildFoundations, concreteFinish } from './bridge-foundations.js';
 import { wettable } from './scene.js';
 import { commonUniforms, WP_VERT, FRAG_PARS } from './mats.js';
@@ -100,6 +101,9 @@ export class IslandRoadsLayer {
     tex.colorSpace = THREE.NoColorSpace; tex.minFilter = THREE.LinearFilter; tex.magFilter = THREE.LinearFilter; tex.generateMipmaps = false; tex.unpackAlignment = 1; tex.needsUpdate = true;
     GU.uLightMap2.value = tex; GU.uLightRect2.value.set(x0, z0, W / s, H / s);
   }
+  cullProps(stage) {
+    if (this.group.visible) this.roadside?.update(stage);
+  }
   dispose() { this.plants?.dispose(); if (this.rebake) offLampHeadsChanged(this.rebake); this.signals?.dispose(); for (const m of [this.surface, this.markings, this.bridges, ...(this.extras || [])]) if (m) { m.geometry.dispose(); m.material.dispose?.(); } }
   /**
    * Street furniture (the design review 2026-10-03: the drawn roads should look and work like the city's): roads with
@@ -144,13 +148,14 @@ export class IslandRoadsLayer {
         for (let s = 25; s < G.length - 10; s += 50) for (const sd of [1, -1]) { if (!free(s)) continue; const q = at(s, sd * (sec.outer - 0.25), null); if (!this.inCity(q.x, q.z)) posts.push({ ...q, yaw: Math.atan2(q.dx, q.dz) + (sd > 0 ? 0 : Math.PI) }); }
       }
     }
+    this.roadside = new RoadsideBatches();
     this.extras = []; this.props = { lamps, trees, poles };   // (where they stand: checks read them)
     const mat = makeFurnMat({ lit: true }), m4 = new THREE.Matrix4(), qq = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), one = new THREE.Vector3(1, 1, 1), pv = new THREE.Vector3();
     const inst = (geo, list, scale = () => 1, tint = null) => {
       if (!list.length) return null;
       const im = new THREE.InstancedMesh(geo, mat, list.length);
       list.forEach((q, i) => { im.setMatrixAt(i, m4.compose(pv.set(q.x, q.y, q.z), qq.setFromAxisAngle(up, q.yaw || 0), one.clone().multiplyScalar(scale(q)))); im.setColorAt(i, tint ? tint(q) : new THREE.Color(1, 1, 1)); });
-      im.castShadow = true; im.receiveShadow = true; im.computeBoundingSphere(); this.group.add(im); this.extras.push(im);
+      im.castShadow = true; im.receiveShadow = true; im.computeBoundingSphere(); this.group.add(im); this.extras.push(im); this.roadside.add(im);
       return im;
     };
     if (lamps.length) {

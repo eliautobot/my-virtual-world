@@ -485,6 +485,12 @@ export function createSalon(m, B, root, ground) {
     B,
     m,
     inspect,
+    warm() {
+      for (const row of rows) if (!row.car) {
+        build(row);
+        row.car.group.visible = false;
+      }
+    },
     get interiorStatus() {
       if (!inspected) return '';
       const { car } = inspected;

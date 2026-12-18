@@ -436,6 +436,8 @@ export function init(app) {
   const tr = app.traffic = new Traffic(app);
   app.stage.scene.add(tr.group);
   bus.on('render:prepare', out => {
+    tr.taxis.warm(standIns, out);
+    for (const detail of tr.precision) detail?.warm?.(standIns, out);
     // The articulated door shaders have their own shadow variants; the
     // first bus or taxi in the camera's shadow range isn't always at spawn.
     for (const parts of tr.batches) for (const { mesh } of parts) {

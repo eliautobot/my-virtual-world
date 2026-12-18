@@ -5,7 +5,7 @@ import { PF_OBSERVING, PF_USING } from '../../shared/playerproto.js';
 import { vehicleDamage, vehicleOverlap } from './vital-contacts.js';
 
 export function resetPath(p) {
-  p.fall = {}; p.sprinting = false; p.runWindow = null;
+  p.fall = {}; p.sprinting = false; p.runWindow = null; p.held = null;
 }
 export function initLife(p, now) {
   p.vitals = createVitals(p.needs?.vitals);

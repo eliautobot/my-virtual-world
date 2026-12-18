@@ -154,3 +154,29 @@ test('accepted steps damage only on landing; a move placed by the server clears 
   assert.equal(p.vitals.health,100-fallDamage(7));
   assert.equal(a.stats.corrections,0);assert.deepEqual(other,[]);
 });
+
+test('moves held back by a network stall arrive together and are accepted; the held credit cannot sustain extra speed',()=>{
+  // (2026-12-18, the product owner: running or sprinting, the character "stutters and then goes back to a previous location")
+  for(const [sprint,stepM] of [[false,.53],[true,.75]]){
+    const {a,p,tick,step}=setup();let x=0;tick(100);step(x,sprint);
+    for(let i=0;i<20;i++){x+=stepM;tick(100);step(x,sprint);}
+    for(const stall of [300,600,900,1500,2200]){
+      tick(stall);   // nothing arrives for a while: the browser kept walking, its moves queued in the network
+      for(let i=0;i<Math.round(stall/100);i++){x+=stepM;step(x,sprint);tick(2);}
+      for(let i=0;i<10;i++){x+=stepM;tick(100);step(x,sprint);}
+    }
+    // a reset (the server placing it, Play mode begun) right before moves that were queued behind it
+    a.place(p,x,0,-1,null,null,{tell:false});
+    for(let i=0;i<8;i++){x+=stepM;step(x,sprint);tick(2);}
+    for(let i=0;i<10;i++){x+=stepM;tick(100);step(x,sprint);}
+    assert.equal(a.stats.corrections,0,`stalls with ${sprint?'sprinting':'running'} moves were refused`);
+    assert.ok(Math.abs(p.x-x)<1e-9,'and the player is where its browser put it');
+  }
+  // the held credit lapses: after a stall, moving at 1.6x the running pace is refused within about two seconds
+  const {a,tick,step}=setup();let x=0;tick(100);step(x);
+  for(let i=0;i<20;i++){x+=.53;tick(100);step(x);}
+  tick(600);for(let i=0;i<6;i++){x+=.53;step(x);tick(2);}
+  let refusedAt=null;
+  for(let i=0;i<40&&refusedAt===null;i++){x+=.85;tick(100);step(x);if(a.stats.corrections)refusedAt=i;}
+  assert.ok(refusedAt!==null&&refusedAt<20,`sustained extra speed after a stall is refused (${refusedAt})`);
+});

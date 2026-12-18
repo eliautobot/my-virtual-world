@@ -15,6 +15,20 @@ import { PODS,LANE,lane,podPose } from './whale-routes.js';
 const {sin,cos,hypot}=Math;
 const dir=new THREE.Vector3();
 
+export function warmPodSkins(out) {
+  // Match the glTF skin, RGBA vertex colours and the two material layouts.
+  // No whale/dolphin downloads on land and no extra draws.
+  // Position and normal presence are themselves part of the program key.
+  const geo = new THREE.PlaneGeometry();
+  geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(16), 4));
+  for (const textured of [true, false]) {
+    const mat = new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, vertexColors: true });
+    if (textured) { mat.map = new THREE.Texture(); mat.normalMap = new THREE.Texture(); }
+    wetSkin(mat, { value: 0 });
+    out.draw.push(new THREE.SkinnedMesh(geo, mat));
+  }
+}
+
 // Each pod shares geometry and textures but keeps independent skeletons.
 // Pool by species so crossing a tile boundary never leaks bone textures.
 export class MarinePool {

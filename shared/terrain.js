@@ -812,8 +812,13 @@ const RING = [[1, 0], [0.92388, 0.38268], [0.70711, 0.70711], [0.38268, 0.92388]
 export function chunkHeights(island, cx, cz, step = 1, out = null) {
   const n = CELLS_PER_CHUNK / step;
   if (!Number.isInteger(n)) throw new Error('step must divide 50');
-  const a = out || new Float32Array((n + 1) * (n + 1)), x0 = cx * CHUNK_M, z0 = cz * CHUNK_M, d = CELL_M * step;
-  for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++) a[j * (n + 1) + i] = island.height(x0 + i * d, z0 + j * d);
+  return chunkRows(island, cx, cz, step, out || new Float32Array((n + 1) * (n + 1)), 0, n + 1);
+}
+
+/** Fill [first, end) in the same order and precision as a full heightfield. */
+export function chunkRows(island, cx, cz, step, a, first, end) {
+  const n = CELLS_PER_CHUNK / step, x0 = cx * CHUNK_M, z0 = cz * CHUNK_M, d = CELL_M * step;
+  for (let j = first; j < end; j++) for (let i = 0; i <= n; i++) a[j * (n + 1) + i] = island.height(x0 + i * d, z0 + j * d);
   return a;
 }
 
@@ -821,11 +826,15 @@ export function chunkHeights(island, cx, cz, step = 1, out = null) {
  * The one height query (server, client, physics): bilinear on the canonical 8 ft grid, with a small per-chunk cache.
  */
 export class GroundQuery {
-  constructor(island, { maxChunks = 256 } = {}) { this.island = island; this.cache = new Map(); this.max = maxChunks; }
+  constructor(island, { maxChunks = 256, sparse = false } = {}) {
+    this.island = island; this.cache = new Map(); this.max = maxChunks; this.sparse = sparse;
+  }
   _chunk(cx, cz) {
     const k = cx * 100003 + cz; let c = this.cache.get(k);
     if (c) { this.cache.delete(k); this.cache.set(k, c); return c; }
-    c = chunkHeights(this.island, cx, cz, 1);
+    // A moving view may ask for a single fish or wheel in each of several
+    // unseen chunks in one frame. Reserve the grid, not 2,601 height calls.
+    c = this.sparse ? new Float32Array((CELLS_PER_CHUNK + 1) ** 2).fill(NaN) : chunkHeights(this.island, cx, cz, 1);
     this.cache.set(k, c);
     if (this.cache.size > this.max) this.cache.delete(this.cache.keys().next().value);
     return c;
@@ -842,6 +851,15 @@ export class GroundQuery {
     const gx = x / CELL_M, gz = z / CELL_M, ix = Math.floor(gx), iz = Math.floor(gz), fx = gx - ix, fz = gz - iz;
     const cx = Math.floor(ix / CELLS_PER_CHUNK), cz = Math.floor(iz / CELLS_PER_CHUNK), li = ix - cx * CELLS_PER_CHUNK, lj = iz - cz * CELLS_PER_CHUNK;
     const a = this._chunk(cx, cz), n1 = CELLS_PER_CHUNK + 1, o = lj * n1 + li;
+    if (this.sparse) {
+      // Match chunkHeights exactly, including operation order at seams and
+      // Float32 rounding BEFORE interpolation. Roads and decks still win above.
+      const x0 = cx * CHUNK_M, z0 = cz * CHUNK_M;
+      if (Number.isNaN(a[o])) a[o] = this.island.height(x0 + li * CELL_M, z0 + lj * CELL_M);
+      if (Number.isNaN(a[o + 1])) a[o + 1] = this.island.height(x0 + (li + 1) * CELL_M, z0 + lj * CELL_M);
+      if (Number.isNaN(a[o + n1])) a[o + n1] = this.island.height(x0 + li * CELL_M, z0 + (lj + 1) * CELL_M);
+      if (Number.isNaN(a[o + n1 + 1])) a[o + n1 + 1] = this.island.height(x0 + (li + 1) * CELL_M, z0 + (lj + 1) * CELL_M);
+    }
     const h00 = a[o], h10 = a[o + 1], h01 = a[o + n1], h11 = a[o + n1 + 1];
     return h00 + (h10 - h00) * fx + (h01 - h00) * fz + (h00 - h10 - h01 + h11) * fx * fz;
   }

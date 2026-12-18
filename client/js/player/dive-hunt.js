@@ -299,6 +299,8 @@ export class DiveHunt {
         stored=!!r.ok;reason=r.text||'';
         if(stored && r.value)worth=' · '+fmtVc(r.value);
         if(stored)this.app.inventory?.refresh?.();
+        // (the Fishdex counts dive catches too: server/play/angler.js diveLanded)
+        if(stored&&r.dex){this.app.fishdex?.refresh?.();if(r.dex.fresh&&d.local)worth+=' · 📖 New in your Fishdex';else if(r.dex.record&&d.local)worth+=' · 🥇 Fishdex record';}
       }catch(e){reason=e.message;}
       else reason=d.error||'Catch not confirmed';
     }

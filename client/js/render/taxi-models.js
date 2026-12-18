@@ -107,6 +107,20 @@ export class TaxiModels {
     this.group=new T.Group();this.group.name='autonomous-taxis';parent.add(this.group);
     this.far=new Map();this.pool=[];this.frame=0;
   }
+  // Match the glazings, solid shell, lights and distant instancing
+  // without requesting either compressed model. Keep both glass passes
+  // ready until main's periodic single-pass sweep reaches the real taxi.
+  warm(standIns, out) {
+    const props = { vertexColors: true, side: T.DoubleSide };
+    const shell = new T.Mesh(undefined, new T.MeshStandardMaterial(props));
+    roadShadows(shell, true);
+    const glass = new T.MeshStandardMaterial({ ...props, transparent: true, depthWrite: false });
+    glass.userData.twoPass = true;
+    taxiGlass(glass, false, [0, 0, 0]);
+    standIns(shell.material, {}, out);
+    for (const mat of [new T.MeshBasicMaterial(props), glass]) standIns(mat, { cast: false, receive: false }, out);
+    standIns(new T.MeshStandardMaterial(props), { instanced: true, cast: false, receive: false }, out);
+  }
   begin() {
     this.frame++;this.now=performance.now();
     for(const mesh of this.far.values())mesh.count=0;

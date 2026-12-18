@@ -93,7 +93,27 @@ export async function loadSkinned(url) {
     const bones = new THREE.DataTexture(at(man.anim.offset, Float32Array, nf * nb * 12), nb * 3, nf, THREE.RGBAFormat, THREE.FloatType);
     bones.needsUpdate = true;
     const tl = new THREE.TextureLoader();
-    const tex = (n, srgb) => new Promise((ok, no) => tl.load(q(base + n), t => { t.flipY = false; if (srgb) t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; ok(t); }, undefined, no));
+    // A decoded <img> can still block texSubImage2D for tens of ms at
+    // first use. Resolve to full-resolution, unflipped pixels up front.
+    const tex = async (n, srgb) => {
+      const url = q(base + n);
+      let t;
+      if (typeof createImageBitmap === 'function') {
+        try {
+          const r = await fetch(url);
+          if (r.ok) {
+            const bitmap = await createImageBitmap(await r.blob(), { imageOrientation: 'from-image', premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+            t = new THREE.Texture(bitmap);
+            t.needsUpdate = true;
+          }
+        } catch { /* Browser without bitmap support for this format: use the normal loader. */ }
+      }
+      t ??= await tl.loadAsync(url);
+      t.flipY = false;
+      if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+      t.anisotropy = 4;
+      return t;
+    };
     const [color, mask] = await Promise.all([tex(man.textures.color, true), tex(man.textures.mask, false)]);
     return { man, lods, bones, color, mask };
   } catch (e) {
@@ -151,6 +171,22 @@ const fishFlex=/* glsl */`
     localP.yz*=1.-(1.-arms)*.098*aSwim.y;
   }
 `;
+// Use the real shader builder for opaque, translucent and articulated
+// marine swimmers. The rig, images and animation data stay lazy.
+export function swimmerStandIns() {
+  const tint = new THREE.Vector3(1, 1, 1);
+  const coats = [{ body: tint, hair: tint, legs: tint }];
+  const refLum = { body: 1, hair: 1, points: 1 };
+  const color = new THREE.Texture();
+  color.colorSpace = THREE.SRGBColorSpace;
+  const make = options => material({ man: { refLum, ...options }, color }, false, coats, null);
+  // A late transparent swimmer uses both faces independently until the
+  // existing single-pass sweep reaches it. Warm both layouts, not the fish.
+  const first = make({ opacity: 0.5 });
+  first.userData.twoPass = true;
+  return [make({}), first, make({ opacity: 0.5 }), make({ model: 'shark' })];
+}
+
 function material(A, expressive, coats, stroke) {
   const fish=A.man.kind==='fish', jaw=sharks[A.man.model];
   // (a fish's scales shine a little: the manifest's roughness, 2026-11-13)

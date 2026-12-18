@@ -1,56 +1,12 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
 // Blender close models. Ordinary traffic and missing/old asset responses always have a complete road model.
 import * as T from 'three';
+import { unpackStudio } from './studio-unpack.js';
 const models = new Set('compact sedan taxi regent apex aero veloce suv pickup ridgeback monarch van bus'.split(' '));
 const srgb = Float32Array.from({ length: 256 }, (_, i) => new T.Color(i / 255, 0, 0).convertSRGBToLinear().r);
-export function decodeStudio(bytes) {
-  const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (v.getUint32(0) !== 0x4d535632) throw Error('Unknown MVW studio stream');
-  let at = 4;
-  const groups = [];
-  for (let part = 0; part < 4; part++) {
-    const n = v.getUint32(at, true),
-      count = v.getUint32(at + 4, true),
-      wide = n > 65535;
-    at += 8;
-    if (
-      !n ||
-      !count ||
-      n > 160000 ||
-      count > 480000 ||
-      count % 3 ||
-      at + 16 * n + (wide ? 4 : 2) * count > v.byteLength
-    )
-      throw Error('Invalid studio geometry');
+function assemble(groups) {
+  return groups.map(({ idx, p, normal, color, joint, lamp, finish, box, radius }, part) => {
     const g = new T.BufferGeometry();
-    const p = new Float32Array(n * 3),
-      normal = new Int8Array(n * 3),
-      color = new Float32Array(n * 3),
-      joint = new Uint8Array(n),
-      lamp = new Uint8Array(n),
-      finish = new Float32Array(n * 2);
-    // MSV2 groups like bytes into columns for gzip, then delta-encodes indices.
-    const fields = new Uint8Array(n * 16);
-    for (let k = 0; k < 16; k++) for (let i = 0; i < n; i++) fields[16 * i + k] = bytes[at++];
-    const rows = new DataView(fields.buffer);
-    let off = 0;
-    for (let i = 0; i < n; i++, off += 16) {
-      for (let k = 0; k < 3; k++) {
-        p[i * 3 + k] = rows.getInt16(off + 2 * k, true) / 5000;
-        normal[i * 3 + k] = rows.getInt8(off + 6 + k);
-        color[i * 3 + k] = srgb[rows.getUint8(off + 9 + k)];
-      }
-      joint[i] = rows.getUint8(off + 12);
-      lamp[i] = rows.getUint8(off + 13);
-      finish[2 * i] = fields[off + 14];
-      finish[2 * i + 1] = fields[off + 15] / 255;
-      if (joint[i] > 14 || lamp[i] > 3 || finish[2 * i] > 15) throw Error('Invalid MVW rig');
-    }
-    const idx = wide ? new Uint32Array(count) : new Uint16Array(count);
-    for (let i = 0; i < count; i++, at += wide ? 4 : 2) {
-      idx[i] = (i ? idx[i - 1] : 0) + (wide ? v.getUint32(at, true) : v.getUint16(at, true));
-      if (idx[i] >= n) throw Error('Invalid MVW index');
-    }
     g.setIndex(new T.BufferAttribute(idx, 1));
     g.setAttribute('position', new T.BufferAttribute(p, 3));
     g.setAttribute('normal', new T.BufferAttribute(normal, 3, true));
@@ -60,12 +16,49 @@ export function decodeStudio(bytes) {
       g.setAttribute('aVehicleLamp', new T.BufferAttribute(lamp, 1));
     }
     if (part !== 2) g.setAttribute('aStudio', new T.BufferAttribute(finish, 2));
-    g.computeBoundingSphere();
-    g.computeBoundingBox();
-    groups.push(g);
+    g.boundingBox = new T.Box3(new T.Vector3().fromArray(box), new T.Vector3().fromArray(box, 3));
+    g.boundingSphere = new T.Sphere(g.boundingBox.getCenter(new T.Vector3()), radius);
+    return g;
+  });
+}
+export function decodeStudio(bytes) {
+  return assemble(unpackStudio(bytes, srgb));
+}
+
+// One lazy worker for all close traffic, workshop and showroom models.
+// Never put the road model at risk if module workers cannot start: keep
+// the source bytes until receipt and retry locally on worker failure.
+let decoder, failed = false, serial = 0;
+const pending = new Map();
+function offline() {
+  failed = true;
+  decoder?.terminate(); decoder = null;
+  for (const job of pending.values()) { clearTimeout(job.timer); job.resolve(null); }
+  pending.clear();
+}
+async function decodeClose(bytes) {
+  if (failed || typeof Worker !== 'function') return decodeStudio(bytes);
+  if (!decoder) {
+    try {
+      decoder = new Worker(new URL('./studio.worker.js', import.meta.url), { type: 'module' });
+      decoder.onerror = decoder.onmessageerror = offline;
+      decoder.onmessage = ({ data: { id, error, groups } }) => {
+        const job = pending.get(id);
+        if (!job) return;
+        pending.delete(id); clearTimeout(job.timer);
+        if (error) job.reject(new Error(error)); else job.resolve(groups);
+      };
+    } catch {
+      offline();
+      return decodeStudio(bytes);
+    }
   }
-  if (at !== v.byteLength) throw Error('Trailing MVW data');
-  return groups;
+  const groups = await new Promise((resolve, reject) => {
+    const id = ++serial;
+    pending.set(id, { resolve, reject, timer: setTimeout(offline, 10000) });
+    try { decoder.postMessage({ id, bytes, srgb }); } catch { offline(); }
+  });
+  return groups ? assemble(groups) : decodeStudio(bytes);
 }
 // A single tiling, mip-filtered microstructure sample set, generated once per client.
 // R,G contain a normal slope pair; B is a wider mottling pattern and A is dry grain.
@@ -318,7 +311,10 @@ class Studio {
         .then(async (r) => {
           if (!r.ok) throw Error('No studio model');
           const bytes = await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
-          if (!this.closed) return (this.shell = decodeStudio(new Uint8Array(bytes)));
+          if (this.closed) return;
+          const parts = await decodeClose(new Uint8Array(bytes));
+          if (!this.closed) return (this.shell = parts);
+          for (const g of parts) g.dispose();
         })
         .catch(() => {
           this.retryAt = performance.now() + 15000;
@@ -365,6 +361,15 @@ class Studio {
       active = on;
     };
     return {
+      // Same shaders and instancing flags as the close meshes, without
+      // fetching any detail file or switching the displayed geometry.
+      warm(standIns, out) {
+        coatings ??= original.map((mat, i) => nearFinish(mat, i === 0, build));
+        meshes.forEach((mesh, i) => standIns(coatings[i], {
+          geo: mesh.geometry, instanced: !!mesh.isInstancedMesh, colors: !!mesh.instanceColor,
+          receive: mesh.receiveShadow, cast: false,
+        }, out));
+      },
       get active() {
         return active;
       },

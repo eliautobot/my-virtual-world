@@ -39,6 +39,17 @@ const MEAL_MOVE_M = 1.5;        // m: walked this far from their seat, the meal 
 const GRACE_MS = 5000;          // a reload within this is not a leave (the character waits, then fades)
 const SAVE_MS = 10000;
 const MOVES_PER_S = 30;         // anything faster is dropped
+// A move's distance budget (2026-12-18, the product owner: walking, running or sprinting, the character "stutters and then goes back
+// to a previous location, and it keeps happening"). Moves are judged by when they ARRIVE. A network stall of a few tenths
+// of a second (Wi-Fi, a mobile link) holds them back and then delivers them together: the time they covered was earned
+// during the stall, but only 1.6 m of it was kept, so the third or fourth move of the burst was refused and the player
+// put back. Now the credit a gap longer than the send cadence earns is HELD for the moves queued behind it, for a short
+// while; steady movement still has the 1.6 m window, so sustained extra speed is refused as before.
+const CADENCE_S = 0.15;          // the browser sends about 10 a second: a longer gap means moves were held back
+const HELD_MS = 1500;            // held credit lapses this long after the gap that earned it
+const HELD_S = 2.5;              // and covers a stall of this many seconds at most
+const AFTER_RESET_S = 1;         // after a reset (Play mode begun, a warp, the server placing it) moves may arrive bunched behind it
+const STEP_S = 0.2;              // one move may cover this long, even when it arrives at once with others (a slow frame)
 const CHAT_BURST = 5, CHAT_WINDOW_MS = 10000;
 const num = v => (typeof v === 'number' && Number.isFinite(v) ? v : NaN);
 
@@ -52,7 +63,7 @@ export class Players {
     this.friends = null;          // set by the server (server/world/friends.js)
     this.tickN = 0;
     this.statusCache = new Map();   // account id → 'online' | 'invisible' (cleared when the account changes it)
-    this.stats = { tickMs: 0, tickMaxMs: 0, bytes: 0, frames: 0, moves: 0, corrections: 0, chats: 0 };
+    this.stats = { tickMs: 0, tickMaxMs: 0, bytes: 0, frames: 0, moves: 0, corrections: 0, chats: 0, why: {} };   // why: corrections by reason
     this.onJoin = null;           // (player, visible) after the first connection of an account
     this.onLeave = null;          // (player, visible) after its last connection closed (and the grace period passed)
     this.onOnlineChange = null;   // the online list changed (join, leave, status, name)
@@ -231,6 +242,7 @@ export class Players {
   // ---------------------------------------------------------------- movement
   correct(p, ws, now, why) {
     this.stats.corrections++;
+    if (this.stats.why) this.stats.why[why] = (this.stats.why[why] || 0) + 1;
     if (now - p.lastCorr < 250) return;   // one correction a quarter second is enough to put the browser back
     p.lastCorr = now;
     this.send(ws, { t: 'pcorr', x: p.x, y: p.y, z: p.z, ctx: p.ctx, yaw: p.yaw, seq: p.seq, why });
@@ -279,7 +291,7 @@ export class Players {
     const x = num(m.x), z = num(m.z), yaw = num(m.yaw), ctx = Number.isInteger(m.ctx) ? m.ctx : NaN;
     const flags = (m.flags | 0) & (PF_OBSERVING | PF_USING);
     if (!Number.isFinite(x) || !Number.isFinite(z) || !Number.isInteger(ctx)) return this.correct(p, ws, now, 'bad_state');
-    const dt = Math.min(1.5, Math.max(0.05, (now - p.lastAt) / 1000));
+    const dt = Math.min(1.5, Math.max(STEP_S, (now - p.lastAt) / 1000));
     let g = NaN; const y = num(m.y);
     try { if (ctx >= -1) g = this.groundY(x, z, ctx); } catch { g = NaN; }
     const under = ctx < 0 && this.ground && Number.isFinite(y) ? this.ground.under(x, z, y) : null;   // beneath a bridge
@@ -293,11 +305,20 @@ export class Players {
     if (why) return this.correct(p, ws, now, why);
     const d = Math.hypot(x - p.x, z - p.z);
     // Per-packet tolerance absorbs jitter, but cannot buy unlimited extra speed over many small moves.
-    if (ctx !== p.ctx || (flags | p.flags) & PF_USING || now - p.lastAt > 1000) resetPath(p);
+    const rate = (sprint ? SPRINT_SPEED : RUN_SPEED) * 1.12, gap = Math.max(0, now - p.lastAt) / 1000;
+    const late = Math.min(HELD_S, Math.max(0, gap - CADENCE_S)) * rate;   // what a gap longer than the send cadence earned
+    if (ctx !== p.ctx || (flags | p.flags) & PF_USING || gap > 1) { resetPath(p); p.held = { m: late, until: now + HELD_MS }; }
     else {
-      const credit = Math.min(1.6, p.runWindow ?? 1.6) + Math.max(0, now - p.lastAt) / 1000 * (sprint ? SPRINT_SPEED : RUN_SPEED) * 1.12;
-      if (d > credit) return this.correct(p, ws, now, 'too_fast');
-      p.runWindow = Math.min(1.6, credit - d);
+      // the steady window and this gap's normal share; the rest of a long gap's credit is held for the moves queued behind it
+      const steady = Math.min(1.6, p.runWindow ?? 1.6) + Math.min(gap, CADENCE_S) * rate;
+      let held = p.held && now <= p.held.until ? p.held.m : 0;
+      const reset = p.runWindow == null;
+      if (reset) held = Math.max(held, AFTER_RESET_S * rate);
+      held = Math.min(HELD_S * rate, held + late);
+      if (d > steady + held) return this.correct(p, ws, now, 'too_fast');
+      const until = late > 0 || reset ? now + HELD_MS : (p.held?.until ?? now);
+      if (d <= steady) { p.runWindow = Math.min(1.6, steady - d); p.held = { m: held, until }; }
+      else { p.runWindow = 0; p.held = { m: held - (d - steady), until }; }
     }
     p.x = x; p.z = z; p.ctx = ctx;
     p.y = feet;

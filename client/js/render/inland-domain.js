@@ -20,9 +20,17 @@ export function lakeFetch(lake,x,z,direction=0){
 export class InlandDomain {
  constructor(index,ground){this.index=index;this.ground=ground;this.rims=new Map();}
  get lakes(){return this.ground.lakes||this.ground.island?.lakes||[];}
- lakeAt(x,z,margin=0){
+ // A moving fluid grid visits thousands of points inside the same box.
+ // Reject only basins outside lakeAt's own conservative search bounds.
+ nearbyLakes(x,z,size){
+  return this.lakes.filter(k=>{
+   const pad=k.r*1.65+2;
+   return !k.frozen&&k.x+pad>=x&&k.z+pad>=z&&k.x-pad<=x+size&&k.z-pad<=z+size;
+  });
+ }
+ lakeAt(x,z,margin=0,lakes=this.lakes){
   let best=null,d=Infinity;
-  for(const k of this.lakes){
+  for(const k of lakes){
    const dx=x-k.x,dz=z-k.z;
    if(k.frozen||Math.abs(dx)>k.r*1.65+margin||Math.abs(dz)>k.r*1.65+margin)continue;
    const r=Math.hypot(dx,dz);
@@ -33,12 +41,12 @@ export class InlandDomain {
   }
   return best;
  }
- sample(x,z,time=0){
+ sample(x,z,time=0,lakes){
   const q=this.index.sample(x,z,time,true);
   // A ribbon crossing the edge of a basin must not lift its downstream reach
   // back to the lake's horizontal level. Exact ribbon level has priority there.
   if(q)return {...q,kind:'river'};
-  const k=this.lakeAt(x,z,2);if(!k)return null;
+  const k=this.lakeAt(x,z,2,lakes);if(!k)return null;
   return {kind:'lake',lake:k,x,z,level:k.level,width:k.r*2,rough:0,head:0,gain:1,join:1,factor:1,current:{x:0,z:0}};
  }
  // Look along the camera ray, not just beneath the eye. A high observer on

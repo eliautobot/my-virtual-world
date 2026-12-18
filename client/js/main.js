@@ -1,5 +1,5 @@
 // My Virtual World — Copyright (c) 2026 My Virtual World. Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
-import { updatePlantings } from './render/urban-plants.js';
+import { updatePlantings, warmPlantings } from './render/urban-plants.js';
 // Boot + frame loop. Modules register here; everything else talks through core/state.js (S + bus).
 import * as THREE from 'three';
 import { S, bus, setWorld, setFocus, select, viewGrid } from './core/state.js';
@@ -296,6 +296,7 @@ async function boot() {
   const stand = { draw: [], shadow: [] }; inter.standIns(stand); agents.chars.standIns(stand); agents.food.standIns(stand);
   // Modules normally assembled on the first frame must be in the scene
   // before compileForDrawing, even if the starting camera faces away.
+  warmPlantings(stand);
   bus.emit('render:prepare', stand);
   // A transparent material seen from both sides is drawn by three.js in two passes, back then front, and each pass marks it
   // changed: its program is looked up again twice an object, every frame (on a phone, a tenth of the frame's JavaScript).
@@ -319,7 +320,11 @@ async function boot() {
     stage.scene.traverse(singlePass);
   });
   // (compiled the way this quality draws them, render/scene.js; the phone needs ~5 s for them all, so up to 10 s here)
-  await Promise.race([Promise.all([stage.compileForDrawing(), compileStandIns(stage, stand), stage.postCompile]), new Promise(r => setTimeout(r, 10000))]).catch(() => {});
+  const programs = [
+    stage.compileForDrawing(), compileStandIns(stage, stand), stage.postCompile,
+    app.terrain?.sea?.coast?.warmPrograms?.(),
+  ];
+  await Promise.race([Promise.all(programs), new Promise(r => setTimeout(r, 10000))]).catch(() => {});
   // Three links in compileAsync but defers reflection and driver log
   // checks until first use (e.g. the first occupied table on a drive).
   // Resolve ready programs under cover, without waiting on late compiles.

@@ -568,6 +568,7 @@ export class Stage {
     // light before any pass draws a receiver or integrates scattering.
     this.atmosphere?.terrain?.sea?.light?.update(this.camera.position,this.under);
     this.sky.position.copy(this.camera.position);
+    this.atmosphere?.terrain?.roadLayer?.cullProps?.(this);
     GU.uAboveOn.value = this.under && this.windowInView() ? (this.renderAbove(), 1) : 0;
     this.inlandOptics.capture();
     if (this.composer) this.composer.render();
