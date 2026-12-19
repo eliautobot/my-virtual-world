@@ -69,7 +69,7 @@ docker compose up -d
 
 The world, the accounts, the licence and the key stay in their Docker volumes: updating replaces only the program.
 
-To stay on one version, pin it in `.env` (for example `MVW_IMAGE=ghcr.io/eliautobot/my-virtual-world:4.6.0`).
+To stay on one version, pin it in `.env` (for example `MVW_IMAGE=ghcr.io/eliautobot/my-virtual-world:4.6.1`).
 
 #### From 4.3.0 to 4.4.0
 

@@ -30,6 +30,13 @@ export async function startFakeHermes({ token = 'hermes-session-token', mode = '
     toolsets: [{ name: 'web', label: 'Web Search', description: 'web_search', enabled: true, available: true, configured: true, tools: ['web_search'] }],
     config: { model: 'stub-1', display: { busy_input_mode: busy }, gateway: { api_server: { key: 'super-secret-key' } } }, jobs: [{ job_id: 'j1', name: 'Morning brief', schedule: '0 8 * * *', enabled: true, state: 'scheduled', prompt_preview: 'Brief me' }],
     seq: 0, rqSeq: 0, accessTtl: 3600, stopped: false,
+    // faults a test injects: httpFault(path, req, res) answers a request itself (true: handled); appSilent: its gateway reads
+    // nothing and answers nothing (the socket itself stays alive and answers WebSocket pings); callDelay(method): ms before
+    // an answer; refreshDelay: ms between using up a refresh token and answering with the new pair
+    // serial: a connection's frames answered one at a time, in order (an answer that takes long holds up every one after it)
+    // methods: extra gateway methods a test adds ({ name: (params, conn) => result })
+    // noReady: a socket accepted but never told gateway.ready (Hermes' gateway restarting behind its web server)
+    httpFault: null, appSilent: false, callDelay: null, refreshDelay: 0, serial: false, methods: null, noReady: false,
     // its Bot Desktop (one for the test, whatever the profile): as Hermes' tools/bot_desktop + tui_gateway/methods_display —
     // its lease (who may type), single-use 30 s tickets for /api/display/ws, the streams open on it and what they sent
     display: { installed: true, running: false, lease: { holder: 'agent', viewer_id: null, epoch: 0, reason: '' }, tickets: new Map(), streams: new Set(), input: [], closes: [], calls: [] },
@@ -51,6 +58,7 @@ export async function startFakeHermes({ token = 'hermes-session-token', mode = '
     const prefix = [basePath, authPrefix].find(x => x && u.pathname.startsWith(x + '/'));
     const p = prefix ? u.pathname.slice(prefix.length) : u.pathname;
     f.calls.push(`${req.method} ${p}`);
+    if (f.httpFault && await f.httpFault(p, req, res)) return;
     if (p === '/api/status') return json(res, 200, { version, release_date: '2026.9.24', auth_required: mode === 'password', auth_providers: mode === 'password' ? ['basic'] : [], profiles: profiles.map(x => x.name), gateway_running: false, overall: 'ok', components: {}, memory: {}, disk: {} });
     if (p === '/api/auth/providers') return json(res, 200, mode === 'password' ? [{ name: 'basic', supports_password: true }] : []);
     if (mode === 'password' && p === '/auth/native/authorize') {
@@ -78,6 +86,7 @@ export async function startFakeHermes({ token = 'hermes-session-token', mode = '
       if (!t || t.kind !== 'refresh') return json(res, 401, { error: 'session_expired' });
       f.tokens.delete(b.refresh_token);
       f.refreshed = (f.refreshed || 0) + 1;
+      if (f.refreshDelay) await new Promise(r => setTimeout(r, f.refreshDelay));
       return json(res, 200, pair());
     }
     if (!p.startsWith('/api/')) return json(res, 404, { detail: 'Not found' });
@@ -172,8 +181,9 @@ export async function startFakeHermes({ token = 'hermes-session-token', mode = '
     ws.on('close', () => { f.sockets.delete(ws); for (const [sid, l] of f.live) if (l.conn === conn && !l.running) f.live.delete(sid); });
     const send = o => { if (ws.readyState === 1) ws.send(`${JSON.stringify(o)}\n`); };
     conn.send = send;
-    send({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', payload: { skin: { name: 'default' }, change_events: true, replay_epoch: 'e1', heartbeat: true } } });
-    ws.on('message', async d => {
+    if (!f.noReady) send({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', payload: { skin: { name: 'default' }, change_events: true, replay_epoch: 'e1', heartbeat: true } } });
+    const handle = async d => {
+      if (f.appSilent) return;
       for (const line of String(d).split('\n')) {
         if (!line.trim()) continue;
         let fr; try { fr = JSON.parse(line); } catch { continue; }
@@ -181,9 +191,13 @@ export async function startFakeHermes({ token = 'hermes-session-token', mode = '
         if (!fr.method) continue;
         const ok = result => send({ jsonrpc: '2.0', id: fr.id, result });
         const no = (code, message) => send({ jsonrpc: '2.0', id: fr.id, error: { code, message } });
+        const delay = f.callDelay ? f.callDelay(fr.method) : 0;
+        if (delay) await new Promise(r => setTimeout(r, delay));
         try { ok(await call(conn, fr.method, fr.params || {})); } catch (e) { no(e.code || 4000, e.message); }
       }
-    });
+    };
+    conn.chain = Promise.resolve();
+    ws.on('message', d => { if (f.serial) conn.chain = conn.chain.then(() => handle(d)).catch(() => {}); else handle(d); });
   });
   // (as Hermes: every session event numbered and kept in a ring, sent to the client attached — a client whose socket
   // dropped fetches what it missed with session.events.since)
@@ -272,6 +286,7 @@ export async function startFakeHermes({ token = 'hermes-session-token', mode = '
     if (method.startsWith('display.')) { if (f.noDisplay) throw err(-32601, `unknown method ${method}`); return display(conn, method, p); }
     if (method === 'client.capabilities') { conn.caps = !!p.server_requests; return { server_requests: ['approval', 'clarify', 'secret', 'sudo'], declines_not_shown: true }; }
     if (method === 'gateway.ping') return { pong: true };
+    if (f.methods && Object.hasOwn(f.methods, method)) return f.methods[method](p, conn);
     if (method === 'gateway.capabilities') return { per_session_exclusive_submit: true };
     if (method === 'profiles.list') return { profiles: profiles.map(x => ({ path: `/h/${x.name}`, skill_count: 1, ...x })) };
     if (method === 'session.create') {

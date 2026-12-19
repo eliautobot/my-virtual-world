@@ -85,6 +85,8 @@ const adapter = {
   async status({ connectionId }) { const l = links.get(String(connectionId)); return l ? l.snapshot() : { state: 'offline' }; },
   async test(p) {
     const l = await linkFor(p);
+    // (a person's Test tries again now — a connection waiting to retry, or stopped at an error — rather than repeat its status)
+    l.retryNow();
     const s = await l.settle();
     if (s.state === 'connected') return { ok: true, detail: s.detail, state: s.state, version: s.version };
     return { ok: false, error: s.detail || 'Not connected', fix: s.fix, state: s.state, code: s.code };

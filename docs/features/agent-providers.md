@@ -620,6 +620,25 @@ the turn finished meanwhile is what Hermes stored after this message, never an e
 interrupted. The connection closed here
 (Reconnect, switched off, changed, removed) ends every answer still being written, with why: none is left waiting.
 
+**What stops it, and what never does.** A backend slow, restarting or overloaded - its status page answering 5xx, 408 or
+429 (its `Retry-After` honoured, at most 5 min), stalling midway, resetting, or, from an address that answered as this
+Hermes before, a proxy's page or anything else - is retried by itself: the provider reads *offline* with why ("busy or
+restarting", "answered unexpectedly", "not answering") and connects again with nobody acting. Only what a person must fix
+stops it (*error*): a wrong address, password or session token, a host Hermes refuses, a login route a proxy blocks. A
+wrong password is never tried again by itself (an account could lock). An address that never answered as Hermes says so,
+and is still looked at again, slowly (5 s doubling to 5 min; its status page only), since a backend caught restarting
+answers that way too. **Test** tries again at once - a connection waiting to retry, or stopped at an error - rather than
+repeat its last status. The socket is dead when nothing at all comes on it for 45 s (not even a WebSocket ping or pong:
+Hermes pings clients beyond its machine, the adapter pings with every heartbeat); one alive but carrying none of Hermes'
+own frames for 135 s is stuck, and is made again - an answer that holds up the others (a long session's transcript) is
+waited for meanwhile. A socket Hermes accepted but never readied (no `gateway.ready` within 20 s, as while its
+gateway restarts behind its web server) is dropped and made again. A REST answer that stops midway is an error (*timeout*), never an empty list or chat. A renewal of
+the sign-in under way when the socket reconnects is kept (Hermes uses up a refresh token once); only a change of the
+connection's settings cancels one. Hermes' live transcript of a session (`session.history`: the whole session each time,
+megabytes for a long one), read to show a turn its store keeps hidden, is read once per change of the stored record and
+kept 2 min (one read at a time per session; 16 sessions, 4 M characters at most; read afresh while a turn runs or when the
+record ends on the person's message). Sessions are listed at most 100 at a time (Hermes refuses more).
+
 **Live presence**: an agent at work in the city whatever started it: this installation's runs exactly; the backend
 process's live sessions (Hermes Desktop, its dashboard); and its other channels - its messaging gateway (Telegram and the
 rest) and its scheduled jobs run in another process, which records a turn's progress in the session store at most about
@@ -656,7 +675,10 @@ access levels for a client either: *Chat only* is kept by the adapter, which the
   checks it).
 - **A stand-in Hermes backend** (`tests/helpers/fake-hermes.mjs`) for the server's tests (`tests/hermes-http.test.mjs`):
   both ways of signing in, the chat end to end, queueing as Hermes merges, a socket lost mid-answer, Reconnect mid-answer,
-  the sub-menu's rules.
+  the sub-menu's rules; a backend caught restarting and Test after an address answered as something else
+  (`tests/hermes-reconnect-http.test.mjs`); every transient fault, what needs a person, Test, the heartbeat (alive, stuck,
+  dead), a REST answer stopping midway, a renewal during a reconnect and the live transcript read once
+  (`tests/hermes-link-resilience.test.mjs`, the stand-in's injected faults).
 - **Browser checks** against the test Hermes: `tools-bin/hm-ui-check.mjs` (Agent Providers and the sub-menu, 27 checks) and
   `tools-bin/hm-chat-ui-check.mjs` (the chat window, PART=1 and 2: 15 + 12).
 - **Stress** (`tools-bin/hm-stress.mjs`, 17 checks, 2026-10-17): ten chats at once (6 s), a burst of five queued messages,

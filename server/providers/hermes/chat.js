@@ -22,6 +22,11 @@ import { nativeCall, nativeResult, sideOf, controlOf } from './native.js';
 export const LAZY = '@new';
 export const SOURCE = 'myvirtualworld';
 const DOWN_GRACE_MS = 120000;        // a run whose connection is down this long is ended as interrupted
+// Hermes' live transcript of a session (session.history: the whole session, every time — megabytes for a long one) is read
+// only to show a turn its store keeps hidden; read once per change of the stored record, kept a short while, one read at a
+// time per session, a few sessions and a bounded size kept.
+const TRANSCRIPT_TTL_MS = 2 * 60 * 1000, TRANSCRIPT_KEEP = 16, TRANSCRIPT_MAX_CHARS = 4 * 1024 * 1024;
+const SESSIONS_MAX = 100;   // Hermes' /api/sessions takes at most 100 at a time (it refuses more: 422)
 const FOREIGN_QUIET_MS = 600000;     // another client's turn with nothing new this long is let go
 const ASKS = new Set(['approval', 'clarify', 'secret', 'sudo']);
 // (My Virtual World) the steps of a turn going on that start following it midway, for the office floor (not its end or
@@ -50,6 +55,8 @@ export class LinkChat {
     this.renamed = new Map();    // a stored key → the id Hermes continued it under (a compaction rotated it)
     this.usage = new Map();      // stored key → { used, size }: its context use, as its latest turn reported it
     this.downTimer = null; this.seq = 0;
+    this.transcripts = new Map();      // stored key → { mark, at, sid, gsid, live, chars }: its live transcript, last read
+    this.transcriptReads = new Map();  // stored key → { mark, promise }: the read under way
   }
 
   // ---------------------------------------------------------------- live sessions
@@ -90,6 +97,7 @@ export class LinkChat {
    *  being written here ends now, with why — never left waiting. */
   close(why) {
     clearTimeout(this.downTimer); this.downTimer = null;
+    this.transcripts?.clear(); this.transcriptReads?.clear();
     for (const [, r] of this.runs) if (!r.ended) r.tr.end('interrupted', { error: why });
     for (const [key, o] of this.foreign) { o.tr.end('interrupted', { error: why }); this.foreign.delete(key); }
   }
@@ -415,6 +423,33 @@ export class LinkChat {
     this.out(r, { type: 'question.resolved', questionId: id, status: cancel ? 'cancelled' : 'answered', ...(shown ? { answers: shown } : {}) });
     return { ok: true };
   }
+  /** Hermes' live transcript of a session — its assistant rows only — for this mark of its stored record (null: always read
+   *  afresh). Kept while the record is unchanged (a short while); one read at a time per session and mark. */
+  async transcript(key, profile, mark) {
+    // (made on first use too: a chat built without the constructor — a subclass, a test double — keeps working)
+    const kept = this.transcripts || (this.transcripts = new Map()), reads = this.transcriptReads || (this.transcriptReads = new Map());
+    const have = mark !== null && kept.get(key);
+    if (have && have.mark === mark && Date.now() - have.at < TRANSCRIPT_TTL_MS) { kept.delete(key); kept.set(key, have); return have; }
+    const busy = reads.get(key);
+    if (busy && busy.mark === mark) return busy.promise;
+    const promise = (async () => {
+      const sid = await this.liveFor(key, profile);
+      const g = await this.link.request('session.history', { session_id: sid, profile }, { timeoutMs: 20000 });
+      const live = (g && Array.isArray(g.messages) ? g.messages : []).filter(x => x && x.role === 'assistant' && Number.isFinite(x.row_id) && x.text);
+      const chars = live.reduce((n, x) => n + String(x.text).length + String(x.reasoning || '').length, 0);
+      const got = { mark, at: Date.now(), sid, gsid: g && g.session_id ? String(g.session_id) : null, live, chars };
+      if (mark !== null && chars <= TRANSCRIPT_MAX_CHARS) {
+        kept.delete(key); kept.set(key, got);
+        let total = 0;
+        for (const [, x] of kept) total += x.chars;
+        for (const [k, x] of kept) { if (kept.size <= TRANSCRIPT_KEEP && total <= TRANSCRIPT_MAX_CHARS) break; kept.delete(k); total -= x.chars; }
+      }
+      return got;
+    })();
+    const entry = { mark, promise };
+    reads.set(key, entry);
+    try { return await promise; } finally { if (reads.get(key) === entry) reads.delete(key); }
+  }
   /** The session's history as the chat window draws it (Hermes' stored messages: its record), with its context use, model
    *  and the agent's todo list. */
   async history({ agentKey, sessionKey, historyPage, page }) {
@@ -443,13 +478,15 @@ export class LinkChat {
     const capped = shown.some(m => m.role === 'assistant' && m.truncated === true && Number.isSafeInteger(m.id));
     if (needsRows || capped) {
       try {
-        const sid = await this.liveFor(sessionKey, profile);
-        const g = await this.link.request('session.history', { session_id: sid, profile }, { timeoutMs: 20000 });
-        const live = (g && Array.isArray(g.messages) ? g.messages : []).filter(x => x && x.role === 'assistant' && Number.isFinite(x.row_id) && x.text);
+        // (the stored record as read now: the same record, the same transcript — never kept while a turn runs or the record
+        //  ends on the person's message, when the transcript can have an answer the store does not have yet)
+        const mark = running || shown.at(-1)?.role === 'user' ? null : JSON.stringify([id, rows.length, rows.length ? rows.at(-1)?.id ?? null : null, s?.transcript_revision ?? null, s?.message_count ?? null]);
+        const t = await this.transcript(sessionKey, profile, mark);
+        const sid = t.sid, live = t.live;
         visible = new Map(live.map(x => [x.row_id, x]));
         // A flagged stored preview can use the same session's live row. Never
         // infer identity from order or import extra rows just to repair text.
-        if (capped && (!g.session_id || g.session_id === sid) && (this.renamed.get(sessionKey) || sessionKey) === id) {
+        if (capped && (!t.gsid || t.gsid === sid) && (this.renamed.get(sessionKey) || sessionKey) === id) {
           rows = rows.map(m => {
             if (m?.role !== 'assistant' || m.truncated !== true || m.active === 0 || m.display_kind === 'hidden') return m;
             const v = visible.get(m.id);
@@ -516,7 +553,7 @@ export class LinkChat {
   /** The agent's stored sessions on Hermes, newest first — from every channel (its Desktop, Telegram…), not its scheduled
    *  jobs' — for whoever manages the provider. */
   async sessions({ agentKey, limit = 100 }) {
-    const r = await this.link.rest('GET', '/api/sessions', { query: { profile: String(agentKey || ''), limit: Math.min(200, limit) } });
+    const r = await this.link.rest('GET', '/api/sessions', { query: { profile: String(agentKey || ''), limit: Math.max(1, Math.min(SESSIONS_MAX, Number(limit) || SESSIONS_MAX)) } });
     const rows = (r && Array.isArray(r.sessions) ? r.sessions : []).filter(s => s && s.id && s.source !== 'cron' && !s.parent_session_id && !s.hidden && !s.archived);
     return { sessions: rows.map(sessionOf) };
   }

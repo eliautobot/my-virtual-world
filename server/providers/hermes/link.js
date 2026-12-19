@@ -6,6 +6,12 @@
 //   questions, masked prompts) carry an id and are answered with a response of that id (onRequest). Once per connection
 //   the client says it answers them (client.capabilities), as Hermes requires; a heartbeat (gateway.ping every 15 s, any
 //   frame counting) when gateway.ready offers one; reconnects with jittered backoff, as Hermes' own clients do.
+// - A backend that is slow, restarting or briefly answering something else is retried by itself (offline); only what a
+//   person must fix — the address, the sign-in — stops it (error), and even an address that answered as something else is
+//   looked at again, slowly (a backend caught restarting answers that way too). A person's Test tries again at once.
+// - The socket is dead when nothing at all comes on it (not even a WebSocket ping or pong) for the heartbeat deadline; a
+//   backend whose socket lives but sends none of its own frames for longer is stuck, and the connection is made again —
+//   as is a socket Hermes accepted but never readied (no gateway.ready).
 // - Its REST beside it (/api/…): with the same credential.
 // - Signing in (what Hermes accepts): the backend's session token (a backend bound to its own machine), or a username and
 //   password (a backend whose sign-in is engaged): Hermes' native-app flow (RFC 8252 — /auth/native/authorize with a PKCE
@@ -22,6 +28,15 @@ const WAIT_MS = 10000;               // a request made while the backend is (re)
 const CALL_MS = 30000;               // a request's own answer
 const HEARTBEAT_MS = 15000, HEARTBEAT_DEADLINE_MS = 45000;   // Hermes' clients' own (apps/shared json-rpc-channel)
 const BACKOFF_BASE_MS = 300, BACKOFF_CAP_MS = 15000, STABLE_OPEN_MS = 5000;
+const APP_SILENCE_MAX_MS = 3 * HEARTBEAT_DEADLINE_MS;           // the socket alive but none of Hermes' own frames this long: stuck
+const RECHECK_BASE_MS = 5000, RECHECK_CAP_MS = 5 * 60 * 1000;    // an address that answered as something else, looked at again
+const RETRY_AFTER_CAP_MS = 5 * 60 * 1000;                        // the longest a backend's own Retry-After is honoured
+const STATUS_MS = 8000, STATUS_MAX_BYTES = 1024 * 1024;          // its public status page: the whole answer within, at most
+const READY_MS = 20000;                                          // a socket Hermes accepted must say gateway.ready within this
+// (the timings above, one object: a test may shorten them; the server always uses these)
+const TIMING = Object.freeze({ heartbeatMs: HEARTBEAT_MS, deadlineMs: HEARTBEAT_DEADLINE_MS, appSilenceMs: APP_SILENCE_MAX_MS,
+  backoffBaseMs: BACKOFF_BASE_MS, backoffCapMs: BACKOFF_CAP_MS, stableOpenMs: STABLE_OPEN_MS, recheckBaseMs: RECHECK_BASE_MS,
+  recheckCapMs: RECHECK_CAP_MS, statusMs: STATUS_MS, readyMs: READY_MS });
 const REFRESH_EARLY_S = 60;          // an access token is renewed this long before it expires
 const NATIVE_REDIRECT = 'http://127.0.0.1:9/my-virtual-world/signed-in';   // never served: the code is read from the answer
 const MAX_FRAME = 64 * 1024 * 1024;
@@ -29,6 +44,38 @@ const MAX_FRAME = 64 * 1024 * 1024;
 const fail = (code, message, extra = {}) => Object.assign(new Error(message), { code, ...extra });
 const sha = s => crypto.createHash('sha256').update(s).digest('hex');
 const b64url = b => Buffer.from(b).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+// What fails to connect and passes by itself: the backend not answering, slow, restarting or overloaded (5xx, 408, 429), a
+// sign-in cancelled by a newer attempt, an answer unlike the Hermes this address was a moment ago. Anything else — a wrong
+// address or password, a refused token, a login route a proxy blocks — needs a person, and is not retried by itself (a wrong
+// password retried could lock the account).
+const TRANSIENT = new Set(['unreachable', 'timeout', 'unavailable', 'rate_limited', 'signin_cancelled', 'unexpected_answer']);
+export function transient(e) {
+  if (!e) return false;
+  if (TRANSIENT.has(e.code)) return true;
+  const st = e.httpStatus;
+  return Number.isInteger(st) && (st >= 500 || st === 408 || st === 429);
+}
+/** A backend's Retry-After (seconds or a date) in ms, capped; 0 when it gives none. */
+function retryAfterMs(res) {
+  const v = String(res?.headers?.get?.('retry-after') || '').trim();
+  if (!v) return 0;
+  const ms = /^\d+$/.test(v) ? Number(v) * 1000 : Date.parse(v) - Date.now();
+  return Number.isFinite(ms) && ms > 0 ? Math.min(ms, RETRY_AFTER_CAP_MS) : 0;
+}
+/** An answer's body as text, read whole within its request's deadline; null when larger than max (never JSON we want). */
+async function readBounded(res, max) {
+  if (!res.body) return '';
+  const parts = [];
+  let size = 0;
+  for await (const part of res.body) {
+    size += part.length;
+    if (size > max) { try { await res.body.cancel(); } catch { /* already closed */ } return null; }
+    parts.push(Buffer.from(part));
+  }
+  return Buffer.concat(parts).toString('utf8');
+}
+async function discardBody(res) { try { await res.body?.cancel(); } catch { /* already read or closed */ } }
 
 /** The backend's web address (its path kept: a backend behind a proxy prefix) and its socket's. */
 export function bases(url) {
@@ -41,15 +88,22 @@ export class HermesLink {
   /**
    * @param {{ connectionId: string, emit: (e: object) => void, persist: (field: string, value: string|null) => void,
    *   onEvent?: (evt: object) => void, onRequest?: (req: object) => (object|Promise<object>|null), onReady?: () => void,
-   *   onDown?: () => void, fetchImpl?: typeof fetch, WS?: typeof WebSocket }} o
+   *   onDown?: () => void, fetchImpl?: typeof fetch, WS?: typeof WebSocket, timing?: Partial<typeof TIMING> }} o
    */
-  constructor({ connectionId, emit, persist, onEvent = null, onRequest = null, onReady = null, onDown = null, fetchImpl = fetch, WS = WebSocket }) {
+  constructor({ connectionId, emit, persist, onEvent = null, onRequest = null, onReady = null, onDown = null, fetchImpl = fetch, WS = WebSocket, timing = null }) {
     Object.assign(this, { connectionId, emit, persist, onEvent, onRequest, onReady, onDown, fetchImpl, WS });
+    this.t = { ...TIMING, ...(timing || {}) };
     this.status = { state: 'offline' }; this.key = null; this.ws = null; this.ready = false; this.gen = 0;
     // (lossless reconnects, as Hermes' own client does: the last event number seen per live session; while a session's
     // missed events are fetched again, its live ones wait here)
     this.seen = new Map(); this.hold = new Map();
     this.pending = new Map(); this.nextId = 1; this.waiters = []; this.attempt = 0; this.timer = null; this.beat = null;
+    this.recheckAttempt = 0;   // (an address that answered as something else: how many slow looks so far)
+    this.authGen = 0;          // (changes only when the settings change or the link stops: what cancels a sign-in under way —
+                               //  never a mere reconnect, which would lose a renewal Hermes already made: refresh tokens are single-use)
+    this.opening = 0;          // (the gen of an attempt still reading the status page or signing in)
+    this.verified = null;      // (the settings key under which this address last answered as Hermes)
+    this.lastIn = 0; this.lastWire = 0;   // (when Hermes' own last frame came; when anything at all came on the socket)
     this.info = null;          // the backend's /api/status: its version, whether it asks for sign-in, its profiles
     this.serverRequests = [];  // what Hermes says it may ask this client (client.capabilities)
   }
@@ -74,7 +128,7 @@ export class HermesLink {
     if (key === this.key && auth === 'password' && tokens && this.tokens && this.tokens.refresh !== tokens.refresh && (this.tokens.expiresAt || 0) >= (tokens.expiresAt || 0)) tokens = this.tokens;
     if (key === this.key && this.active) return false;
     this.stopSocket();
-    this.authAbort = new AbortController(); this.authPending = null;
+    this.authAbort = new AbortController(); this.authPending = null; this.authGen++;
     this.loginUrl = trustedLogin; this.loginBase = tokens ? savedLoginBase(tokens.authUrl || trustedLogin, trustedLogin) : trustedLogin;
     this.key = key; this.url = config.url; this.auth = auth; this.username = String(config.username || '');
     this.token = auth === 'token' ? String(secrets.token || '') : ''; this.password = auth === 'password' ? String(secrets.password || '') : '';
@@ -141,9 +195,9 @@ export class HermesLink {
     try { return await pending; } finally { if (this.authPending === pending) this.authPending = null; }
   }
   authFlow() {
-    const gen = this.gen;
+    const gen = this.authGen;
     return new PasswordFlow({ base: this.loginUrl, fetchImpl: this.fetchImpl, signal: this.authAbort?.signal,
-      check: () => { if (gen !== this.gen) throw fail('signin_cancelled', 'The Hermes connection changed during sign-in.'); } });
+      check: () => { if (gen !== this.authGen) throw fail('signin_cancelled', 'The Hermes connection changed during sign-in.'); } });
   }
   keepTokens(j) {
     this.tokens = { access: String(j.access_token), refresh: j.refresh_token ? String(j.refresh_token) : '', expiresAt: Number(j.expires_at) || 0, provider: String(j.provider || ''), user: this.username,
@@ -218,6 +272,7 @@ export class HermesLink {
   async open() {
     const gen = ++this.gen;
     clearTimeout(this.timer); this.timer = null;
+    this.opening = gen;
     let cred;
     try {
       this.info = await this.statusPage();
@@ -225,11 +280,12 @@ export class HermesLink {
       cred = await this.credential();
     } catch (e) {
       if (gen !== this.gen) return;
-      if (e.code === 'unreachable' || e.code === 'timeout') { this.setStatus({ state: 'offline', code: 'unreachable', detail: 'Hermes is not answering.', fix: 'Check that `hermes serve` (or `hermes dashboard`) is running at this address; it keeps trying by itself.' }); this.later(); return; }
-      this.setStatus({ state: 'error', code: e.code || 'signin_refused', detail: e.message, fix: e.fix });
+      this.opening = 0;
+      this.failed(e);
       return;
     }
     if (gen !== this.gen) return;
+    this.opening = 0;
     let ws;
     try { ws = new this.WS(`${this.base.ws}?token=${encodeURIComponent(cred)}`, { handshakeTimeout: 10000, maxPayload: MAX_FRAME, perMessageDeflate: false }); }
     catch (e) { this.setStatus({ state: 'error', code: 'bad_url', detail: `Can't open ${this.base.ws}: ${e.message}` }); return; }
@@ -244,25 +300,68 @@ export class HermesLink {
       } else this.later();
       try { req.destroy(); } catch { /* gone */ }
     });
-    ws.on('open', () => { if (gen === this.gen) this.openedAt = Date.now(); });
+    ws.on('open', () => {
+      if (gen !== this.gen) return;
+      this.openedAt = Date.now(); this.lastWire = Date.now();
+      // (Hermes says gateway.ready first; a socket it accepted but never readied — its gateway restarting behind its web
+      //  server — is dropped and made again, never left connecting)
+      const t = setTimeout(() => { if (gen === this.gen && !this.ready && this.ws === ws) { try { ws.terminate(); } catch { /* gone */ } } }, this.t.readyMs);
+      t.unref?.();
+    });
     ws.on('message', d => { if (gen === this.gen) this.onData(d); });
+    // (a WebSocket ping or pong — Hermes pings a client beyond its own machine; this client pings with every heartbeat —
+    //  says the socket itself is alive while an answer of Hermes' is still being made)
+    ws.on('ping', () => { if (gen === this.gen) this.lastWire = Date.now(); });
+    ws.on('pong', () => { if (gen === this.gen) this.lastWire = Date.now(); });
     ws.on('close', (code, reason) => { if (gen === this.gen) this.onClose(code, String(reason || '')); });
     ws.on('error', () => { /* close follows */ });
   }
-  /** Hermes' public status page: its version, whether its sign-in is engaged and which providers it has, its profiles. */
+  /** Hermes' public status page: its version, whether its sign-in is engaged and which providers it has, its profiles.
+   *  The whole answer is read within its deadline: a backend that stalls midway is slow (timeout), not something else. */
   async statusPage() {
     let r;
-    try { r = await this.fetchImpl(`${this.base.http}/api/status`, { signal: AbortSignal.timeout(8000), redirect: 'manual' }); }
-    catch (e) { throw fail(e.name === 'TimeoutError' ? 'timeout' : 'unreachable', 'Hermes is not answering'); }
-    if (r.status === 400 || r.status === 421) throw fail('host_refused', 'Hermes refused this address as its host', { fix: 'Hermes only answers to the host it listens on (its DNS-rebinding guard): use that address, or declare this one as its dashboard.public_url.' });
-    if (!r.ok) throw fail('not_hermes', `No Hermes backend answered here (${r.status})`, { fix: 'The address is the one `hermes serve` or `hermes dashboard` prints when it starts.' });
-    const j = await r.json().catch(() => null);
-    if (!j || typeof j.version !== 'string') throw fail('not_hermes', 'No Hermes backend answered here', { fix: 'The address is the one `hermes serve` or `hermes dashboard` prints.' });
+    const signal = AbortSignal.timeout(this.t.statusMs);
+    try { r = await this.fetchImpl(`${this.base.http}/api/status`, { signal, redirect: 'manual' }); }
+    catch (e) { throw fail(e.name === 'TimeoutError' || signal.aborted ? 'timeout' : 'unreachable', 'Hermes is not answering'); }
+    if (r.status === 400 || r.status === 421) { await discardBody(r); throw fail('host_refused', 'Hermes refused this address as its host', { fix: 'Hermes only answers to the host it listens on (its DNS-rebinding guard): use that address, or declare this one as its dashboard.public_url.' }); }
+    if (r.status >= 500 || r.status === 408 || r.status === 429) {
+      await discardBody(r);
+      throw fail('unavailable', `Hermes is busy or restarting (${r.status})`, { httpStatus: r.status, retryAfterMs: retryAfterMs(r) });
+    }
+    let text;
+    try { text = await readBounded(r, STATUS_MAX_BYTES); }
+    catch (e) { throw fail(e.name === 'TimeoutError' || signal.aborted ? 'timeout' : 'unreachable', 'Hermes stopped answering midway'); }
+    if (!r.ok) throw this.unexpected(`No Hermes backend answered here (${r.status})`);
+    let j = null;
+    try { j = text ? JSON.parse(text) : null; } catch { j = null; }
+    if (!j || typeof j !== 'object' || typeof j.version !== 'string') throw this.unexpected('No Hermes backend answered here');
     if (this.auth === 'token' && j.auth_required) throw fail('signin_engaged', 'This Hermes asks to sign in with a username and password', { fix: 'Choose "Username and password" (Edit): Hermes engages its sign-in when it listens beyond its own machine.' });
+    this.verified = this.key;
     return j;
   }
+  /** An answer that isn't Hermes' status page: a wrong address (a person fixes it) — or, from an address that answered as
+   *  this Hermes before, a restart or a proxy's page in between, which passes. */
+  unexpected(detail) {
+    if (this.verified && this.verified === this.key) return fail('unexpected_answer', 'Hermes answered unexpectedly; trying again…', { fix: 'Hermes may be restarting, or a proxy in front of it answered instead; it keeps trying by itself.' });
+    return fail('not_hermes', detail, { fix: 'The address is the one `hermes serve` or `hermes dashboard` prints when it starts.' });
+  }
+  /** Why this attempt failed, said — and tried again by itself unless a person must act. */
+  failed(e) {
+    if (transient(e)) {
+      if (e.code === 'unreachable' || e.code === 'timeout') this.setStatus({ state: 'offline', code: 'unreachable', detail: 'Hermes is not answering.', fix: 'Check that `hermes serve` (or `hermes dashboard`) is running at this address; it keeps trying by itself.' });
+      else if (e.code === 'signin_cancelled') this.setStatus({ state: 'offline', code: 'reconnecting', detail: 'Connecting to Hermes again…' });
+      else this.setStatus({ state: 'offline', code: e.code === 'unexpected_answer' || e.code === 'rate_limited' ? e.code : 'unavailable',
+        detail: e.code === 'unexpected_answer' ? e.message : e.code === 'rate_limited' ? 'Hermes asked to slow down; trying again…' : 'Hermes is busy or restarting; trying again…',
+        fix: e.fix || 'It keeps trying by itself.' });
+      this.later(e.retryAfterMs || (e.code === 'rate_limited' ? 30000 : 0));
+      return;
+    }
+    this.setStatus({ state: 'error', code: e.code || 'signin_refused', detail: e.message, fix: e.fix });
+    // (an address that answered as something else may have been a backend caught restarting: looked at again, slowly)
+    if (e.code === 'not_hermes') this.recheck();
+  }
   onData(d) {
-    this.lastIn = Date.now();
+    this.lastIn = this.lastWire = Date.now();
     const text = this.buf + String(d);
     const lines = text.split('\n');
     this.buf = lines.pop();
@@ -344,7 +443,7 @@ export class HermesLink {
       this.serverRequests = Array.isArray(r && r.server_requests) ? r.server_requests : [];
     } catch { this.serverRequests = []; }
     if (gen !== this.gen) return;
-    this.ready = true;
+    this.ready = true; this.recheckAttempt = 0;
     if (p.heartbeat === true) this.startHeartbeat();
     const v = this.info && this.info.version;
     this.setStatus({ state: 'connected', version: v ? String(v) : undefined, detail: `Connected${v ? ` to Hermes ${v}` : ''}.` });
@@ -374,12 +473,16 @@ export class HermesLink {
   startHeartbeat() {
     clearInterval(this.beat);
     const gen = this.gen;
-    this.lastIn = Date.now();
+    this.lastIn = this.lastWire = Date.now();
     this.beat = setInterval(() => {
       if (gen !== this.gen) { clearInterval(this.beat); return; }
-      if (Date.now() - this.lastIn >= HEARTBEAT_DEADLINE_MS) { try { this.ws?.terminate(); } catch { /* gone */ } return; }
+      const now = Date.now();
+      // (dead: nothing at all on the socket for the deadline — stuck: the socket alive, none of Hermes' own frames for
+      //  longer, e.g. its answers queued behind one it can't finish; only a new connection recovers either)
+      if (now - Math.max(this.lastIn, this.lastWire) >= this.t.deadlineMs || now - this.lastIn >= this.t.appSilenceMs) { try { this.ws?.terminate(); } catch { /* gone */ } return; }
       this.send({ jsonrpc: '2.0', id: `hb-${this.nextId++}`, method: 'gateway.ping', params: {} });
-    }, HEARTBEAT_MS);
+      try { if (this.ws && this.ws.readyState === 1) this.ws.ping(); } catch { /* the close follows */ }
+    }, this.t.heartbeatMs);
     this.beat.unref?.();
   }
   onClose(code, reason) {
@@ -404,14 +507,35 @@ export class HermesLink {
     this.later();
   }
   /** Tries again after a jittered, growing delay (a socket that opened and died within seconds counts as failed). */
-  later() {
+  later(atLeastMs = 0) {
     clearTimeout(this.timer);
-    if (this.openedAt && Date.now() - this.openedAt >= STABLE_OPEN_MS) this.attempt = 0;
-    const ceiling = Math.min(BACKOFF_CAP_MS, BACKOFF_BASE_MS * 2 ** this.attempt++);
+    if (this.openedAt && Date.now() - this.openedAt >= this.t.stableOpenMs) this.attempt = 0;
+    const ceiling = Math.min(this.t.backoffCapMs, this.t.backoffBaseMs * 2 ** Math.min(this.attempt++, 30));
     const gen = this.gen;
-    this.timer = setTimeout(() => { if (gen === this.gen && this.key) this.open(); }, Math.max(250, Math.random() * ceiling));
+    this.timer = setTimeout(() => { if (gen === this.gen && this.key) this.open(); }, Math.max(Math.min(250, this.t.backoffBaseMs), atLeastMs, Math.random() * ceiling));
     this.timer.unref?.();
     if (this.status.state === 'connecting') this.setStatus({ state: 'offline', code: 'unreachable', detail: 'Hermes is not answering; trying again…', fix: 'Check that `hermes serve` (or `hermes dashboard`) is running at this address.' });
+  }
+  /** Looks at an address that answered as something else again, slowly (5 s, doubling to 5 min): only its status page,
+   *  nothing signed in. The status stays what a person should see meanwhile. */
+  recheck() {
+    clearTimeout(this.timer);
+    const delay = Math.min(this.t.recheckCapMs, this.t.recheckBaseMs * 2 ** Math.min(this.recheckAttempt++, 30));
+    const gen = this.gen;
+    this.timer = setTimeout(() => { if (gen === this.gen && this.key) this.open(); }, Math.round(delay * (0.8 + Math.random() * 0.4)));
+    this.timer.unref?.();
+  }
+  /** A person's Test: a connection waiting to try again — or stopped at what a person had to fix — tries at once. One that
+   *  is connected, connecting or not set up is left as it is. Returns whether an attempt started. */
+  retryNow() {
+    if (!this.key || !this.active || !this.base || this.connected) return false;
+    if (this.opening && this.opening === this.gen) return false;
+    if (this.ws && this.ws.readyState <= 1) return false;   // (its socket opening, or open and waiting for gateway.ready)
+    if (this.status.code === 'not_configured' || this.status.code === 'bad_url') return false;
+    clearTimeout(this.timer); this.timer = null; this.attempt = 0; this.recheckAttempt = 0;
+    this.setStatus({ state: 'connecting', detail: 'Connecting to Hermes…' });
+    this.open();
+    return true;
   }
 
   // ---------------------------------------------------------------- calls
@@ -440,7 +564,12 @@ export class HermesLink {
       catch (e) { throw fail(e.name === 'TimeoutError' ? 'timeout' : 'unreachable', e.name === 'TimeoutError' ? 'Hermes took too long' : 'Hermes is not answering'); }
       if (res.status === 401 && this.auth === 'password' && attempt === 0 && this.tokens) { this.tokens = { ...this.tokens, expiresAt: 1 }; continue; }
       if (raw) return res;
-      const json = await res.json().catch(() => null);
+      // (an answer that stops midway is Hermes being slow, never an empty answer — an empty chat or list it is not)
+      let text;
+      try { text = await res.text(); }
+      catch (e) { throw fail(e.name === 'TimeoutError' || e.name === 'AbortError' ? 'timeout' : 'unreachable', e.name === 'TimeoutError' || e.name === 'AbortError' ? 'Hermes took too long' : 'Hermes stopped answering midway', { httpStatus: res.status }); }
+      let json = null;
+      try { json = text ? JSON.parse(text) : null; } catch { json = null; }
       if (!res.ok) {
         const d = json && (json.detail || json.error || json.message);
         throw fail(res.status === 404 ? 'not_found' : res.status === 401 ? 'auth_rejected' : res.status === 503 ? 'unavailable' : 'provider_error', String(typeof d === 'string' ? d : `Hermes answered ${res.status}`).slice(0, 300), { httpStatus: res.status });
@@ -451,7 +580,7 @@ export class HermesLink {
   }
 
   stopSocket() {
-    this.gen++; this.authAbort?.abort(); this.authPending = null;
+    this.gen++; this.authAbort?.abort(); this.authPending = null; this.opening = 0;
     clearTimeout(this.timer); this.timer = null; clearInterval(this.beat); this.beat = null;
     const ws = this.ws;
     this.ws = null; this.ready = false;
@@ -460,7 +589,7 @@ export class HermesLink {
     this.failWaiters();
     if (ws) { try { ws.close(1000); } catch { /* gone */ } setTimeout(() => { try { ws.terminate(); } catch { /* gone */ } }, 1500).unref?.(); }
   }
-  async stop() { this.key = null; this.active = false; this.stopSocket(); this.status = { state: 'offline' }; }
+  async stop() { this.key = null; this.active = false; this.authGen++; this.stopSocket(); this.status = { state: 'offline' }; }
 }
 
 /** Whether a Hermes backend answers at an http(s):// address (its public status page; nothing is signed in). */

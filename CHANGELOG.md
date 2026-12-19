@@ -2,6 +2,29 @@
 
 My Virtual World, the self-hosted release (release 2). Release 1 was My Virtual World 1.0.
 
+## v4.6.1 (2026-12-19)
+
+**My Virtual World 4.6.1 · Steadier agent connections**
+
+### Hermes connections recover by themselves
+
+- A Hermes backend that is slow, restarting or briefly answers with an error page (for example a proxy's "502 Bad Gateway") no longer leaves its connection stuck at *No Hermes backend answered here*. Agent Providers shows it *offline* with the reason and it reconnects by itself, usually within seconds. Before, the connection stayed down until someone clicked **Reconnect**: the model picker was empty and some chats would not open.
+- Only problems a person has to fix stop a connection: a wrong address, password or session token, a host name Hermes refuses, or a sign-in route a proxy blocks. A wrong password is never tried again by itself, so an account cannot be locked out. An address that answered as something else is still checked now and then (after 5 seconds, then less often, at most every 5 minutes) and connects once Hermes answers there.
+- **Test** in Agent Providers now tries to connect again at once instead of repeating the last error.
+
+### Long chats no longer knock the connection over
+
+- While Hermes is still preparing a large answer, the connection stays open as long as the network link itself responds. A backend that sends nothing of its own for more than two minutes is reconnected instead of being kept forever.
+- A long chat with a reply that was stopped part-way reads Hermes' full transcript once, not on every open. Open such a chat twice: the second time it appears much faster.
+- A reconnect while the sign-in is being renewed keeps the renewed sign-in, so Hermes does not ask for the password again.
+- An answer from Hermes that breaks off midway is reported as an error instead of showing an empty chat or chat list. Chat lists ask for at most 100 sessions at a time, the most Hermes 1.0 accepts.
+
+### Updating from 4.6.0
+
+Back up your world and installation key before upgrading. With the default version 4 image, run `docker compose pull` and then `docker compose up -d`. To pin the release, use `ghcr.io/eliautobot/my-virtual-world:4.6.1`. For native installations see the [update guide](https://github.com/eliautobot/my-virtual-world/blob/v4.6.1/docs/INSTALL.md#updating-1). No world reset or database change is required; existing Hermes connections and their sign-ins are kept.
+
+The self-hosted software remains under PolyForm Noncommercial 1.0.0. See [Licensing](https://github.com/eliautobot/my-virtual-world/blob/v4.6.1/docs/LICENSING.md) for separate asset terms.
+
 ## v4.6.0 (2026-12-18)
 
 **My Virtual World 4.6.0 · Smoother movement and a Fishdex for divers**
