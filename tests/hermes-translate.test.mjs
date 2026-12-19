@@ -180,8 +180,12 @@ test('models, sessions and commands as the pickers and menus show them', () => {
     { slug: 'openai', name: 'OpenAI', authenticated: false, models: ['gpt'] }] });
   assert.equal(m.default, 'custom:stub-1');
   assert.deepEqual(m.models.map(x => x.id), ['custom:stub-1', 'anthropic:claude-x']);
-  assert.deepEqual(m.models[1].effort.map(x => x.id), ['none', 'minimal', 'low', 'medium', 'high', 'xhigh']);
-  assert.equal(m.models[0].effort, undefined);
+  // (Hermes' own ladder, as its Desktop offers it: Off, then minimal … ultra — persistent only where offered; none for a
+  //  model that does not think)
+  assert.deepEqual(m.models[1].effort.map(x => x.id), ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+  assert.equal(m.models[1].effort.find(x => x.id === 'xhigh').label, 'Extra High');
+  assert.deepEqual(m.models[0].effort, []); assert.equal(m.models[0].reasoning, false);
+  assert.deepEqual([m.models[1].model, m.models[1].provider], ['claude-x', 'anthropic']);
   const s = sessionOf({ id: '20261017_1', title: 'Plan the trip', source: 'telegram', model: 'm', last_activity_at: 1792220000, message_count: 4 });
   assert.deepEqual(s, { key: '20261017_1', title: 'Plan the trip', updatedAt: 1792220000000, model: 'm', source: 'telegram', messages: 4 });
   const c = commandsOf({ categories: [{ name: 'Session', pairs: [['/new', 'Start a new session (usage: /new [name])'], ['/model', 'Switch model (usage: /model <provider:model>)']] }], pairs: [['/new', 'dup']] });

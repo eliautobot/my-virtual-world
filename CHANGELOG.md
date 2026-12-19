@@ -2,6 +2,26 @@
 
 My Virtual World, the self-hosted release (release 2). Release 1 was My Virtual World 1.0.
 
+## v4.6.2 (2026-12-19)
+
+**My Virtual World 4.6.2 · Each Hermes model's own thinking levels**
+
+### Thinking levels, model by model
+
+The thinking picker of a Hermes agent now offers the levels each model has, the way Hermes Desktop does. Before, it often showed only a short generic list (Off, Low, Medium, High) because the chat's model was not recognized.
+
+- **Each model's own levels.** A model that declares its levels in Hermes offers exactly those. Others offer Hermes' full ladder: Off, Minimal, Low, Medium, High, Extra High, Max and Ultra. **Persistent** appears only on models that offer it, such as GPT-6.3 Astra.
+- **Off** is missing where thinking is mandatory, and a model that does not think has no thinking control at all.
+- **What the model really uses.** When a model sends a different level than the one you picked, the pill shows both, for example **Ultra→Max**, and the menu says *Sends Max on this route*. Open a Hermes chat, choose Ultra on a model that tops out at Max, and the pill changes at once.
+- **The right model.** The chat finds its model by the names Hermes uses for the provider, including custom providers.
+- **Older Hermes versions.** Hermes before 0.21.6 has no Max or Ultra, so they are not offered there.
+
+### Updating from 4.6.1
+
+Back up your world and installation key before upgrading. With the default version 4 image, run `docker compose pull` and then `docker compose up -d`. To pin the release, use `ghcr.io/eliautobot/my-virtual-world:4.6.2`. For native installations see the [update guide](https://github.com/eliautobot/my-virtual-world/blob/v4.6.2/docs/INSTALL.md#updating-1). Refresh open tabs after the server is ready. No world reset or database change is required.
+
+The self-hosted software remains under PolyForm Noncommercial 1.0.0. See [Licensing](https://github.com/eliautobot/my-virtual-world/blob/v4.6.2/docs/LICENSING.md) for separate asset terms.
+
 ## v4.6.1 (2026-12-19)
 
 **My Virtual World 4.6.1 · Steadier agent connections**

@@ -391,29 +391,73 @@ function tidy(turn) {
 
 // ------------------------------------------------------------------ pickers and lists
 /** The reasoning levels Hermes takes for a model that reasons (its Desktop's stepper), 'none' where it may be switched off. */
-export const EFFORT_LEVELS = Object.freeze(['minimal', 'low', 'medium', 'high', 'xhigh']);
-const EFFORT_LABEL = { none: 'Off', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high' };
-/** A model's id here: Hermes' own provider:model (what its /model command takes; a model's name may have slashes). */
+// Hermes' own reasoning ladder, ascending — its Desktop's REASONING_EFFORTS, mirroring the backend's VALID_REASONING_EFFORTS
+// (`persistent` from Hermes 1.0: GPT-6.3 Astra's Persistent mode). `none` is not a level: it is thinking off (Desktop's
+// Thinking switch). Labels as its Desktop's menu names them.
+export const EFFORT_LEVELS = Object.freeze(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']);
+// Hermes added max and ultra in 0.21.6 (#62650): an older backend refuses them, and its own Desktop's ladder stops at xhigh.
+const MAX_ULTRA_SINCE = [0, 21, 6];
+/** The ladder of the Hermes this connection talks to (its /api/status version): all of it from 0.21.6, else without max
+ *  and ultra; a version it does not state, or one not in Hermes' x.y.z form, gets the whole ladder. */
+export function ladderFor(version) {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(str(version).trim());
+  if (!m) return EFFORT_LEVELS;
+  const n = m.slice(1).map(Number), since = MAX_ULTRA_SINCE;
+  const older = n[0] !== since[0] ? n[0] < since[0] : n[1] !== since[1] ? n[1] < since[1] : n[2] < since[2];
+  return older ? EFFORT_LEVELS.filter(l => l !== 'max' && l !== 'ultra') : EFFORT_LEVELS;
+}
+export const EFFORT_LABEL = Object.freeze({ none: 'Off', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra High', max: 'Max', ultra: 'Ultra', persistent: 'Persistent' });
+/** A model's capabilities in Hermes' catalog (model.options): its own entry, else — a context variant such as `-900k` the
+ *  row does not list — its base model's, as Hermes' Desktop reads them. */
+export function capabilitiesOf(caps, model) {
+  if (!caps || typeof caps !== 'object') return null;
+  const id = str(model);
+  if (caps[id] && typeof caps[id] === 'object') return caps[id];
+  const base = id.replace(/-\d+k$/i, '');
+  return base !== id && caps[base] && typeof caps[base] === 'object' ? caps[base] : null;
+}
+/** The thinking choices for one model, exactly as Hermes' Desktop offers them: none for a model that does not reason
+ *  (`reasoning: false`; an unknown model is assumed to reason, as Hermes does); Off unless the catalog says thinking is
+ *  mandatory (`can_disable_reasoning: false`); then the model's own declared levels (`reasoning_efforts`, an explicit
+ *  declaration — config or Hermes' managed catalog) in ladder order, else the whole ladder; `persistent` only where the
+ *  model offers it (`persistent_reasoning`). Each { id, label }. */
+export function effortChoices(cap, ladder = EFFORT_LEVELS) {
+  const c = cap && typeof cap === 'object' ? cap : {};
+  if (c.reasoning === false) return [];
+  const declared = Array.isArray(c.reasoning_efforts) && c.reasoning_efforts.length ? c.reasoning_efforts.map(x => str(x).trim().toLowerCase()) : null;
+  const levels = ladder.filter(l => (!declared || declared.includes(l)) && (l !== 'persistent' || c.persistent_reasoning === true));
+  return [...(c.can_disable_reasoning === false ? [] : ['none']), ...levels].map(id => ({ id, label: EFFORT_LABEL[id] }));
+}
 export const modelRef = (provider, model) => `${provider}:${model}`;
 export function parseModelRef(ref) {
   const s = str(ref), i = s.indexOf(':');
   return i > 0 ? { provider: s.slice(0, i), model: s.slice(i + 1) } : { provider: '', model: s };
 }
-/** Hermes' model inventory (model.options) as the model picker's: the providers signed in (and the one in use), their
- *  models, which reason and how far. */
-export function modelsOf(r) {
+/** Hermes' model inventory (model.options) as the model picker's: the providers signed in (and the one in use) — each
+ *  with the names Hermes knows it by (slug, display name, custom-provider aliases), so a session's provider finds its row
+ *  as Hermes' Desktop finds it —, their models, which reason and the thinking levels each takes. */
+export function modelsOf(r, { version } = {}) {
+  const ladder = ladderFor(version);
   const providers = (r && Array.isArray(r.providers) ? r.providers : []).filter(p => p && p.slug && (p.authenticated !== false || p.is_current));
   const models = [];
   for (const p of providers) {
     for (const m of (Array.isArray(p.models) ? p.models : []).slice(0, 200)) {
       if (typeof m !== 'string' || !m || (Array.isArray(p.unavailable_models) && p.unavailable_models.includes(m))) continue;
-      const cap = (p.capabilities && p.capabilities[m]) || {};
-      const effort = cap.reasoning ? [...(cap.can_disable_reasoning ? ['none'] : []), ...EFFORT_LEVELS].map(id => ({ id, label: EFFORT_LABEL[id] })) : undefined;
-      models.push({ id: modelRef(p.slug, m), label: `${m} · ${p.name || p.slug}`, reasoning: !!cap.reasoning, ...(effort ? { effort } : {}) });
+      const cap = capabilitiesOf(p.capabilities, m) || {};
+      const effort = effortChoices(cap, ladder);
+      models.push({ id: modelRef(p.slug, m), label: `${m} · ${p.name || p.slug}`, model: m, provider: str(p.slug), reasoning: cap.reasoning !== false, effort });
       if (models.length >= 400) break;
     }
   }
-  return { default: r && r.provider && r.model ? modelRef(r.provider, r.model) : null, models };
+  // (fallbackEffort: a model the catalog does not describe — Hermes' Desktop assumes it thinks: Off and the whole ladder)
+  return { default: r && r.provider && r.model ? modelRef(r.provider, r.model) : null, models, fallbackEffort: effortChoices({}, ladder),
+    providers: providers.map(p => ({ slug: str(p.slug), name: str(p.name || p.slug), aliases: (Array.isArray(p.aliases) ? p.aliases : []).filter(a => typeof a === 'string' && a).slice(0, 20) })) };
+}
+/** Whether `name` (a session's provider, as Hermes reports it) is this catalog row: its slug, its display name, or one of
+ *  its custom-provider aliases (`custom:<key>` and the bare key) — Hermes' Desktop's catalogProviderMatches. */
+export function providerMatches(row, name) {
+  const n = str(name);
+  return !!n && !!row && (row.slug === n || row.name === n || (Array.isArray(row.aliases) && row.aliases.includes(n)));
 }
 /** A stored session row (REST /api/sessions, or session.list) as the chat's: its title, when it changed, its model, where
  *  it came from (Telegram, cron, Desktop …). */

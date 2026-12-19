@@ -591,7 +591,7 @@ adapted in `hermes-chat.js`, credited in THIRD-PARTY-NOTICES.md):
 | `subagent.start` / `subagent.progress` / `subagent.complete`; `subagent.list`, `subagent.tail`, `subagent.interrupt` | the side panel's Tasks: each delegated child, its status, tools and output tail, Stop |
 | `session.interrupt` | Stop |
 | busy session, as Hermes Desktop: Enter with words → `session.redirect` (`redirected`: the turn stops at a safe point and goes on with them - no new turn, no end; `queued` while the turn is still being built; one Hermes can't redirect goes as `prompt.submit { queued: true }`) | Enter (`queue: 'redirect'`): the words recorded at once under what the turn wrote so far, the rest of the turn below them; their own run ends empty (`steered`). A turn waiting on Hermes' question (`clarify`): the words are the answer "none of these" - the question skipped, the words redirected into the turn, as Desktop's. Ctrl/Cmd+Enter, files, or a turn waiting for an approval, a password or a secret: the view's own queue (below). A slash command runs at once |
-| `model.options` (providers, models, which reason; `can_disable_reasoning`); `config.set { session_id, key: 'model', value: '<model> --provider <p> --session' }`, `config.set { key: 'reasoning' }` | the model and thinking pickers, for that chat only (never the profile's default) |
+| `model.options` (providers with their aliases, models, each model's `capabilities`: `reasoning`, `can_disable_reasoning`, `reasoning_efforts`, `persistent_reasoning`); `config.set { session_id, key: 'model', value: '<model> --provider <p> --session' }`, `config.set { key: 'reasoning' }`; `session.info` (`provider`, `model`, `reasoning_effort`, `reasoning_effort_wire`) | the model and thinking pickers, for that chat only (never the profile's default), each model's levels as Hermes' Desktop offers them (below) |
 | `commands.catalog` | the composer's `/` menu |
 | `image.attach_bytes`, `file.attach { data_url }` (any file: Hermes stages it for the agent) | `attachments`, `files` |
 | an answer's `MEDIA:/absolute/path` lines; a remote image `![](https://…)` | `media`, fetched through the dashboard's file route with the connection's credential |
@@ -619,6 +619,17 @@ questions are asked again (`open_requests`). Hermes restarted meanwhile (another
 the turn finished meanwhile is what Hermes stored after this message, never an earlier one; nothing there ends it as
 interrupted. The connection closed here
 (Reconnect, switched off, changed, removed) ends every answer still being written, with why: none is left waiting.
+
+**Thinking levels, as Hermes' Desktop offers them.** Each model's own: none for a model that does not think
+(`reasoning: false`; a model the catalog does not describe is assumed to think, as Hermes does); Off unless the catalog says
+thinking is mandatory (`can_disable_reasoning: false`); then the model's declared levels (`reasoning_efforts`, an explicit
+declaration in Hermes' config or managed catalog), in ladder order, else Hermes' whole ladder - Minimal, Low, Medium, High,
+Extra High, Max, Ultra (Max and Ultra from Hermes 0.21.6; an older Hermes refuses them, so its ladder stops at Extra High) -
+and Persistent only where the model offers it (`persistent_reasoning`, Hermes 1.0). The chat's own model is the one Hermes'
+session info names (its provider found by slug, display name or alias, as the Desktop finds it), else its stored row's. A
+level its route sends as another shows both, as the Desktop's pill and menu do: Ultra->Max, "Sends Max on this route"; a
+level the model doesn't list marks the one its route sends. A change is answered with Hermes' session info at once, and a
+chat open on it follows Hermes' later session info live.
 
 **What stops it, and what never does.** A backend slow, restarting or overloaded - its status page answering 5xx, 408 or
 429 (its `Retry-After` honoured, at most 5 min), stalling midway, resetting, or, from an address that answered as this

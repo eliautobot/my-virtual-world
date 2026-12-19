@@ -37,6 +37,9 @@ export async function startFakeHermes({ token = 'hermes-session-token', mode = '
     // methods: extra gateway methods a test adds ({ name: (params, conn) => result })
     // noReady: a socket accepted but never told gateway.ready (Hermes' gateway restarting behind its web server)
     httpFault: null, appSilent: false, callDelay: null, refreshDelay: 0, serial: false, methods: null, noReady: false,
+    // as a newer Hermes: modelOptions (its model.options answer), levels (the reasoning levels it takes), wireFor(level)
+    // (the level its route sends — told in session.info after a change, as Hermes does), sessionInfo (provider/model it reports)
+    modelOptions: null, levels: null, wireFor: null, sessionInfo: null,
     // its Bot Desktop (one for the test, whatever the profile): as Hermes' tools/bot_desktop + tui_gateway/methods_display —
     // its lease (who may type), single-use 30 s tickets for /api/display/ws, the streams open on it and what they sent
     display: { installed: true, running: false, lease: { holder: 'agent', viewer_id: null, epoch: 0, reason: '' }, tickets: new Map(), streams: new Set(), input: [], closes: [], calls: [] },
@@ -293,14 +296,14 @@ export async function startFakeHermes({ token = 'hermes-session-token', mode = '
       const id = `20261017_${String(f.sessions.size + 1).padStart(6, '0')}`, sid = b64url(crypto.randomBytes(4));
       f.sessions.set(id, { id, profile: p.profile || 'default', source: p.source || 'tui', title: '', messages: [], started: Date.now() / 1000, last: Date.now() / 1000, model: p.model || null, effort: p.reasoning_effort || null });
       f.live.set(sid, { sid, key: id, conn, running: false, queue: [] });
-      return { session_id: sid, stored_session_id: id, message_count: 0, messages: [], info: { model: 'stub-1', lazy: true } };
+      return { session_id: sid, stored_session_id: id, message_count: 0, messages: [], info: { ...(f.sessionInfo || { model: 'stub-1' }), lazy: true } };
     }
     if (method === 'session.resume') {
       const s = f.sessions.get(p.session_id);
       if (!s) throw err(4001, 'session not found');
       let l = [...f.live.values()].find(x => x.key === s.id);
       if (l) l.conn = conn; else { l = { sid: b64url(crypto.randomBytes(4)), key: s.id, conn, running: false, queue: [] }; f.live.set(l.sid, l); }
-      return { session_id: l.sid, resumed: s.id, message_count: s.messages.length, messages: [], info: {}, running: l.running, open_requests: l.pendingAsk ? [{ id: l.pendingAsk.id, method: l.pendingAsk.method, params: { session_id: l.sid, ...l.pendingAsk.params } }] : [] };
+      return { session_id: l.sid, resumed: s.id, message_count: s.messages.length, messages: [], info: { ...(f.sessionInfo || {}) }, running: l.running, open_requests: l.pendingAsk ? [{ id: l.pendingAsk.id, method: l.pendingAsk.method, params: { session_id: l.sid, ...l.pendingAsk.params } }] : [] };
     }
     const l = p.session_id ? f.live.get(p.session_id) : null;
     // (as Hermes: a session's goal, loop and heartbeat, every change sent as an event)
@@ -362,6 +365,7 @@ export async function startFakeHermes({ token = 'hermes-session-token', mode = '
       for (const x of f.live.values()) if (x.pendingAsk && (method === 'request.answer' ? x.pendingAsk.id === p.id : x.sid === p.session_id)) { const a = x.pendingAsk; x.pendingAsk = null; x.conn.open.delete(a.id); a.resolve(method === 'request.answer' ? p.result : { choice: p.choice }); return method === 'request.answer' ? { status: 'ok' } : { resolved: 1 }; }
       return method === 'request.answer' ? { status: 'expired' } : { resolved: 0 };
     }
+    if (method === 'model.options' && f.modelOptions) return f.modelOptions;
     if (method === 'model.options') return { model: 'stub-1', provider: 'custom', providers: [{ slug: 'custom', name: 'Custom', is_current: true, models: ['stub-1', 'stub-2'], capabilities: { 'stub-1': { reasoning: false }, 'stub-2': { reasoning: true, can_disable_reasoning: true } } }] };
     if (method === 'commands.catalog') {
       f.catalogs = (f.catalogs || 0) + 1;
@@ -446,8 +450,12 @@ export async function startFakeHermes({ token = 'hermes-session-token', mode = '
     }
     if (method === 'config.set') {
       f.configSets = (f.configSets || []).concat([{ ...p }]);
-      if (p.key === 'reasoning' && !['none', 'minimal', 'low', 'medium', 'high', 'xhigh'].includes(p.value)) throw err(4002, `unknown reasoning level ${p.value}`);
+      if (p.key === 'reasoning' && !(f.levels || ['none', 'minimal', 'low', 'medium', 'high', 'xhigh']).includes(p.value)) throw err(4002, `unknown reasoning level ${p.value}`);
       if (p.key === 'reasoning' && l) l.reasoning = p.value;
+      // (as Hermes: the session's info follows a change — its level, and the level its route sends)
+      // (before its answer, as Hermes' _set_reasoning emits session.info then answers)
+      if (p.key === 'reasoning' && l && (f.wireFor || f.sessionInfo)) l.conn.send({ jsonrpc: '2.0', method: 'event', params: { type: 'session.info', session_id: l.sid,
+        payload: { ...(f.sessionInfo || {}), reasoning_effort: p.value, reasoning_effort_wire: p.value === 'none' ? '' : (f.wireFor ? f.wireFor(p.value) : p.value) } } });
       // (as Hermes: a word that is not on/off toggles this session's YOLO)
       if (p.key === 'yolo' && l) { l.yolo = ['1', 'on', 'true'].includes(p.value) ? true : ['0', 'off', 'false'].includes(p.value) ? false : !l.yolo; return { key: 'yolo', value: l.yolo ? '1' : '0', scope: 'session' }; }
       return { key: p.key, value: String(p.value).split(' ')[0], scope: p.scope || 'session' };
@@ -490,7 +498,10 @@ export async function startFakeHermes({ token = 'hermes-session-token', mode = '
       if (fr.type === 'message.complete') break;
       if (fr.type === 'message.delta') answer += fr.payload.text || '';
       // (the recording's own stored session id is this session's here)
-      ev(l, fr.type, fr.type === 'session.info' && fr.payload.stored_session_id ? { ...fr.payload, stored_session_id: l.key } : fr.payload);
+      // (as Hermes: a turn's session.info tells the session as it is now — its model and the level chosen here, and the level
+      //  its route sends — not the recording's)
+      const now = fr.type === 'session.info' ? { ...(f.sessionInfo || {}), ...(l.reasoning ? { reasoning_effort: l.reasoning, reasoning_effort_wire: l.reasoning === 'none' ? '' : (f.wireFor ? f.wireFor(l.reasoning) : l.reasoning) } : {}) } : {};
+      ev(l, fr.type, fr.type === 'session.info' ? { ...fr.payload, ...now, ...(fr.payload.stored_session_id ? { stored_session_id: l.key } : {}) } : fr.payload);
       if (slow) await sleep(60);
     }
     if (name === 'think' && !/\[\[think/.test(text)) answer = `Stub answer to: ${text.replace(/\[\[[^\]]*\]\]/g, '').trim()}`;

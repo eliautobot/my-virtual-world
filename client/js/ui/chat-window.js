@@ -1454,6 +1454,25 @@ export function create(a, mgr, o = {}) {
 
   function curModel() { return ['openclaw','agent-zero','nanobot'].includes(W.can?.kind) && W.session && W.prov ? W.prov.model : W.session ? W.session.model : W.pending.model; }
   function curEffort() { return W.can?.kind === 'openclaw' && W.session && W.prov ? W.prov.effort : W.session ? W.session.effort : W.pending.effort; }
+  /** The picker's row for a model id: exact, else — a provider session telling its model by its own names (Hermes: the
+   *  bare model, and a provider the picker may know under another name) — that model's row whose provider is the one it
+   *  named (slug, display name or alias, as Hermes' Desktop matches it), else the default's provider, else the first. */
+  function modelEntry(mid) {
+    const list = W?.models?.models;
+    if (!mid || !Array.isArray(list)) return null;
+    const exact = list.find(x => x.id === mid);
+    if (exact) return exact;
+    const p = W.prov, own = !!p && mid === p.model;
+    const name = own && p.modelName ? p.modelName : (String(mid).includes(':') ? null : String(mid));
+    const same = name ? list.filter(x => x.model === name) : [];
+    if (!same.length) return null;
+    const rows = Array.isArray(W.models.providers) ? W.models.providers : [], want = own ? p.provider : null;
+    const named = slug => { const r = rows.find(x => x.slug === slug); return !!want && (slug === want || (!!r && (r.name === want || (r.aliases || []).includes(want)))); };
+    const def = list.find(x => x.id === W.models.default);
+    return same.find(x => named(x.provider)) || (def && same.find(x => x.provider === def.provider)) || same[0];
+  }
+  /** The level a provider's route actually sends for the chosen one, where it differs (Hermes: "ultra" sends "max"). */
+  function effortWire(v) { const w = W?.prov?.effortWire; return w && v && W.prov.effort === v && w !== v ? w : null; }
   /** Work or Life (CHAT.md §13): the chat's own, else the agent's default; null when this chat has neither. */
   function curMode() { return W?.can?.modes ? ((W.session ? W.session.mode : W.pending.mode) || W.can.modes.default) : null; }
   async function setChatMode(m) {
@@ -1470,11 +1489,14 @@ export function create(a, mgr, o = {}) {
   async function setPref(k, v) {
     if (W.session) {
       const target = W.session.id;
-      try { await prefs(W.session, { [k]: v }); } catch (e) { return app.toast?.(e.message, 'bad'); }
-      // (the provider's session took it at once: what it was read to have is that now — null, the default again)
+      let r;
+      try { r = await prefs(W.session, { [k]: v }); } catch (e) { return app.toast?.(e.message, 'bad'); }
+      // (the provider's session took it at once: what it was read to have is that now — null, the default again — and what
+      //  it says it runs on after it (Hermes: the level its route sends for it), where it says so)
       if (W?.session?.id !== target) return;
       W.pending[k] = null;
-      if (W.prov && (k === 'model' || k === 'effort')) W.prov = { ...W.prov, [k]: v || null };
+      const told = r?.prov && (k !== 'effort' || r.prov.effort === (v || null)) ? r.prov : null;
+      if ((W.prov || told) && (k === 'model' || k === 'effort')) W.prov = { ...(W.prov || {}), [k]: v || null, ...(k === 'effort' ? { effortWire: null } : { modelName: null, provider: null }), ...(told || {}) };
     } else W.pending[k] = v;
     paintComposer();
   }
@@ -1530,7 +1552,7 @@ export function create(a, mgr, o = {}) {
     const m = W.models;
     if (W.modelError) return popup(anchor, [{ label: W.modelError, disabled: true }, { label: 'Retry', run: () => loadModels(W.token) }]);
     if (!Array.isArray(m?.models) || (!m.models.length && W.can?.kind !== 'openclaw')) return popup(anchor, [{ label: m ? 'No other models here' : 'Loading the models…', disabled: true }]);
-    const cur = curModel() || W.prov?.model || m.default, price = x => (x.priceIn !== undefined ? `$${x.priceIn} / $${x.priceOut} per M tokens` : '');
+    const cur0 = curModel() || W.prov?.model || m.default, cur = modelEntry(cur0)?.id || cur0, price = x => (x.priceIn !== undefined ? `$${x.priceIn} / $${x.priceOut} per M tokens` : '');
     const row = x => `<button type="button" class="cw-pi${x.id === cur ? ' on' : ''}${x.unavailable ? ' off' : ''}" data-model="${esc(x.id)}" role="option">
       <span class="cw-pi-l">${esc(x.label || x.id)}${x.id === m.default ? ' <em>default</em>' : ''}</span>
       <span class="cw-pi-s">${[x.unavailable ? `<span class="cw-pi-warn">${esc(notNow(x.unavailable))}</span>` : '', x.images ? '👁 images' : '', x.files ? '📄 files' : '', price(x), x.context ? `${kTok(x.context)} context` : ''].filter(Boolean).join(' · ')}</span>${x.id === cur ? '<span class="cw-pi-ok">✓</span>' : ''}</button>`;
@@ -1553,13 +1575,29 @@ export function create(a, mgr, o = {}) {
    *  world's (off, low, medium, high). */
   function efforts() {
     const mid = curModel() || W?.prov?.model || W?.models?.default;
-    const mm = W?.models?.models?.find(x => x.id === mid);
+    const mm = modelEntry(mid);
+    // (Hermes names each model's own levels as its Desktop offers them — Off, then the model's declared levels or Hermes'
+    //  whole ladder — and none at all for a model that does not think)
+    const hl = W.can?.kind === 'hermes' ? (mm && Array.isArray(mm.effort) ? mm.effort : Array.isArray(W.models?.fallbackEffort) ? W.models.fallbackEffort : null) : null;
+    if (hl) {
+      // (a model the catalog does not describe: Hermes' Desktop assumes it thinks — Off and the whole ladder of that Hermes)
+      if (!hl.length) return [];
+      return [['', 'Default', 'Hermes\' own setting'], ...hl.map(x => [x.id, x.label || cap1(x.id), x.id === 'none' ? 'Thinking off' : ''])];
+    }
     if (!mm || !Array.isArray(mm.effort) || !mm.effort.length) return W.can?.kind === 'openclaw' ? [] : EFFORT;
     return [['', 'Default', mm.effortDefault ? `The model's own: ${mm.effortDefault}` : 'The model\'s own'], ...mm.effort.map(x => [x.id, cap1(x.label || x.id), x.description || (x.id === 'off' ? 'Answers at once' : '')])];
   }
   function effortMenu(anchor) {
-    const cur = curEffort() || W.prov?.effort || '';
-    popup(anchor, efforts().map(([v, l, s]) => ({ label: l, sub: s, on: v === cur, run: () => setPref('effort', v || null) })), { cls: 'cw-pop-effort' });
+    const list = efforts(), cur = checkedEffort(curEffort() || W.prov?.effort || '', list);
+    const name = v => list.find(x => x[0] === v)?.[1] || cap1(v);
+    popup(anchor, list.map(([v, l, s]) => { const w = effortWire(v); return { label: l, sub: w ? `Sends ${name(w)} on this route` : s, on: v === cur, run: () => setPref('effort', v || null) }; }), { cls: 'cw-pop-effort' });
+  }
+  /** The level to show as chosen: the chosen one, or — one this model doesn't list, which its route sends as one it does —
+   *  that one (as Hermes' Desktop checks it). */
+  function checkedEffort(v, list) {
+    if (!v || list.some(x => x[0] === v)) return v;
+    const w = W?.prov?.effortWire;
+    return w && W.prov.effort === v && list.some(x => x[0] === w) ? w : v;
   }
   function paintCtx(caps) {
     const b = $w('.cw-ctx'), u = W.usage, pct = pctOf(u);
@@ -2315,14 +2353,16 @@ export function create(a, mgr, o = {}) {
     mb.classList.toggle('hidden', !caps.models);
     const mid = curModel() || W.prov?.model || W.models?.default || '';
     // (the agent's default while the provider cannot run it: the button says so)
-    const mun = W.models?.models?.find(x => x.id === mid)?.unavailable;
+    const mrow = modelEntry(mid), mun = mrow?.unavailable;
     mb.title = mun ? `Model · ${notNow(mun)}` : 'Model';
-    mb.querySelector('.cw-tool-lb').textContent = mid ? (W.models?.models?.find(x => x.id === mid)?.label || mid).replace(/^[\w-]+\//, '').slice(0, 28) : 'Model';
+    mb.querySelector('.cw-tool-lb').textContent = mid ? (mrow?.label || mid).replace(/^[\w-]+\//, '').slice(0, 28) : 'Model';
     const eb = $w('.cw-effort');
     eb.classList.toggle('hidden', !caps.effort || !efforts().length);
-    const ef = curEffort() || W.prov?.effort || null;
-    eb.querySelector('.cw-tool-lb').textContent = efforts().find(x => x[0] === (ef || ''))?.[1] || 'Default';
-    eb.classList.toggle('on', !!ef && ef !== 'off');
+    const ef = curEffort() || W.prov?.effort || null, elist = efforts(), shown = checkedEffort(ef || '', elist);
+    const ename = v => elist.find(x => x[0] === v)?.[1], ew = effortWire(ef);
+    // (a level the route sends as another, both, as Hermes' Desktop's pill shows it: "Ultra→Max")
+    eb.querySelector('.cw-tool-lb').textContent = ew && ename(ef) && ename(ew) ? `${ename(ef)}→${ename(ew)}` : ename(shown || '') || 'Default';
+    eb.classList.toggle('on', !!ef && ef !== 'off' && ef !== 'none');
     paintCtx(caps);
     const cm = curMode(), mw = $w('.cw-cmode');
     mw.classList.toggle('hidden', !cm);
@@ -2735,6 +2775,8 @@ export function create(a, mgr, o = {}) {
       openChat: id => pick(W.agentId, id),
       openChats: () => { toggleSide(true); setView('chats'); },
       usage: u => { W.usage = u; paintComposer(); },
+      /** The provider session's own model and thinking, as it tells them (Hermes' session info). */
+      prov: x => { if (!W) return; W.prov = { ...(W.prov || {}), ...x }; paintComposer(); },
       reload: async () => { await loadHistory(); if (W) paintThread(); },
       /** The window's own element (what a view draws again in it stays in it: another window may show the same view). */
       root: () => W.el,

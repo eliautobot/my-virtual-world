@@ -4,7 +4,7 @@
 // a thinking or a text section begins, each tool call with Hermes' own arguments and result, its status lines, its todo
 // list — so the chat window's Hermes view lays the turn out in Hermes' order. Each operation is rebuilt here from a
 // whitelist, field by field, length-limited (the provider bus's rule: nothing else a provider sends travels further).
-const OPS = new Set(['seg', 'tool', 'status', 'todo', 'ask', 'title', 'side', 'control']);
+const OPS = new Set(['seg', 'tool', 'status', 'todo', 'ask', 'title', 'side', 'control', 'info']);
 const ASKS = new Set(['clarify', 'secret', 'sudo']);
 const SIDES = { 'btw.complete': 'btw', 'background.complete': 'bg', 'review.summary': 'review' };
 const TODO = new Set(['pending', 'in_progress', 'completed', 'cancelled']);
@@ -52,6 +52,12 @@ export function nativeOp(v) {
     return clean({ op: 'side', kind: v.kind, id: s(v.id, 80), question: s(v.question, 2000), text: typeof v.text === 'string' ? v.text.slice(0, 40000) : '' });
   }
   if (v.op === 'status') return clean({ op: 'status', kind: s(v.kind, 40), text: s(v.text, 300) || '' });
+  // (a session's model and thinking as Hermes' session info tells them: the picker's id, Hermes' own names, the level and
+  //  the level its route sends)
+  if (v.op === 'info') {
+    const lvl = x => (typeof x === 'string' && /^[a-z][a-z0-9_-]{0,23}$/.test(x) ? x : null);
+    return { op: 'info', model: s(v.model, 300) || null, modelName: s(v.modelName, 300) || null, provider: s(v.provider, 300) || null, effort: lvl(v.effort), effortWire: lvl(v.effortWire) };
+  }
   if (v.op === 'todo') {
     const items = (Array.isArray(v.items) ? v.items : []).slice(0, 50).filter(x => x && typeof x.text === 'string' && x.text)
       .map(x => ({ text: x.text.slice(0, 300), status: TODO.has(x.status) ? x.status : 'pending' }));

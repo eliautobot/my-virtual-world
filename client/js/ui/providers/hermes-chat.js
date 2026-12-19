@@ -982,6 +982,8 @@ export function onSide(m, ctx) {
   const ev = m.side;
   // (its goal, loop or heartbeat changed: the status stack follows)
   if (ev && ev.op === 'control') { setControl(m.session, ev.control); if (ctx) ctx.paint(); return; }
+  // (the session's model and thinking as Hermes' session info tells them — its Desktop's pill and menu follow at once)
+  if (ev && ev.op === 'info') { ctx?.prov?.({ model: ev.model, modelName: ev.modelName, provider: ev.provider, effort: ev.effort, effortWire: ev.effortWire }); return; }
   if (!ev || ev.op !== 'side' || !String(ev.text || '').trim()) return;
   // (what Hermes' self-improvement review saved after a turn: its own line, as Desktop's memory-write row)
   if (ev.kind === 'review') { addNote(ctx, { text: ev.text.trim(), kind: 'review' }, m.session); return; }

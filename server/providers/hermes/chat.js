@@ -16,7 +16,7 @@ import { displayPage } from '../../chat/scrollback.js';
 import { pageMessages } from '../../chat/history-pages.js';
 import { nativeBytes, fileEcho } from '../file-drop.js';
 import path from 'node:path';
-import { RunTranslator, approvalOf, questionsOf, answerFor, DECISION_TO_CHOICE, historyOf, modelsOf, sessionOf, commandsOf, parseModelRef, stepsOf } from './translate.js';
+import { RunTranslator, approvalOf, questionsOf, answerFor, DECISION_TO_CHOICE, historyOf, modelsOf, sessionOf, commandsOf, parseModelRef, stepsOf, modelRef } from './translate.js';
 import { nativeCall, nativeResult, sideOf, controlOf } from './native.js';
 
 export const LAZY = '@new';
@@ -39,6 +39,14 @@ const TURN_EVENTS = new Set(['message.start', 'message.delta', 'message.interim'
 const fail = (code, message, extra = {}) => Object.assign(new Error(message), { code, ...extra });
 const IMAGE = /^image\/(png|jpe?g|gif|webp|bmp)$/i;
 
+/** Hermes' session info (and, where it has none, the stored row: its model, the provider it was billed to) as the page gets
+ *  it: the picker's id where the provider is known, the model and provider by Hermes' own names, the level ("none" off) and
+ *  the level its route sends where Hermes said. */
+function infoView(i, row) {
+  const name = i.model || (row && row.model ? String(row.model) : ''), provider = i.model ? (i.provider || '') : (row && row.billing_provider ? String(row.billing_provider) : '');
+  return { model: name ? (provider ? modelRef(provider, name) : name) : null, modelName: name || null, provider: provider || null,
+    effort: i.effort ? i.effort : null, effortWire: i.effort && i.wire ? i.wire : null };
+}
 export class LinkChat {
   /** @param {import('./link.js').HermesLink} link  @param {{ emit: (e: object) => void, kind: string }} o */
   constructor(link, { emit, kind }) {
@@ -55,6 +63,7 @@ export class LinkChat {
     this.renamed = new Map();    // a stored key → the id Hermes continued it under (a compaction rotated it)
     this.usage = new Map();      // stored key → { used, size }: its context use, as its latest turn reported it
     this.downTimer = null; this.seq = 0;
+    this.infos = new Map();            // stored key → { provider, model, effort, wire }: Hermes' live session info, last told
     this.transcripts = new Map();      // stored key → { mark, at, sid, gsid, live, chars }: its live transcript, last read
     this.transcriptReads = new Map();  // stored key → { mark, promise }: the read under way
   }
@@ -67,6 +76,7 @@ export class LinkChat {
     const r = await l.request('session.resume', { session_id: this.renamed.get(key) || key, profile, lazy: true, omit_messages: true });
     if (!r || !r.session_id) throw fail('provider_error', 'Hermes did not open the session');
     this.bind(key, String(r.session_id), profile);
+    if (r.info && typeof r.info === 'object') this.noteInfo(key, r.info);
     if (r.todo_state && Array.isArray(r.todo_state.todos)) this.todos.set(key, { steps: stepsOf(r.todo_state.todos), revision: r.todo_state.revision });
     return String(r.session_id);
   }
@@ -97,7 +107,7 @@ export class LinkChat {
    *  being written here ends now, with why — never left waiting. */
   close(why) {
     clearTimeout(this.downTimer); this.downTimer = null;
-    this.transcripts?.clear(); this.transcriptReads?.clear();
+    this.transcripts?.clear(); this.transcriptReads?.clear(); this.infos?.clear();
     for (const [, r] of this.runs) if (!r.ended) r.tr.end('interrupted', { error: why });
     for (const [key, o] of this.foreign) { o.tr.end('interrupted', { error: why }); this.foreign.delete(key); }
   }
@@ -135,6 +145,24 @@ export class LinkChat {
   }
 
   // ---------------------------------------------------------------- events
+  /** Hermes' session info for a chat (session.info, session.resume's info): the model and provider the session runs on,
+   *  its thinking level ("" its default, "none" off) and the level its route actually sends (reasoning_effort_wire — "ultra"
+   *  sends "max" on most routes), as its Desktop shows them. Only what Hermes said is kept; a field it left out stays. */
+  noteInfo(key, p) {
+    if (!key || !p || typeof p !== 'object') return;
+    const infos = this.infos || (this.infos = new Map());
+    const was = infos.get(key) || {}, s = v => typeof v === 'string' ? v.slice(0, 200) : undefined;
+    const next = { provider: s(p.provider) ?? was.provider, model: s(p.model) ?? was.model,
+      effort: s(p.reasoning_effort) ?? was.effort, wire: s(p.reasoning_effort_wire) ?? was.wire };
+    // (a new level not yet stamped by Hermes: its old wire level no longer applies)
+    if (s(p.reasoning_effort) !== undefined && s(p.reasoning_effort_wire) === undefined && next.effort !== was.effort) next.wire = undefined;
+    infos.delete(key); infos.set(key, next);
+    if (infos.size > 500) infos.delete(infos.keys().next().value);
+    // (a chat open on it follows at once, as Hermes' Desktop does: the model, the level, the level its route sends)
+    if (['provider', 'model', 'effort', 'wire'].some(k => next[k] !== was[k])) {
+      try { this.emit({ kind: this.kind, connectionId: this.link.connectionId, sessionKey: key, type: 'session.native', ev: { op: 'info', ...infoView(next, null) } }); } catch { /* the bus refused it */ }
+    }
+  }
   onEvent(evt) {
     const p = evt.payload || {};
     if (evt.type === 'session.info' && p.stored_session_id) {
@@ -146,6 +174,7 @@ export class LinkChat {
     if (evt.type === 'approval.cancelled') { for (const id of Array.isArray(p.request_ids) ? p.request_ids : []) this.cancelled(String(id), p.reason, true); return; }
     const key = this.byLive.get(String(evt.session_id || ''));
     if (!key) return;
+    if (evt.type === 'session.info') this.noteInfo(key, p);
     // (a side question or a background task the chat started, answered: the session's, whatever turn runs)
     const side = sideOf(evt);
     if (side) { try { this.emit({ kind: this.kind, connectionId: this.link.connectionId, sessionKey: key, type: 'session.native', ev: side }); } catch { /* the bus refused it */ } return; }
@@ -261,6 +290,7 @@ export class LinkChat {
       if (!c || !c.session_id || !c.stored_session_id) throw fail('provider_error', 'Hermes did not make the session');
       key = String(c.stored_session_id); sid = String(c.session_id);
       this.bind(key, sid, profile);
+      if (c.info && typeof c.info === 'object') this.noteInfo(key, c.info);
       this.prefs.set(key, { model: p.model || null, effort: p.effort || null });
     } else {
       sid = await this.liveFor(key, profile);
@@ -450,6 +480,15 @@ export class LinkChat {
     reads.set(key, entry);
     try { return await promise; } finally { if (reads.get(key) === entry) reads.delete(key); }
   }
+  /** The session's own model and thinking as the chat window shows them: from Hermes' live session info (its provider and
+   *  model, level and the level its route sends) where this connection has it, else from its stored row (the model, the
+   *  provider it was billed to). `model` is the picker's id (provider:model) where the provider is known; `modelName` and
+   *  `provider` let the page find the picker's row by Hermes' own names for it (slug, display name, aliases). */
+  sessionInfo(key, row) {
+    const i = (this.infos && this.infos.get(key)) || {};
+    if (!row && !i.model) return null;
+    return infoView(i, row);
+  }
   /** The session's history as the chat window draws it (Hermes' stored messages: its record), with its context use, model
    *  and the agent's todo list. */
   async history({ agentKey, sessionKey, historyPage, page }) {
@@ -505,7 +544,7 @@ export class LinkChat {
     const todo = this.todos.get(sessionKey);
     const messages = historyOf(rows, { visible });
     return { ...(page && !historyPage ? displayPage(messages, page) : pageMessages(messages, historyPage)), authoritative: true, ...(used ? { usage: used } : {}),
-      session: s ? { model: s.model ? String(s.model) : null, effort: null } : null, running,
+      session: this.sessionInfo(sessionKey, s), running,
       ...(todo && todo.steps.length ? { plan: { steps: todo.steps, markdown: '', ...(Number.isInteger(todo.revision) ? { revision: todo.revision } : {}) } } : {}),
       planCan: { refresh: false, dismiss: false } };
   }
@@ -548,7 +587,7 @@ export class LinkChat {
   async models({ agentKey, sessionKey }) {
     const live = sessionKey && sessionKey !== LAZY ? this.live.get(sessionKey) : null;
     const r = await this.link.request('model.options', { profile: String(agentKey || ''), ...(live && live.gen === this.link.gen ? { session_id: live.sid } : {}) }, { timeoutMs: 45000 });
-    return modelsOf(r);
+    return modelsOf(r, { version: this.link.info && this.link.info.version });
   }
   /** The agent's stored sessions on Hermes, newest first — from every channel (its Desktop, Telegram…), not its scheduled
    *  jobs' — for whoever manages the provider. */
@@ -565,6 +604,9 @@ export class LinkChat {
     if (model || effort) {
       const sid = await this.liveFor(sessionKey, profile);
       await this.prefsFor(sessionKey, sid, profile, model || null, effort || null);
+      // (Hermes tells the session's info before it answers a change — its model, the level and the level its route sends:
+      //  the page shows them at once, as its Desktop does)
+      return { ok: true, session: this.sessionInfo(sessionKey, null) };
     }
     return { ok: true };
   }
