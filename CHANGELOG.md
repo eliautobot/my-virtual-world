@@ -2,6 +2,27 @@
 
 My Virtual World, the self-hosted release (release 2). Release 1 was My Virtual World 1.0.
 
+## v4.6.3 (2026-12-20)
+
+**My Virtual World 4.6.3 · Start a Hermes chat directly in your world**
+
+### New chats
+
+Some Hermes servers let you continue a chat from Hermes Desktop but rejected a new one with `invalid_params`. You can now start a chat with a Hermes agent in your world and send the first message with your chosen model and thinking level. You don't need to open Desktop first.
+
+### Edit, regenerate and answer prompts
+
+- Edit a message or regenerate an answer. The app waits for Hermes to confirm where the new turn should start. If the conversation changed in the meantime, it stops instead of adding a duplicate message.
+- Choose Allow or Deny on a tool request, or answer a question. The response goes to the turn that asked. After a reconnect, only prompts that Hermes still considers open are restored.
+
+The app checks which session protocol the server offers on every connection, just as Hermes Desktop does. Older servers keep their existing request format. There is no new setting to choose.
+
+### Updating from 4.6.2
+
+Back up your world and installation key before upgrading. With the default version 4 image, run `docker compose pull` and then `docker compose up -d`. To pin the release, use `ghcr.io/eliautobot/my-virtual-world:4.6.3`. For native installations see the [update guide](https://github.com/eliautobot/my-virtual-world/blob/v4.6.3/docs/INSTALL.md#updating-1). Refresh open tabs after the server is ready. No world reset or database change is required.
+
+The self-hosted software remains under PolyForm Noncommercial 1.0.0. See [Licensing](https://github.com/eliautobot/my-virtual-world/blob/v4.6.3/docs/LICENSING.md) for separate asset terms.
+
 ## v4.6.2 (2026-12-19)
 
 **My Virtual World 4.6.2 · Each Hermes model's own thinking levels**

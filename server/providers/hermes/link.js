@@ -105,6 +105,7 @@ export class HermesLink {
     this.verified = null;      // (the settings key under which this address last answered as Hermes)
     this.lastIn = 0; this.lastWire = 0;   // (when Hermes' own last frame came; when anything at all came on the socket)
     this.info = null;          // the backend's /api/status: its version, whether it asks for sign-in, its profiles
+    this.canonical = false; this.clarifyBatch = false;
     this.serverRequests = [];  // what Hermes says it may ask this client (client.capabilities)
   }
   get connected() { return this.status.state === 'connected' && this.ready; }
@@ -415,12 +416,14 @@ export class HermesLink {
    * restarted meanwhile (another replay epoch): its numbers start again, nothing can be fetched — { reset: true }.
    * Resolves { count, truncated, open } (open: Hermes' requests still waiting for an answer).
    */
-  async replay(sid) {
+  async replay(sid, { profile, replayEpoch } = {}) {
     sid = String(sid);
     const last = this.seen.get(sid) ?? 0;
     try {
-      const r = await this.rpc('session.events.since', { session_id: sid, last_seen: last }, { timeoutMs: 20000 });
-      if (r && r.epoch && this.epoch && r.epoch !== this.epoch) { this.epoch = r.epoch; this.seen.clear(); this.release(sid); return { reset: true }; }
+      // A canonical epoch belongs to one session, not to gateway.ready.
+      const cursor = this.canonical ? { profile, replay_epoch: replayEpoch, last_sequence: last } : { last_seen: last };
+      const r = await this.rpc('session.events.since', { session_id: sid, ...cursor }, { timeoutMs: 20000 });
+      if (!this.canonical && r && r.epoch && this.epoch && r.epoch !== this.epoch) { this.epoch = r.epoch; this.seen.clear(); this.release(sid); return { reset: true }; }
       let count = 0;
       for (const e of (r && Array.isArray(r.events) ? r.events : [])) {
         if (!e || !Number.isInteger(e.seq) || e.seq <= (this.seen.get(sid) ?? 0)) continue;
@@ -435,14 +438,19 @@ export class HermesLink {
   async onGatewayReady(p) {
     const gen = this.gen;
     // (Hermes restarted: its event numbers start again — none seen before can be fetched again)
-    if (this.epoch && p.replay_epoch && p.replay_epoch !== this.epoch) this.seen.clear();
+    if (this.canonical !== (p.session_authority === true) || (!this.canonical && this.epoch && p.replay_epoch && p.replay_epoch !== this.epoch)) this.seen.clear();
     this.epoch = p.replay_epoch || null;
+    let capabilities;
     try {
       // (Hermes fails every request it would send a client that never says it answers them)
       const r = await this.rpc('client.capabilities', { server_requests: true }, { timeoutMs: 10000 });
-      this.serverRequests = Array.isArray(r && r.server_requests) ? r.server_requests : [];
-    } catch { this.serverRequests = []; }
+      capabilities = r;
+    } catch { /* older servers can omit the capability exchange */ }
     if (gen !== this.gen) return;
+    // Desktop's per-socket handshake, including a relay that fell back to a legacy backend.
+    this.canonical = p.session_authority === true;
+    this.serverRequests = Array.isArray(capabilities?.server_requests) ? capabilities.server_requests : [];
+    this.clarifyBatch = this.canonical && capabilities?.canonical_clarify_batch === true;
     this.ready = true; this.recheckAttempt = 0;
     if (p.heartbeat === true) this.startHeartbeat();
     const v = this.info && this.info.version;
@@ -551,6 +559,7 @@ export class HermesLink {
   /** A JSON-RPC request to Hermes, once it is connected. */
   async request(method, params = {}, opts = {}) {
     await this.whenConnected(opts.waitMs);
+    if (opts.gen !== undefined && opts.gen !== this.gen) throw fail('not_connected', 'The Hermes connection changed. Check the chat before trying again.');
     return this.rpc(method, params, opts);
   }
   /** A REST call beside the socket: { status, json } (or the raw answer with raw: true). A refused access token is renewed once. */

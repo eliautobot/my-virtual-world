@@ -2,7 +2,7 @@
 // My Virtual Office. Copyright (c) 2026 My Virtual Office. Upstream: GNU AGPL-3.0. This edition: PolyForm Noncommercial 1.0.0 by permission (see LICENSE).
 // The chat over one Hermes connection (docs/features/agent-providers.md §9), inside the provider helper.
 // - A chat's session is a Hermes stored session (its id is the session key here). Hermes runs a turn in a *live* session
-//   of its backend process: made with session.create (a new chat: tagged source 'myvirtualworld', for the agent's
+//   of its backend process: made with session.create (a new chat: Desktop source 'gui' on an authority, for the agent's
 //   profile) or attached with session.resume (an existing one; it also brings this connection that session's events),
 //   again after every reconnect. Events name the live id; this keeps which stored session each is.
 // - A run is one message: prompt.submit. Hermes answers it at once (streaming), after the turn in progress (queued:
@@ -16,6 +16,8 @@ import { displayPage } from '../../chat/scrollback.js';
 import { pageMessages } from '../../chat/history-pages.js';
 import { nativeBytes, fileEcho } from '../file-drop.js';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { adopt, control, createParams, mutate, respond, submit } from './session-wire.js';
 import { RunTranslator, approvalOf, questionsOf, answerFor, DECISION_TO_CHOICE, historyOf, modelsOf, sessionOf, commandsOf, parseModelRef, stepsOf, modelRef } from './translate.js';
 import { nativeCall, nativeResult, sideOf, controlOf } from './native.js';
 
@@ -71,19 +73,47 @@ export class LinkChat {
   // ---------------------------------------------------------------- live sessions
   /** The live session for a stored one on this connection (attached once per socket: session.resume). */
   async liveFor(key, profile) {
+    await this.link.whenConnected?.();
     const l = this.link, have = this.live.get(key);
-    if (have && have.gen === l.gen) return have.sid;
-    const r = await l.request('session.resume', { session_id: this.renamed.get(key) || key, profile, lazy: true, omit_messages: true });
+    if (have && have.gen === l.gen) {
+      if (have.profile !== profile) throw fail('bad_request', 'This chat belongs to another Hermes profile.');
+      return have.sid;
+    }
+    const r = await this.resume(key, profile);
     if (!r || !r.session_id) throw fail('provider_error', 'Hermes did not open the session');
-    this.bind(key, String(r.session_id), profile);
+    this.bind(key, String(r.session_id), profile, r);
     if (r.info && typeof r.info === 'object') this.noteInfo(key, r.info);
     if (r.todo_state && Array.isArray(r.todo_state.todos)) this.todos.set(key, { steps: stepsOf(r.todo_state.todos), revision: r.todo_state.revision });
     return String(r.session_id);
   }
-  bind(key, sid, profile) {
+  resume(key, profile) {
+    const l = this.link;
+    return l.request('session.resume', { session_id: this.renamed.get(key) || key, profile,
+      ...(!l.canonical ? { lazy: true } : {}), omit_messages: true }, { gen: l.gen });
+  }
+  async create(profile, model, effort) {
+    const l = this.link;
+    const c = await l.request('session.create', createParams(l.canonical, SOURCE, profile, model ? parseModelRef(model) : null, effort), { gen: l.gen });
+    if (!c?.session_id || !c.stored_session_id) throw fail('provider_error', 'Hermes did not make the session');
+    const key = String(c.stored_session_id), sid = String(c.session_id);
+    this.bind(key, sid, profile, c);
+    if (c.info && typeof c.info === 'object') this.noteInfo(key, c.info);
+    this.prefs.set(key, { model: model || null, effort: effort || null });
+    return { key, sid };
+  }
+  bind(key, sid, profile, snapshot = {}) {
     const old = this.live.get(key);
+    if (old && old.profile !== profile) throw fail('bad_request', 'This chat belongs to another Hermes profile.');
     if (old) this.byLive.delete(old.sid);
-    this.live.set(key, { sid, profile, gen: this.link.gen });
+    const live = { sid, profile, gen: this.link.gen };
+    if (this.link.canonical) {
+      adopt(live, snapshot);
+      live.epoch = snapshot.replay_epoch;
+      live.promptFloor = snapshot.last_sequence;
+      this.notePending(key, live, snapshot.pending);
+      if (old?.epoch !== live.epoch) this.link.forget?.(sid);
+    }
+    this.live.set(key, live);
     this.byLive.set(sid, key);
   }
 
@@ -120,12 +150,29 @@ export class LinkChat {
     const oldSid = this.live.get(key)?.sid, canReplay = this.link.canReplay(oldSid);
     if (canReplay) this.link.holdFor(oldSid);
     let r;
-    try { r = await this.link.request('session.resume', { session_id: this.renamed.get(key) || key, profile, lazy: true, omit_messages: true }); }
+    try { r = await this.resume(key, profile); }
     catch (e) { if (canReplay) this.link.release(oldSid); throw e; }
-    if (r && r.session_id) this.bind(key, String(r.session_id), profile);
+    if (r && r.session_id) this.bind(key, String(r.session_id), profile, r);
+    const live = this.live.get(key);
+    if (this.link.canonical && r) {
+      // The snapshot, not a historical request frame, decides what is still waiting.
+      const open = Array.isArray(r.prompts) ? r.prompts : [];
+      for (const [id, ask] of this.asks) {
+        if (ask.promptId && runs.some(x => x.id === ask.runId) &&
+            !open.some(q => q.prompt_id === ask.promptId && q.execution_generation === ask.generation && q.kind === ask.method))
+          this.cancelled(id);
+      }
+      if (r.info) this.noteInfo(key, r.info);
+      for (const q of open) this.prompt(key, q.kind, q, live.active);
+    }
     let rp = null;
-    if (canReplay) { if (r && String(r.session_id) === String(oldSid)) rp = await this.link.replay(oldSid); else this.link.release(oldSid); }
-    if (r && r.running) {
+    if (canReplay) {
+      if (r && String(r.session_id) === String(oldSid) && this.link.canReplay(oldSid))
+        rp = await this.link.replay(oldSid, { profile, replayEpoch: live.epoch });
+      else this.link.release(oldSid);
+    }
+    if (r && (r.running || r.prompts?.length || (this.link.canonical && r.pending?.some?.(a =>
+        a.status === 'queued' && runs.some(x => x.admission === a.admission_id))))) {
       // (still answering: its questions still open are asked again)
       const open = new Map([...(Array.isArray(r.open_requests) ? r.open_requests : []), ...(rp && rp.open ? rp.open : [])].filter(q => q && q.id).map(q => [String(q.id), q]));
       for (const q of open.values()) this.onRequest({ id: q.id, method: q.method, params: q.params || {} }, { replay: true });
@@ -163,16 +210,68 @@ export class LinkChat {
       try { this.emit({ kind: this.kind, connectionId: this.link.connectionId, sessionKey: key, type: 'session.native', ev: { op: 'info', ...infoView(next, null) } }); } catch { /* the bus refused it */ }
     }
   }
+  // A burst of queued messages can become ONE turn. Only the owner's claim
+  // identifies which submissions actually ran together. A resumed snapshot can
+  // also restore a start that happened while this viewer was disconnected.
+  notePending(key, live, pending) {
+    if (!Array.isArray(pending)) return;
+    const started = pending.filter(a => a?.status === 'started' && !a.steering && a.execution_generation === live.generation);
+    live.active = started[0]?.admission_id;
+    if (!live.active) return;
+    for (const id of this.turns.get(key) || []) {
+      const run = this.runs.get(id);
+      if (!run?.admission || !started.some(a => a.admission_id === run.admission)) continue;
+      run.batch = live.active;
+      if (run.admission === live.active) run.started = true;
+    }
+  }
   onEvent(evt) {
     const p = evt.payload || {};
+    const key = this.byLive.get(String(evt.session_id || ''));
+    if (key && this.link.canonical) {
+      const live = this.live.get(key);
+      if (!live || live.gen !== this.link.gen || (evt.profile && evt.profile !== live.profile)) return;
+      // A receipt and its first events can share a WebSocket read. Correlate them
+      // *after* submit resolves, before presenting a card or finishing a run.
+      if (evt.admission_id) {
+        const runs = (this.turns.get(key) || []).map(id => this.runs.get(id));
+        const waiting = runs.find(r => r?.early);
+        if (waiting && !runs.some(r => r?.admission === evt.admission_id)) {
+          if (waiting.early.length >= 256 || (waiting.earlyBytes += JSON.stringify(evt).length) > 4194304)
+            waiting.overflow = true;
+          else waiting.early.push(evt);
+          return;
+        }
+      }
+      const session = evt.type === 'session.info' || evt.type === 'session.updated';
+      if (session && p.session_id && p.session_id !== live.sid) return;
+      const generation = evt.execution_generation ?? p.execution_generation;
+      const old = live.generation;
+      if (!adopt(live, p, generation, session)) return;
+      if (old !== live.generation) {
+        for (const [id, a] of this.asks) if (a.promptId && a.sid === live.sid && a.generation !== live.generation) this.cancelled(id);
+      }
+      if (evt.type === 'message.start') live.active = evt.admission_id;
+      if (evt.type === 'session.info') this.notePending(key, live, p.pending);
+      if (evt.type === 'approval.request' || evt.type === 'clarify.request') {
+        if (!(evt.seq <= live.promptFloor)) this.prompt(key, evt.type.split('.')[0], p, evt.admission_id || live.active);
+        return;
+      }
+      if (evt.type === 'approval.settled' || evt.type === 'clarify.settled') {
+        for (const [id, a] of this.asks) if (a.promptId && a.sid === live.sid && a.promptId === p.prompt_id &&
+            a.method + '.settled' === evt.type && a.generation === generation) {
+          // Hermes may broadcast settlement before answering our RPC. Only its receipt says who answered.
+          if (a.sending) a.settled = true; else this.cancelled(id);
+        }
+        return;
+      }
+    }
     if (evt.type === 'session.info' && p.stored_session_id) {
       // (a compaction continues the conversation under a new stored id: the chat keeps its own, Hermes' is followed)
-      const key = this.byLive.get(String(evt.session_id || ''));
       if (key && p.stored_session_id !== key && p.stored_session_id !== this.renamed.get(key)) this.renamed.set(key, String(p.stored_session_id));
     }
     if (evt.type === 'request.cancel') { this.cancelled(String(p.id || ''), p.reason); return; }
     if (evt.type === 'approval.cancelled') { for (const id of Array.isArray(p.request_ids) ? p.request_ids : []) this.cancelled(String(id), p.reason, true); return; }
-    const key = this.byLive.get(String(evt.session_id || ''));
     if (!key) return;
     if (evt.type === 'session.info') this.noteInfo(key, p);
     // (a side question or a background task the chat started, answered: the session's, whatever turn runs)
@@ -182,16 +281,27 @@ export class LinkChat {
     if (evt.type === 'session.control.update') { try { this.emit({ kind: this.kind, connectionId: this.link.connectionId, sessionKey: key, type: 'session.native', ev: { op: 'control', control: controlOf(p.control) } }); } catch { /* the bus refused it */ } return; }
     if (evt.type === 'todo.updated') this.todos.set(key, { steps: stepsOf(p.todos), revision: p.revision });
     if (!TURN_EVENTS.has(evt.type) && evt.type !== 'session.info') return;
-    const r = this.current(key, evt.type === 'message.start');
+    const admission = this.link.canonical && (evt.admission_id || p.admission_id);
+    if (admission && evt.type === 'message.complete') {
+      for (const id of this.turns.get(key) || []) {
+        const other = this.runs.get(id);
+        if (other?.batch === admission && other.admission !== admission) {
+          other.tr.ended = true;
+          this.finish(other, { type: 'run.end', status: p.status === 'error' ? 'error' : p.status === 'interrupted' ? 'stopped' : 'ok',
+            text: '', steered: true });
+        }
+      }
+    }
+    const r = this.current(key, evt.type === 'message.start', admission);
     if (r) { r.tr.feed(evt); return; }
     if (evt.type !== 'session.info') this.observe(key, evt);
   }
   /** The run Hermes' turn in a session belongs to: the one answering, or — a turn beginning — the next one waiting. */
-  current(key, starting) {
+  current(key, starting, admission) {
     const list = this.turns.get(key) || [];
     for (const id of list) {
       const r = this.runs.get(id);
-      if (!r || r.ended) continue;
+      if (!r || r.ended || (admission && r.admission && admission !== r.admission)) continue;
       if (r.started) return r;
       if (starting) { r.started = true; return r; }
       return null;
@@ -221,18 +331,38 @@ export class LinkChat {
     o.at = now;
     o.tr.feed(evt);
   }
+  /** Canonical approvals and single questions are events, not server RPCs. Use a local card id
+   *  so even equal remote prompt ids cannot collide with an RPC or another session's prompt. */
+  prompt(key, method, p, admission) {
+    const live = this.live.get(key);
+    if (!live || !['approval', 'clarify'].includes(method) || typeof p.prompt_id !== 'string' || !p.prompt_id ||
+        !Number.isSafeInteger(p.execution_generation) || p.execution_generation !== live.generation) return;
+    const run = this.current(key, false, admission);
+    if (!run || (admission && run.admission !== admission)) return;
+    for (const a of this.asks.values()) {
+      if (a.runId === run.id && a.sid === live.sid && a.promptId === p.prompt_id && a.method === method && a.generation === live.generation) {
+        a.gen = live.gen;
+        return;
+      }
+    }
+    const id = randomUUID();
+    const params = { ...p, session_id: live.sid, request_id: id };
+    if (method === 'clarify') params.questions = [{ qid: id, question: p.question, choices: p.choices, multi_select: p.multi_select }];
+    this.onRequest({ id, method, params }, { promptId: p.prompt_id, generation: live.generation, owner: run });
+  }
   /** A request from Hermes to this client. Returns undefined (answered later, by the person), or null (not answered
    *  here: Hermes is told so at once) — only in a session where we have a run; in another one it is left to Hermes' other
    *  clients. */
-  onRequest(rq, { replay = false } = {}) {
+  onRequest(rq, { replay = false, promptId, generation, owner } = {}) {
     const p = rq.params || {};
     const key = this.byLive.get(String(p.session_id || ''));
-    const r = key ? this.current(key, false) || (this.turns.get(key) || []).map(id => this.runs.get(id)).find(x => x && !x.ended) : null;
+    const r = key ? owner || this.current(key, false) || (this.turns.get(key) || []).map(id => this.runs.get(id)).find(x => x && !x.ended) : null;
     if (!r) return key && !ASKS.has(rq.method) ? null : undefined;
     if (!ASKS.has(rq.method)) return null;
     const id = String(rq.id);
-    if (this.asks.has(id) && !replay) return undefined;
-    this.asks.set(id, { runId: r.id, method: rq.method, params: p, gen: this.link.gen, sid: String(p.session_id || '') });
+    const prior = this.asks.get(id);
+    if (prior && (!replay || prior.runId !== r.id || prior.method !== rq.method || prior.promptId)) return undefined;
+    this.asks.set(id, { runId: r.id, method: rq.method, params: p, promptId, generation, gen: this.link.gen, sid: String(p.session_id || '') });
     if (rq.method === 'approval') {
       const a = approvalOf(rq);
       r.approvals.set(a.approvalId, id);
@@ -283,15 +413,9 @@ export class LinkChat {
     const profile = String(p.agentKey || '');
     if (!profile) throw fail('bad_request', 'Which agent?');
     let key = p.sessionKey && p.sessionKey !== LAZY ? String(p.sessionKey) : null, sid;
-    const want = p.model ? parseModelRef(p.model) : null;
     if (!key) {
-      const c = await l.request('session.create', { profile, source: SOURCE, ...(want && want.model ? { model: want.model, ...(want.provider ? { provider: want.provider } : {}) } : {}),
-        ...(p.effort ? { reasoning_effort: String(p.effort) } : {}) });
-      if (!c || !c.session_id || !c.stored_session_id) throw fail('provider_error', 'Hermes did not make the session');
-      key = String(c.stored_session_id); sid = String(c.session_id);
-      this.bind(key, sid, profile);
-      if (c.info && typeof c.info === 'object') this.noteInfo(key, c.info);
-      this.prefs.set(key, { model: p.model || null, effort: p.effort || null });
+      if (p.rewind != null) throw fail('bad_request', 'Nothing to edit yet.');
+      ({ key, sid } = await this.create(profile, p.model, p.effort));
     } else {
       sid = await this.liveFor(key, profile);
       await this.prefsFor(key, sid, profile, p.model, p.effort);
@@ -299,6 +423,9 @@ export class LinkChat {
     const runId = String(p.runId);
     const base = { kind: this.kind, connectionId: l.connectionId, agentKey: String(p.agent || profile), sessionKey: key, runId };
     const busy = (this.turns.get(key) || []).some(id => { const x = this.runs.get(id); return x && !x.ended; }) || this.foreign.has(key);
+    const live = this.live.get(key);
+    if (p.rewind != null && (busy || !Number.isSafeInteger(p.rewind) || p.rewind < 0 || (l.canonical && !p.rewind)))
+      throw fail('bad_request', 'Wait for the turn to finish and the message to be saved before editing.');
     const r = { id: runId, key, profile, base, started: false, ended: false, followup: busy, approvals: new Map(), questions: new Set(), shown: new Set(), tr: null };
     r.tr = new RunTranslator({ emit: e => this.fromRun(r, e) });
     this.runs.set(runId, r);
@@ -317,16 +444,25 @@ export class LinkChat {
       // turn is still being built; one it can't redirect goes as an ordinary message, queued for the next turn.)
       let sent = null;
       if (busy && p.queue === 'redirect' && !(p.attachments || []).length && text.trim()) {
-        sent = await l.request('session.redirect', { session_id: sid, profile, text }).catch(e => (e.rpcCode === 4010 ? { status: 'rejected' } : Promise.reject(e)));
+        if (l.canonical) {
+          sent = await l.request('session.redirect', { ...control(l, live), text }, { gen: live.gen });
+          if (!['queued', 'redirected', 'rejected'].includes(sent?.status) || (sent.status === 'rejected' && sent.delivered !== false))
+            throw fail('run_uncertain', 'Hermes could not confirm the redirect. Check the conversation before trying again.');
+          // A latched correction belongs to this turn, not a separate queued admission.
+          if (sent.status === 'queued') sent = { ...sent, status: 'steered' };
+        } else {
+          sent = await l.request('session.redirect', { session_id: sid, profile, text }, { gen: live.gen })
+            .catch(e => (e.rpcCode === 4010 ? { status: 'rejected' } : Promise.reject(e)));
+        }
         if (sent && sent.status === 'rejected') sent = null;
       }
-      // (an edit, a checkpoint restored, an answer written again — Hermes Desktop's rewind: Hermes drops that message of
-      // the person's and everything after it from its record, then takes this one from there)
-      const rewind = Number.isInteger(p.rewind) && p.rewind >= 0 && !busy ? { confirm_truncate: true, truncate_before_row_id: p.rewind } : {};
-      // (going back to the chat's first message replaces the whole of it: Hermes asks to be told so — the person asked)
-      if (!sent) sent = await l.request('prompt.submit', { session_id: sid, profile, text, ...(busy && p.queue ? { queued: true } : {}), ...rewind })
-        .catch(e => (e.rpcCode === 4028 && rewind.confirm_truncate ? l.request('prompt.submit', { session_id: sid, profile, text, ...rewind, confirm_empty_truncate: true }) : Promise.reject(e)));
+      if (!sent) {
+        if (l.canonical) { r.early = []; r.earlyBytes = 0; }
+        sent = await submit(l, live, { session_id: sid, profile, text, ...(busy && p.queue ? { queued: true } : {}) }, p.rewind);
+        if (r.overflow) throw fail('run_uncertain', 'Hermes started sending too much before confirming. Check the conversation before trying again.');
+      }
       const st = sent && sent.status;
+      if (l.canonical && sent?.admission_id) r.admission = sent.admission_id;
       if (counts.native+counts.shared) {
         if (st === 'rejected') throw fail('attachment_refused','Hermes rejected this message.');
         if (!['queued','steered','redirected','streaming','started','ok','accepted'].includes(st) && !Number.isFinite(sent?.user_row_id))
@@ -349,7 +485,7 @@ export class LinkChat {
       // turn — one answer for both — so this one is taken into it, as a steered one is; a message with pictures waits
       // for a turn of its own)
       const pictures = (p.attachments || []).some(f => IMAGE.test(f.mime || ''));
-      const waiting = st === 'queued' && !pictures && list.some(id => { const x = this.runs.get(id); return x && x !== r && !x.ended && !x.started && !x.pictures; });
+      const waiting = !l.canonical && st === 'queued' && !pictures && list.some(id => { const x = this.runs.get(id); return x && x !== r && !x.ended && !x.started && !x.pictures; });
       if (waiting) {
         this.emit({ ...base, type: 'run.start', ...(p.input ? { input: String(p.input) } : {}) });
         r.tr.ended = true;
@@ -360,6 +496,9 @@ export class LinkChat {
       if (st !== 'queued' && !busy) r.started = true;
     } catch (e) { this.drop(r); throw e; }
     this.emit({ ...base, type: 'run.start', ...(p.input ? { input: String(p.input) } : {}) });
+    const early = r.early;
+    delete r.early;
+    if (early) for (const event of early) this.onEvent(event);
     return { runId, sessionKey: key, ...(!r.started ? {queued:true} : counts.native+counts.shared ? {fileDelivery:counts,fileEcho:echo} : {}) };
   }
   fromRun(r, e) {
@@ -370,12 +509,11 @@ export class LinkChat {
   finish(r, e) {
     if (r.ended && !e.steered) return;
     r.ended = true;
-    // (what it still asked is withdrawn with it)
-    for (const [id, a] of this.asks) if (a.runId === r.id) this.asks.delete(id);
     this.out(r, e);
     this.drop(r);
   }
   drop(r) {
+    for (const [id, a] of this.asks) if (a.runId === r.id) this.asks.delete(id);
     this.runs.delete(r.id);
     const list = (this.turns.get(r.key) || []).filter(id => id !== r.id);
     if (list.length) this.turns.set(r.key, list); else this.turns.delete(r.key);
@@ -384,12 +522,19 @@ export class LinkChat {
    *  Desktop sets a secondary chat's — never the profile's default. A chat that names none leaves the session's. */
   async prefsFor(key, sid, profile, model, effort) {
     const last = this.prefs.get(key) || {};
-    if (model && model !== last.model) {
+    const live = this.live.get(key);
+    if (this.link.canonical) {
+      if (model && model !== last.model) {
+        const m = parseModelRef(model);
+        await mutate(this.link, live, 'model', { model: m.model, ...(m.provider ? { provider: m.provider } : {}) });
+      }
+      if (effort && effort !== last.effort) await mutate(this.link, live, 'reasoning', { effort: String(effort) });
+    } else if (model && model !== last.model) {
       const m = parseModelRef(model);
       const r = await this.link.request('config.set', { session_id: sid, profile, key: 'model', value: `${m.model}${m.provider ? ` --provider ${m.provider}` : ''} --session` });
       if (r && r.confirm_required) throw fail('confirm_required', String(r.confirm_message || 'Hermes asks to confirm this model (it is expensive); choose it in Hermes first').slice(0, 300));
     }
-    if (effort && effort !== last.effort) await this.link.request('config.set', { session_id: sid, profile, key: 'reasoning', value: String(effort) });
+    if (!this.link.canonical && effort && effort !== last.effort) await this.link.request('config.set', { session_id: sid, profile, key: 'reasoning', value: String(effort) });
     this.prefs.set(key, { model: model || last.model || null, effort: effort || last.effort || null });
   }
   /** The person's files, as Hermes takes them from a remote client: pictures queued for the turn (image.attach_bytes),
@@ -419,7 +564,15 @@ export class LinkChat {
     if (!r) return { ok: false };
     const live = this.live.get(r.key);
     if (!live) return { ok: false };
-    await this.link.request('session.interrupt', { session_id: live.sid, profile: r.profile });
+    if (this.link.canonical && r.admission && (!r.started || (live.active && live.active !== r.admission))) {
+      // Cancel exactly this queued admission, never interrupt the unrelated turn ahead of it.
+      const result = await this.link.request('prompt.cancel', { session_id: live.sid, profile: r.profile, admission_id: r.admission }, { gen: live.gen });
+      if (result?.ref?.session_id !== live.sid || result.admission_id !== r.admission) throw fail('run_uncertain', 'Hermes did not confirm Stop.');
+      if (!r.ended && result.status === 'terminal') r.tr.end('stopped');
+      return { ok: true };
+    }
+    await this.link.request('session.interrupt', this.link.canonical ? control(this.link, live) :
+      { session_id: live.sid, profile: r.profile }, { gen: live.gen });
     // (a message still waiting its turn: Hermes keeps it queued — it is ended here, and the interrupt answers the running one)
     if (!r.started) r.tr.end('stopped');
     return { ok: true };
@@ -429,12 +582,17 @@ export class LinkChat {
     const r = this.runs.get(String(runId));
     const rqId = r && r.approvals.get(String(approvalId));
     const ask = rqId && this.asks.get(rqId);
-    if (!r || !ask) throw fail('not_found', 'That approval is no longer waiting');
-    const d = DECISION_TO_CHOICE[decision] ? decision : approved ? 'allow-once' : 'deny';
+    if (!r || !ask || ask.runId !== r.id || ask.method !== 'approval' || ask.settled) throw fail('not_found', 'That approval is no longer waiting');
+    const d = Object.hasOwn(DECISION_TO_CHOICE, decision) ? decision : approved ? 'allow-once' : 'deny';
     const choice = DECISION_TO_CHOICE[d];
-    if (!this.link.respond(rqId, { choice }, ask.gen)) {
+    if (ask.promptId) {
+      if (!Array.isArray(ask.params.choices) || !ask.params.choices.includes(choice)) throw fail('bad_request', 'Hermes did not offer that choice.');
+      try { await respond(this.link, this.live.get(r.key), ask, { choice }); }
+      catch (e) { if (ask.settled) this.cancelled(rqId); throw e; }
+    } else if (!this.link.respond(rqId, { choice }, ask.gen)) {
       const live = this.live.get(r.key);
-      await this.link.request('approval.respond', { session_id: live ? live.sid : ask.sid, profile: r.profile, choice, request_id: String(ask.params.request_id || '') });
+      if (this.link.canonical) throw fail('not_connected', 'Reopen this Hermes chat to check its pending approvals.');
+      await this.link.request('approval.respond', { session_id: live ? live.sid : ask.sid, profile: r.profile, choice, request_id: String(ask.params.request_id || '') }, { gen: this.link.gen });
     }
     this.asks.delete(rqId); r.approvals.delete(String(approvalId)); r.tr.lastPhase = null;
     this.out(r, { type: 'approval.resolved', approvalId: String(approvalId), approved: d !== 'deny', decision: d });
@@ -444,9 +602,12 @@ export class LinkChat {
   async answer({ runId, questionId, answers, cancel }) {
     const id = String(questionId || '');
     const ask = this.asks.get(id), r = this.runs.get(String(runId));
-    if (!ask || !r) throw fail('not_found', 'That question is no longer waiting');
+    if (!ask || !r || ask.runId !== r.id || !r.questions.has(id)) throw fail('not_found', 'That question is no longer waiting');
     const result = answerFor({ method: ask.method }, answers, cancel);
-    if (!this.link.respond(id, result, ask.gen)) await this.link.request('request.answer', { id, result, profile: r.profile });
+    if (ask.promptId) {
+      try { await respond(this.link, this.live.get(r.key), ask, { answer: result.answers?.[id] || '' }); }
+      catch (e) { if (ask.settled) this.cancelled(id); throw e; }
+    } else if (!this.link.respond(id, result, ask.gen)) await this.link.request('request.answer', { id, result, profile: r.profile });
     this.asks.delete(id); r.questions.delete(id); r.tr.lastPhase = null;
     const secret = ask.method !== 'clarify';
     const shown = !cancel && !secret ? Object.fromEntries(Object.entries(answers || {}).map(([k, v]) => [k, Array.isArray(v) ? v : [v]])) : undefined;
@@ -570,15 +731,21 @@ export class LinkChat {
     // (only a chat with its session on Hermes has this: none yet — nothing to ask)
     if (c.session === 'have' && !key) return { result: nativeResult(c.method, {}) };
     if (c.session === 'need' && !key) {
-      const want = model ? parseModelRef(model) : null;
-      const made = await l.request('session.create', { profile, source: SOURCE, ...(want && want.model ? { model: want.model, ...(want.provider ? { provider: want.provider } : {}) } : {}),
-        ...(effort ? { reasoning_effort: String(effort) } : {}) });
-      if (!made || !made.session_id || !made.stored_session_id) throw fail('provider_error', 'Hermes did not make the session');
-      key = String(made.stored_session_id); sid = String(made.session_id);
-      this.bind(key, sid, profile);
-      this.prefs.set(key, { model: model || null, effort: effort || null });
+      ({ key, sid } = await this.create(profile, model, effort));
     } else if (c.session !== 'none' && key) sid = await this.liveFor(key, profile);
-    const r = await l.request(c.method, { ...c.params, ...(sid ? { session_id: sid } : {}), profile }, { timeoutMs: c.timeoutMs });
+    const live = sid ? this.live.get(key) : null;
+    let r;
+    if (l.canonical && c.method === 'session.title') r = await mutate(l, live, 'rename', { title: c.params.title });
+    else if (l.canonical && c.method === 'session.compress') r = await mutate(l, live, 'compress',
+      c.params.focus_topic ? { focus: c.params.focus_topic } : {}, c.timeoutMs);
+    else if (l.canonical && c.method === 'config.set' && c.params.key === 'reasoning' && c.params.scope !== 'global' &&
+        ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'].includes(c.params.value)) {
+      const change = await mutate(l, live, 'reasoning', { effort: c.params.value });
+      r = { ...change, ok: true, value: change.effort };
+    } else {
+      const params = l.canonical && c.method === 'session.interrupt' ? control(l, live) : { ...c.params, ...(sid ? { session_id: sid } : {}), profile };
+      r = await l.request(c.method, params, { timeoutMs: c.timeoutMs, gen: l.gen });
+    }
     const result = nativeResult(c.method, r);
     // (compressed: the context it uses now is the meter's)
     if (c.method === 'session.compress' && key && result.usage) this.usage.set(key, { used: result.usage.used ?? null, size: result.usage.size ?? null });

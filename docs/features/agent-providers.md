@@ -493,10 +493,10 @@ adapted in `hermes-chat.js`, credited in THIRD-PARTY-NOTICES.md):
 - **A message's actions** (Desktop's): the person's message - *Edit message* (in place; Enter sends, Esc lets it be),
   *Restore checkpoint* (asked first: "Restore to this checkpoint?" - everything after it goes and it runs again), Copy;
   an answer - *Branch in new chat*, Copy, Read aloud, and on the last one *Refresh* (written again from the person's
-  last message). Going back is Hermes' own rewind: `prompt.submit { confirm_truncate, truncate_before_row_id }`: Hermes
-  drops that message and everything after it from its record and takes the new one from there (the run's `rewind`, the
-  message's row in Hermes' record; the chat's first message replaces the whole chat, which Hermes asks to be told:
-  `confirm_empty_truncate`). A branch is `session.branch { count }`: the chat up to that answer (its `upto`: how far the
+  last message). Going back uses the saved message's row ID. On the shared session owner it is a
+  guarded rewind followed by a new submit (below). Older gateways take `prompt.submit` with
+  `confirm_truncate` and `truncate_before_row_id`, plus `confirm_empty_truncate` if requested for the first row.
+  A branch is `session.branch { count }`: the chat up to that answer (its `upto`: how far the
   record goes there) copied into a new session Hermes names - made this person's chat here at once and opened
   (`POST /api/providers/branch`). Going back waits for the turn under way.
 - **Titles** are Hermes' own: it names a session and renames it as it goes (`session.title`); the chat's name follows,
@@ -576,7 +576,7 @@ adapted in `hermes-chat.js`, credited in THIRD-PARTY-NOTICES.md):
 
 | Hermes | Universal |
 |---|---|
-| `session.create { profile, source: 'myvirtualworld' }` (a new chat), `session.resume` (an existing one: the live session it gives back carries this connection's events) | the chat's session: the **stored** session id is the session key here; the live id is the adapter's |
+| `session.create { profile, source }` (a new chat; see below), `session.resume` (an existing one: the live session it gives back carries this connection's events) | the chat's session: the **stored** session id is the session key here; the live id is the adapter's |
 | `prompt.submit` → `message.start` … `message.complete` (`status` complete, interrupted, error; `usage`) | `run.start` … `run.end` ok / stopped / error, tokens, context |
 | `message.delta`; `message.interim` (commentary beside its tools, already streamed) | `run.delta` text |
 | `reasoning.delta`; `reasoning.available` (a whole block: replaces it, ignored once the answer has text - as Hermes Desktop does) | `run.delta` thinking |
@@ -585,8 +585,8 @@ adapted in `hermes-chat.js`, credited in THIRD-PARTY-NOTICES.md):
 | `tool.generating`, `tool.start` (`tool_id`, `name`, `context`, `args`), `tool.complete` (`result`: output, exit code, error, `status: 'blocked'` for a denied command; `duration_s`; `inline_diff`) | `tool.start` / `tool.update` / `tool.end` |
 | a deferred tool (offered by search) called through `tool_call { calls: [{ name, arguments }] }`: Hermes reports the called tool itself live; its stored history keeps the wrapper | the called tool is the step, live and in the history |
 | `clarify`, `todo_list` (its older name `todo`) | no step: their cards show them (as OpenClaw's `ask_user` and `progress_card`) |
-| request `approval` (`command`, `description`, `choices` once / session / always / deny); `request.cancel`, `approval.cancelled` | `approval.requested` with those options; `approval.resolved` |
-| request `clarify` (1–5 questions: `qid`, `choices`, `multi_select`); requests `secret`, `sudo` (masked) | `question.requested` (secret ones marked: their answers never travel back) |
+| `approval.request` or request `approval` (`command`, `description`, `choices` once / session / always / deny); `request.cancel`, `approval.cancelled` | `approval.requested` with those options; `approval.resolved` |
+| `clarify.request` or request `clarify` (1–5 questions: `qid`, `choices`, `multi_select`); requests `secret`, `sudo` (masked) | `question.requested` (secret ones marked: their answers never travel back) |
 | `todo.updated` (the todo tool's whole list) | `plan.update`: the composer's progress card (no Refresh or Dismiss: Hermes has neither) |
 | `subagent.start` / `subagent.progress` / `subagent.complete`; `subagent.list`, `subagent.tail`, `subagent.interrupt` | the side panel's Tasks: each delegated child, its status, tools and output tail, Stop |
 | `session.interrupt` | Stop |
@@ -597,7 +597,20 @@ adapted in `hermes-chat.js`, credited in THIRD-PARTY-NOTICES.md):
 | an answer's `MEDIA:/absolute/path` lines; a remote image `![](https://…)` | `media`, fetched through the dashboard's file route with the connection's credential |
 | `sessions.changed`, `session.active_list` (`status` idle / working / streaming / waiting: the backend process's live sessions, every profile's - counted for a profile when its own store has the session; its status is the truth for them) and the stored session rows of the other channels (`last_activity_at`) | live presence, the Sidebar's marks (working, waiting for the person) |
 
-**Where a chat comes from.** Sessions made here are tagged `source: 'myvirtualworld'`, so Hermes' own lists say where they
+**Session protocol.** The adapter follows Hermes Desktop on each connection: `gateway.ready.session_authority === true`
+selects the shared session owner. It is **not** inferred from a version number or HTTP relay mode.
+That owner takes `source: 'gui'`, a create request ID, the selected model/provider and `reasoning`.
+Each submit has its own submission ID. Editing or regenerating waits for a confirmed
+`session.mutate` rewind against the current revision, execution generation and stored message ID,
+then submits the replacement. A conflicting or uncertain rewind never falls through to an append.
+
+Approvals and single questions are tied to the profile, session, prompt and execution. On reconnect
+the session snapshot decides which prompts are still open; older replay events cannot reopen them.
+Batched questions are requested only when `client.capabilities` advertises `canonical_clarify_batch`.
+Without session authority, the older protocol keeps its product source, `reasoning_effort`, lazy
+resume, truncate-on-submit and server requests. A write never switches protocols on error.
+
+**Where a chat comes from on older servers.** Sessions made here are tagged `source: 'myvirtualworld'`, so Hermes' own lists say where they
 came from and Hermes' prompt for that channel applies: Hermes has no built-in hint for it, so its owner may add one in
 Hermes' settings (`platform_hints.myvirtualworld`, e.g. "a graphical chat: Markdown renders; send files with
 MEDIA:/absolute/path") - the sub-menu's Settings page offers it.
